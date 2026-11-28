@@ -3,6 +3,7 @@ import type { GameLink } from "@commune/shared";
 import { useGameCatalog } from "../lib/games";
 import { useDialogBackdrop } from "../hooks/useDialogBackdrop";
 import AeroDialogTitlebar from "./AeroDialogTitlebar";
+import AssetImage from "./AssetImage";
 import Icon from "./Icon";
 
 function GameLogo({ logoUrl }: Pick<GameLink, "logoUrl">) {
@@ -10,7 +11,7 @@ function GameLogo({ logoUrl }: Pick<GameLink, "logoUrl">) {
   return (
     <span className="game-shortcut__logo" aria-hidden="true">
       {logoUrl && !failed
-        ? <img src={logoUrl} alt="" width={64} height={64} referrerPolicy="no-referrer" onError={() => setFailed(true)} />
+        ? <AssetImage src={logoUrl} alt="" width={64} height={64} referrerPolicy="no-referrer" onError={() => setFailed(true)} />
         : <Icon name="games" size={38} />}
     </span>
   );
@@ -18,18 +19,23 @@ function GameLogo({ logoUrl }: Pick<GameLink, "logoUrl">) {
 
 export default function GameCatalogDialog({ onClose }: { onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const helpDialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const helpTitleId = useId();
   const games = useGameCatalog();
   const dismiss = () => dialog.current?.close();
   const backdrop = useDialogBackdrop(dismiss);
+  const dismissHelp = () => helpDialog.current?.close();
+  const helpBackdrop = useDialogBackdrop(dismissHelp);
 
   useEffect(() => {
     if (dialog.current && !dialog.current.open) dialog.current.showModal();
   }, []);
 
-  return (
+  return (<>
     <dialog ref={dialog} className="aero-dialog-frame game-catalog-dialog" aria-labelledby={titleId} onClose={onClose} {...backdrop}>
-      <AeroDialogTitlebar title="Игры" titleId={titleId} closeLabel="Закрыть каталог игр" onClose={dismiss} />
+      <AeroDialogTitlebar title="Игры пользователей Bubble" titleId={titleId} closeLabel="Закрыть каталог игр" onClose={dismiss}
+        help={{ label: "О разделе игр", onClick: () => helpDialog.current?.showModal() }} />
       <div className="aero-dialog-frame__body game-catalog-dialog__body">
         {games.isPending && <p role="status">Загрузка игр…</p>}
         {games.isError && (
@@ -42,9 +48,9 @@ export default function GameCatalogDialog({ onClose }: { onClose: () => void }) 
         {!!games.data?.items.length && (
           <ul className="game-shortcuts">
             {games.data.items.map((game) => (
-              <li key={game.url}>
+              <li key={game.id}>
                 <a className="game-shortcut" href={game.url} target="_blank" rel="noopener noreferrer">
-                  <GameLogo logoUrl={game.logoUrl} />
+                  <GameLogo key={game.logoUrl} logoUrl={game.logoUrl} />
                   <span>{game.name}</span>
                 </a>
               </li>
@@ -53,5 +59,18 @@ export default function GameCatalogDialog({ onClose }: { onClose: () => void }) 
         )}
       </div>
     </dialog>
-  );
+    <dialog ref={helpDialog} className="aero-dialog-frame" aria-labelledby={helpTitleId} {...helpBackdrop}>
+      <AeroDialogTitlebar title="О разделе игр" titleId={helpTitleId} closeLabel="Закрыть справку" onClose={dismissHelp} />
+      <div className="aero-dialog-frame__body game-catalog-help__body" tabIndex={0} aria-label="Правила добавления игр" role="region">
+        {games.data?.helpText && <p className="game-catalog-help__text">{games.data.helpText}</p>}
+        {games.isPending && <p role="status">Загрузка справки…</p>}
+        {!games.data?.helpText && games.isError && (
+          <>
+            <p className="error" role="alert">Не удалось загрузить справку.</p>
+            <button type="button" className="btn" onClick={() => void games.refetch()} disabled={games.isFetching}>Повторить</button>
+          </>
+        )}
+      </div>
+    </dialog>
+  </>);
 }

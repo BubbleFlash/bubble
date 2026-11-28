@@ -384,6 +384,7 @@
 .aero-home :is(.music-player__window-controls, .aero-dialog-frame__controls) button:hover:not(:disabled) { filter: none; }
 .aero-home :is(.music-player__window-controls, .aero-dialog-frame__controls) button:active:not(:disabled) { transform: none; }
 .aero-home :is(.music-player__window-controls, .aero-dialog-frame__controls) button:focus-visible { outline: 2px solid white; outline-offset: -3px; }
+.aero-home .aero-dialog-frame__help button { font-size: 13px; font-weight: 700; line-height: 1; }
 .music-player__window-button, .music-player__close { height: 20px; }
 .music-player__title span { display: inline-block; width: max-content; max-width: none; vertical-align: top; }
 @media (prefers-reduced-motion: reduce) { .music-player__title span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; } }
@@ -715,6 +716,7 @@
 
 :is(.music-page__upload-dialog, .aero-dialog-frame)[open] { display: flex; flex-direction: column; }
 .aero-home :is(.music-page__upload-dialog, .aero-dialog-frame) .aero-window-controls > .aero-window-close { border-radius: 0 0 4px 4px; }
+.aero-home .aero-dialog-frame .aero-dialog-frame__help + .aero-window-close { border-bottom-left-radius: 0; }
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :is(.music-page__upload-dialog, .aero-dialog-frame) { -webkit-backdrop-filter: blur(var(--aero-glass-blur)) saturate(var(--aero-glass-saturation)); backdrop-filter: blur(var(--aero-glass-blur)) saturate(var(--aero-glass-saturation)); }
 }
@@ -1002,6 +1004,7 @@
 
 .game-catalog-dialog { width: min(520px, calc(100% - 24px)); }
 .game-catalog-dialog__body { display: grid; gap: 12px; }
+.game-catalog-help__text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .game-shortcuts {
   display: grid;
@@ -1052,6 +1055,10 @@
 }
 
 .game-catalog-fields .btn { justify-self: start; }
+.game-catalog-fields .row, .game-catalog-list .row { flex-wrap: wrap; }
+.game-catalog-logo { object-fit: contain; }
+.game-catalog-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.game-catalog-list li { display: grid; gap: 5px; overflow-wrap: anywhere; }
 
 .aero-dialog__body {
   display: grid;

@@ -117,7 +117,7 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onOpenGam
           {user && <NotificationMenu key={user.id} count={count} onNavigateToItem={onNavigateToNotification} />}
           <nav className="header-right nav-desktop" aria-label="Основная навигация">
             {!user && navigationFor("guest", "header").map((entry) => <NavLink key={entry.id} to={entry.to("")} className={navClass}>{entry.label}</NavLink>)}
-            {!user && <button type="button" className="nav-link games-menu-button" aria-haspopup="dialog" onClick={(event) => onOpenGames(event.currentTarget)}>Игры</button>}
+            {!user && <button type="button" className="nav-link games-menu-button" aria-haspopup="dialog" onClick={(event) => onOpenGames(event.currentTarget)}><NavigationIcon name="games" size={20} /> Игры</button>}
             {user && (
               <>
                 <Link to={`/u/${user.username}`} className="nav-link nav-profile">

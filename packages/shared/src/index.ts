@@ -941,8 +941,21 @@ function webUrl(protocols: string[], message: string) {
 export const gameLinkSchema = z.object({
   name: z.string().trim().min(1, "Введите название игры.").max(100),
   url: webUrl(["https:", "http:"], "Укажите ссылку на игру с http:// или https://."),
-  logoUrl: webUrl(["https:"], "Укажите HTTPS-ссылку на изображение.").optional(),
+  logoUrl: z.union([
+    uploadUrlSchema,
+    webUrl(["https:"], "Укажите HTTPS-ссылку на изображение."),
+  ], { error: "Укажите HTTPS-ссылку или загрузите изображение." }).nullish(),
 }).strict();
 
 export type GameLinkInput = z.infer<typeof gameLinkSchema>;
-export type GameLink = Omit<GameLinkInput, "logoUrl"> & { logoUrl: string | null };
+export type GameLink = Omit<GameLinkInput, "logoUrl"> & { id: string; logoUrl: string | null };
+
+export const GAME_CATALOG_HELP_MAX_LENGTH = 5000;
+export const gameCatalogHelpSchema = z.object({
+  helpText: z.string().trim()
+    .min(1, "Введите текст справки.")
+    .max(GAME_CATALOG_HELP_MAX_LENGTH, "Текст справки должен быть не длиннее 5000 символов."),
+}).strict();
+
+export type GameCatalogHelp = z.infer<typeof gameCatalogHelpSchema>;
+export type GameCatalogResponse = GameCatalogHelp & { items: GameLink[] };

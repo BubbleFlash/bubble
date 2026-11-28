@@ -7,6 +7,7 @@ import { Comment } from "../models/Comment.js";
 import { User } from "../models/User.js";
 import { Wallpaper } from "../models/Wallpaper.js";
 import { Community } from "../models/Community.js";
+import { GameCatalog } from "../models/GameCatalog.js";
 import { badRequest } from "../utils/errors.js";
 import { detectFontType } from "../utils/fonts.js";
 import type { ImageExt } from "../utils/images.js";
@@ -73,7 +74,7 @@ export async function confirmDirectUpload(
 }
 
 /**
- * Delete an uploaded file only when no post, avatar, account background or workshop item references it.
+ * Delete an uploaded file only when no public-image consumer references it.
  */
 export async function deleteUploadIfUnused(
   url: string | null | undefined,
@@ -82,7 +83,7 @@ export async function deleteUploadIfUnused(
   if (!url || !uploadUrlSchema.safeParse(url).success) return;
 
   try {
-    const [usedByPost, usedByUser, usedByWorkshop, usedByCommunity, usedByComment] = await Promise.all([
+    const uses = await Promise.all([
       Post.exists({ $or: [{ imageUrl: url }, { imageUrls: url }] }),
       User.exists({ $or: [{ avatarUrl: url }, { "appearance.backgroundUrl": url }] }),
       Wallpaper.exists({ imageUrl: url }),
@@ -90,7 +91,7 @@ export async function deleteUploadIfUnused(
       Comment.exists({ imageUrls: url }),
     ]);
 
-    if (usedByPost || usedByUser || usedByWorkshop || usedByCommunity || usedByComment) return;
+    if (uses.some(Boolean) || await GameCatalog.exists({ "items.logoUrl": url })) return;
 
     await deleteObject(`${STORAGE_PREFIX}/${path.basename(url)}`);
   } catch (err) {

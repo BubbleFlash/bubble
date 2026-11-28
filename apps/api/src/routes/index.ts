@@ -42,6 +42,7 @@ import {
   createReportSchema,
   forgotPasswordSchema,
   gameLinkSchema,
+  gameCatalogHelpSchema,
   changePasswordSchema,
   changeEmailSchema,
   confirmEmailChangeSchema,
@@ -553,6 +554,9 @@ router.post("/moderation/users/:id/measures", ...staff, asyncHandler(moderation.
 router.patch("/moderation/users/:id/role", ...adminOnly, asyncHandler(moderation.changeRole));
 router.get("/moderation/history", ...staff, asyncHandler(moderation.history));
 router.post("/moderation/games", ...staff, validate(gameLinkSchema), asyncHandler(gameCatalog.add));
+router.put("/moderation/games/help", ...staff, validate(gameCatalogHelpSchema), asyncHandler(gameCatalog.updateHelp));
+router.patch("/moderation/games/:id", ...staff, validate(gameLinkSchema), asyncHandler(gameCatalog.edit));
+router.delete("/moderation/games/:id", ...staff, asyncHandler(gameCatalog.remove));
 router.get("/admin/errors", ...adminOnly, asyncHandler(monitor.listErrors));
 router.get("/admin/feedback-export/groups", ...adminOnly, asyncHandler(feedbackExport.listFeedbackCommunities));
 router.get("/admin/feedback-export/:communityId", ...adminOnly, asyncHandler(feedbackExport.lastFeedbackExport));
