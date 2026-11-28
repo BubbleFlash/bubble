@@ -22,10 +22,9 @@ import { openFeed } from "../lib/feedNavigation";
 /** Pages where the navbar is hidden so sign-in flows stay focused. */
 export const AUTH_PATHS = ["/login", "/register", "/forgot-password", "/reset-password", "/confirm-email-change"];
 
-export default function Header({ menuOpen: open, setMenuOpen: setOpen, onNavigateToNotification, minimal = false }: {
+export default function Header({ menuOpen: open, setMenuOpen: setOpen, minimal = false }: {
   menuOpen: boolean;
   setMenuOpen: Dispatch<SetStateAction<boolean>>;
-  onNavigateToNotification: () => void;
   minimal?: boolean;
 }) {
   const { user, logout } = useAuth();
@@ -98,7 +97,7 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onNavigat
 
         <div className="header-actions">
           {(user?.role === "admin" || user?.role === "moderator") && <ReportMenu key={user.id} />}
-          {user && <NotificationMenu key={user.id} count={count} onNavigateToItem={onNavigateToNotification} />}
+          {user && <NotificationMenu key={user.id} count={count} />}
           <nav className="header-right nav-desktop" aria-label="Основная навигация">
             {!user && navigationFor("guest", "header").map((entry) => <NavLink key={entry.id} to={entry.to("")} className={navClass}>{entry.label}</NavLink>)}
             {user && (

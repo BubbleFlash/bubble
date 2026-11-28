@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes, matchPath, useLocation } from "react-router-dom";
+import { Navigate, Route, Routes, matchPath, useLocation, useNavigationType } from "react-router-dom";
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { NotificationDTO } from "@commune/shared";
@@ -21,6 +21,7 @@ import { prefetchLikelyRoutes } from "./lib/prefetch";
 import MusicPlayer from "./components/MusicPlayer";
 import BackToTop from "./components/BackToTop";
 import { useStickyTabs } from "./hooks/useStickyTabs";
+import { scrollToTop } from "./lib/scrollToTop";
 
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 const PostPage = lazy(() => import("./pages/PostPage"));
@@ -116,9 +117,8 @@ function Home() {
   return user ? <FeedPage /> : <SiteInfoPage />;
 }
 
-function AppRoutes({ onNotificationItems, onNavigateToNotification, onWallpaperPreview, onOpacityPreview }: {
+function AppRoutes({ onNotificationItems, onWallpaperPreview, onOpacityPreview }: {
   onNotificationItems: (items: NotificationDTO[]) => void;
-  onNavigateToNotification: () => void;
   onWallpaperPreview?: (path?: string | null) => void;
   onOpacityPreview?: (value?: number) => void;
 }) {
@@ -161,7 +161,7 @@ function AppRoutes({ onNotificationItems, onNavigateToNotification, onWallpaperP
           path="/notifications"
           element={
             <Protected>
-              <NotificationsPage onItems={onNotificationItems} onNavigateToItem={onNavigateToNotification} />
+              <NotificationsPage onItems={onNotificationItems} />
             </Protected>
           }
         />
@@ -251,18 +251,34 @@ function AppRoutes({ onNotificationItems, onNavigateToNotification, onWallpaperP
 
 export default function App() {
   useStickyTabs();
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
+  const navigationType = useNavigationType();
+  const previousLocation = useRef(location);
+  useLayoutEffect(() => {
+    const previous = previousLocation.current;
+    previousLocation.current = location;
+    const { pathname, hash, search, state } = location;
+    if (previous === location || navigationType === "POP" || hash || state?.restoreCommunityScroll) return;
+    if (matchPath("/posts/:id", pathname)) {
+      if (new URLSearchParams(search).get("comment")) return;
+    } else if (pathname === previous.pathname && search !== previous.search) {
+      return;
+    }
+    scrollToTop();
+  }, [location, navigationType]);
   const { user } = useAuth();
   const onNotificationsPage = Boolean(matchPath("/notifications", pathname));
+  const openedNotification = navigationType !== "POP" && location.state?.fromNotification === true;
   const notificationVisit = useRef<string>();
   const { remember, finish } = useNotificationReadSession();
   const userId = user?.id;
   useLayoutEffect(() => {
     const previousUser = notificationVisit.current;
     if (previousUser && previousUser !== userId) finish([]);
-    else if (previousUser && !onNotificationsPage) finish();
+    else if (previousUser && !onNotificationsPage) finish(openedNotification ? [] : undefined);
     notificationVisit.current = onNotificationsPage ? userId : undefined;
-  }, [onNotificationsPage, userId, finish]);
+  }, [onNotificationsPage, openedNotification, userId, finish]);
   useEffect(() => {
     if (!onNotificationsPage || !userId) return;
     const leave = () => finish();
@@ -427,7 +443,6 @@ export default function App() {
           <Header
             menuOpen={mobileMenuOpen}
             setMenuOpen={setMobileMenuOpen}
-            onNavigateToNotification={() => finish([])}
             minimal={projectLanding}
           />
           {!projectLanding && <VerifyBanner />}
@@ -437,7 +452,7 @@ export default function App() {
           {user && !projectLanding && <LeftNav />}
           <main id="main" tabIndex={-1} className="container">
             {user && !projectLanding && <ModerationNotices key={user.id} />}
-            <AppRoutes onWallpaperPreview={setWallpaperPreview} onOpacityPreview={setOpacityPreview} onNotificationItems={remember} onNavigateToNotification={() => finish([])} />
+            <AppRoutes onWallpaperPreview={setWallpaperPreview} onOpacityPreview={setOpacityPreview} onNotificationItems={remember} />
           </main>
           {!wide && !guestLanding && <RightRail />}
         </div>
