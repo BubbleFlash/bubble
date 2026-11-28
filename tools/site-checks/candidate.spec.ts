@@ -216,7 +216,7 @@ test("open the games catalog from member navigation and publish a link as modera
   await expect(remove).toHaveCount(0);
 });
 
-test("open the games catalog as a guest from the project landing", async ({ page }) => {
+test("open the games catalog as a guest from navigation only", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
   await page.route("**/api/auth/refresh", (route) => route.fulfill({ status: 401, json: { error: "No session" } }));
@@ -224,8 +224,15 @@ test("open the games catalog as a guest from the project landing", async ({ page
     items: [{ id: "bubble-chan", name: "Bubble-chan murble game", url: "https://neucorochen.github.io/bubbletianbubblegame/", logoUrl: "/bubble-chan-game.png" }],
     helpText: "Правила добавления игр.\n".repeat(100),
   } }));
+  const trigger = page.getByRole("button", { name: "Игры", exact: true });
   await page.goto(origin);
-  await page.getByRole("button", { name: "Игры", exact: true }).click();
+  await expect(page.getByLabel("Электронная почта")).toBeVisible();
+  await expect(trigger).toHaveCount(0);
+  await page.goto(`${origin}/news`);
+  if (page.viewportSize()!.width <= 1100) {
+    await page.getByRole("button", { name: "Открыть меню" }).click();
+  }
+  await trigger.click();
   const dialog = page.getByRole("dialog", { name: "Игры пользователей Bubble" });
   const game = dialog.getByRole("link", { name: "Bubble-chan murble game" });
   await expect(game).toHaveAttribute("href", "https://neucorochen.github.io/bubbletianbubblegame/");

@@ -98,12 +98,6 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onOpenGam
           </picture>
         </Link>
 
-        {minimal && !AUTH_PATHS.includes(pathname) && pathname !== "/verify-email" && (
-          <button type="button" className="nav-link games-menu-button" aria-haspopup="dialog" onClick={(event) => onOpenGames(event.currentTarget)}>
-            <NavigationIcon name="games" size={20} /> Игры
-          </button>
-        )}
-
         {!minimal && <>
 
         {user && (
