@@ -179,6 +179,91 @@ test("post like follows rapid taps, reconciles failed writes and keeps the feed 
   expect(received).toEqual(["PUT", "DELETE"]);
 });
 
+test("comment like updates before the response, queues rapid taps and avoids rereading the discussion", async ({ page }, info) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const post = { ...posts.at(-1)!, commentCount: 2, musicAttachments: [] };
+  const comment: CommentDTO = {
+    id: "like-target", postId: post.id, parentId: null, author: post.author, createdAt,
+    content: "Комментарий в глубине ленты", likeCount: 4, likedByMe: false, replyCount: 1,
+  };
+  const reply: CommentDTO = { ...comment, id: "reply", parentId: comment.id, content: "Ответ", likeCount: 2, replyCount: 0 };
+  let discussionReads = 0;
+  let recoveryReads = 0;
+  const received: string[] = [];
+  const release: Array<(status: number) => void> = [];
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items: [...posts.slice(0, -1), post], nextCursor: null } }));
+  await page.route(`**/api/posts/${post.id}/comments`, route => {
+    discussionReads++;
+    return route.fulfill({ json: [comment, reply] });
+  });
+  await page.route(url => url.pathname === `/api/posts/${post.id}/comments` && url.searchParams.get("comment") === comment.id, route => {
+    recoveryReads++;
+    return route.fulfill({ json: [{ ...comment, likeCount: 6 }, reply] });
+  });
+  await page.route(new RegExp(`/api/posts/${post.id}/comments/${comment.id}/like(?:\\?|$)`), async route => {
+    received.push(route.request().method());
+    const status = await new Promise<number>(resolve => release.push(resolve));
+    if (status === 204) return route.fulfill({ status });
+    await route.fulfill({ status, json: status === 200 ? { likedByMe: true, likeCount: 7 } : { error: "Отказ" } });
+  });
+  await page.goto(origin);
+  await expect(page.locator(".feed-window")).toBeAttached();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const card = page.locator(`[data-post-id="${post.id}"]`);
+  await card.getByRole("button", { name: "2 комментария" }).click();
+  const heart = card.locator(".inline-comment").filter({ hasText: comment.content }).getByRole("button", { name: /Нравится/ });
+  const replyHeart = card.locator(".inline-comment--reply .comment-like");
+  const press = () => info.project.use.hasTouch ? heart.tap() : heart.click();
+  await expect(heart).toHaveAttribute("aria-label", "Нравится · 4");
+  try {
+    await press();
+    await expect.poll(() => received.length).toBe(1);
+    await expect(heart).toHaveAttribute("aria-label", "Нравится · 5", { timeout: 1000 });
+    await expect(heart).toHaveAttribute("aria-pressed", "true");
+    const scroll = await page.evaluate(() => window.scrollY);
+    await press();
+    await expect(heart).toHaveAttribute("aria-pressed", "false");
+    expect(received).toEqual(["PUT"]);
+    release[0]!(200);
+    await expect.poll(() => received.length).toBe(2);
+    await expect(heart).toHaveAttribute("aria-pressed", "false");
+    expect(Math.abs(await page.evaluate(() => window.scrollY) - scroll)).toBeLessThanOrEqual(2);
+    release[1]!(403);
+    await expect(card.getByRole("alert")).toBeVisible();
+    await expect(heart).toHaveAttribute("aria-pressed", "true");
+    await expect(heart).toHaveAttribute("aria-label", "Нравится · 7");
+    await expect(replyHeart).toHaveAttribute("aria-label", "Нравится · 2");
+    expect(received).toEqual(["PUT", "DELETE"]);
+    expect(discussionReads).toBe(1);
+    expect(recoveryReads).toBe(0);
+    await press();
+    await expect(heart).toHaveAttribute("aria-pressed", "false");
+    await expect.poll(() => received.length).toBe(3);
+    release[2]!(503);
+    await expect.poll(() => recoveryReads).toBe(1);
+    await expect(heart).toHaveAttribute("aria-label", "Нравится · 6");
+    await expect(heart).toHaveAttribute("aria-pressed", "false");
+    expect(discussionReads).toBe(1);
+    await press();
+    await expect.poll(() => received.length).toBe(4);
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      window.scrollTo(0, 0);
+    });
+    await expect(card).toHaveCount(0);
+    const saved = page.waitForResponse(response => response.url().endsWith("/like?reaction=1") && response.status() === 204);
+    release[3]!(204);
+    await saved;
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(heart).toHaveAttribute("aria-label", "Нравится · 7");
+    await expect(heart).toHaveAttribute("aria-pressed", "true");
+    expect(discussionReads).toBe(1);
+  } finally {
+    release.forEach(resolve => resolve(403));
+  }
+});
+
 test("a touch like shows its pressed color without leaving a hover highlight", async ({ page }, info) => {
   test.skip(!info.project.use.hasTouch);
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;

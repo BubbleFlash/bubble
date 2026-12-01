@@ -1,7 +1,8 @@
 import { COMMENT_MAX_LENGTH, displayNameOf, type CommentDTO, type MusicTrackDTO } from "@commune/shared";
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { useAddComment, useComments, useDeleteComment, useSetCommentLike } from "../hooks/usePosts";
+import { useAddComment, useComments, useDeleteComment } from "../hooks/usePosts";
+import { useCommentLike } from "../hooks/useCommentLike";
 import { ProfileAvatar } from "./Avatar";
 import CommentInput from "./CommentInput";
 import Icon from "./Icon";
@@ -61,6 +62,16 @@ export default function InlineComments({ postId, focusedId, open = true, retaine
   const prefix = useId();
   const { rows, byId } = useMemo(() => orderComments([...(comments.data?.pages ?? [])].reverse().flat()), [comments.data]);
   const focused = Boolean(focusedId && byId.has(focusedId));
+  const replyTo = useCallback((comment: CommentDTO) => {
+    const name = displayNameOf(comment.author);
+    setContent((draft) => {
+      const oldPrefix = replying ? `${displayNameOf(replying.author)}, ` : "";
+      const rest = oldPrefix && draft.startsWith(oldPrefix) ? draft.slice(oldPrefix.length) : draft;
+      return `${name}, ${rest}`.slice(0, COMMENT_MAX_LENGTH);
+    });
+    setReplying(comment);
+    field.current?.focus();
+  }, [replying]);
   useEffect(() => {
     if (focused) section.current?.querySelector(".repost-linked-comment")?.scrollIntoView({ block: "center" });
   }, [focused, focusedId]);
@@ -86,17 +97,7 @@ export default function InlineComments({ postId, focusedId, open = true, retaine
         {comments.isFetchingNextPage ? "Загрузка…" : "Показать более ранние комментарии"}
       </button>}
       {rows.map((comment) => <CommentRow key={comment.id} comment={comment}
-        prefix={prefix} focused={comment.id === focusedId}
-        onReply={() => {
-          const name = displayNameOf(comment.author);
-          setContent((draft) => {
-            const oldPrefix = replying ? `${displayNameOf(replying.author)}, ` : "";
-            const rest = oldPrefix && draft.startsWith(oldPrefix) ? draft.slice(oldPrefix.length) : draft;
-            return `${name}, ${rest}`.slice(0, COMMENT_MAX_LENGTH);
-          });
-          setReplying(comment);
-          field.current?.focus();
-        }} />)}
+        prefix={prefix} focused={comment.id === focusedId} onReply={replyTo} />)}
       <form onSubmit={submit}>
         {replying && <div className="comment-reply-draft">
           <span>Ответ для {displayNameOf(replying.author)}</span>
@@ -119,13 +120,13 @@ export default function InlineComments({ postId, focusedId, open = true, retaine
   );
 }
 
-function CommentRow({ comment, prefix, focused, onReply }: {
+const CommentRow = memo(function CommentRow({ comment, prefix, focused, onReply }: {
   comment: CommentDTO;
   prefix: string;
   focused: boolean;
-  onReply: () => void;
+  onReply: (comment: CommentDTO) => void;
 }) {
-  const like = useSetCommentLike(comment.postId);
+  const { toggle, error, reaction: { likedByMe, likeCount } } = useCommentLike(comment);
   const remove = useDeleteComment(comment.postId);
   const { user } = useAuth();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -144,16 +145,16 @@ function CommentRow({ comment, prefix, focused, onReply }: {
         {Boolean(comment.imageUrls?.length) && <PostImages images={comment.imageUrls!} dimensions={comment.imageDimensions} alt="Изображение комментария" mobileCarouselFrom={2} />}
         {Boolean(comment.musicAttachments?.length) && <MusicAttachments attachments={comment.musicAttachments!} source={`comment:${comment.id}`} />}
         <div className="comment-actions">
-          <button type="button" className={`btn btn-ghost comment-like${comment.likedByMe ? " liked" : ""}`} disabled={like.isPending} aria-pressed={comment.likedByMe} aria-label={`Нравится · ${comment.likeCount}`} onClick={() => like.mutate({ id: comment.id, liked: !comment.likedByMe })}><Icon name="heart" size={15} filled={comment.likedByMe} /> {comment.likeCount}</button>
-          <button type="button" className="btn btn-ghost" onClick={onReply}>Ответить{comment.replyCount ? ` · ${comment.replyCount}` : ""}</button>
+          <button type="button" className={`btn btn-ghost comment-like${likedByMe ? " liked" : ""}`} aria-pressed={likedByMe} aria-label={`Нравится · ${likeCount}`} onClick={toggle}><Icon name="heart" size={15} filled={likedByMe} /> {likeCount}</button>
+          <button type="button" className="btn btn-ghost" onClick={() => onReply(comment)}>Ответить{comment.replyCount ? ` · ${comment.replyCount}` : ""}</button>
           <RepostButton source={{ post: comment.postId, comment: comment.id }} />
           {user?.id !== comment.author.id && <button ref={trigger} type="button" className="btn btn-ghost comment-report" aria-label="Пожаловаться на комментарий" title="Пожаловаться на комментарий" onClick={() => setReporting(true)}><Icon name="flag" size={15} /></button>}
           {user?.id === comment.author.id && <button type="button" className="btn btn-ghost comment-report" aria-label="Удалить комментарий" title="Удалить комментарий" disabled={remove.isPending} onClick={() => { if (window.confirm("Удалить комментарий? Ответы сохранятся.")) remove.mutate(comment.id); }}><Icon name="trash" size={15} /></button>}
         </div>
         {reporting && trigger.current && <CommentReportDialog postId={comment.postId} commentId={comment.id} trigger={trigger.current} onClose={() => setReporting(false)} />}
-        {like.error && <p role="alert" className="error">{like.error.message}</p>}
+        {error && <p role="alert" className="error">{error.message}</p>}
         {remove.error && <p role="alert" className="error">{remove.error.message}</p>}
       </div>
     </div>
   );
-}
+});

@@ -128,15 +128,6 @@ export function useAddComment(postId: string) {
   });
 }
 
-export function useSetCommentLike(postId: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ id, liked }: { id: string; liked: boolean }) =>
-      api<void>(`/posts/${postId}/comments/${id}/like`, { method: liked ? "PUT" : "DELETE" }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["comments", postId] }),
-  });
-}
-
 export function useDeleteComment(postId: string) {
   const qc = useQueryClient();
   return useMutation({

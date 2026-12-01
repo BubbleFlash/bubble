@@ -660,6 +660,8 @@ integration("reposts on isolated MongoDB", () => {
     const url = `/api/posts/${post}/comments/${reply.body.id}/like`;
     const reactions = await Promise.all([api.put(url).set(auth("vera")), api.put(url).set(auth("vera"))]);
     expect(reactions.map((result) => result.status)).toEqual([204, 204]);
+    const saved = await api.put(`${url}?reaction=1`).set(auth("vera")).expect(200);
+    expect(saved.body).toEqual({ likeCount: 1, likedByMe: true });
     const replyEvents = (await get("alice", "/notifications?type=comment")).body
       .filter((item: { postId: string }) => item.postId === post);
     expect(replyEvents).toHaveLength(4);
@@ -676,7 +678,11 @@ integration("reposts on isolated MongoDB", () => {
       { id: withoutMention.body.id, parentId: parent.body.id },
     ]);
     expect((await get("boris", `/posts/${post}/comments`)).body.find((item: { id: string }) => item.id === reply.body.id)).toMatchObject({ likeCount: 1, likedByMe: false });
-    expect((await api.delete(url).set(auth("vera"))).status).toBe(204);
+    const secondViewer = await api.put(`${url}?reaction=1`).set(auth("alice")).expect(200);
+    expect(secondViewer.body).toEqual({ likeCount: 2, likedByMe: true });
+    const removed = await api.delete(`${url}?reaction=1`).set(auth("vera")).expect(200);
+    expect(removed.body).toEqual({ likeCount: 1, likedByMe: false });
+    expect((await api.delete(url).set(auth("alice"))).status).toBe(204);
     expect((await get("vera", `/posts/${post}/comments`)).body.find((item: { id: string }) => item.id === reply.body.id)).toMatchObject({ likeCount: 0, likedByMe: false });
     const toBoris = await add(post, "vera", { content: "Ответ Борису", parentId: reply.body.id });
     expect(toBoris.status).toBe(201);

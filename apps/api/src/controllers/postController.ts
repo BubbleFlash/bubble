@@ -1,7 +1,7 @@
 import mongoose from "mongoose";
 import type { Request, Response } from "express";
 import { COMMENTS_PAGE_SIZE, COMMUNITY_POST_LENGTH } from "@commune/shared";
-import type { CreateCommentInput, CreateRepostInput, Page, PostDTO, UpdateCommunityPostInput } from "@commune/shared";
+import type { CommentReactionDTO, CreateCommentInput, CreateRepostInput, Page, PostDTO, UpdateCommunityPostInput } from "@commune/shared";
 import { changeContent } from "../services/moderationService.js";
 import { visibleContent } from "../models/moderationFields.js";
 import { Comment } from "../models/Comment.js";
@@ -348,6 +348,13 @@ export async function setPostLike(req: Request, res: Response) {
   res.json(dto);
 }
 
+function loadCommentLikes(ids: mongoose.Types.ObjectId[], viewer: mongoose.Types.ObjectId) {
+  return CommentLike.aggregate<{ _id: mongoose.Types.ObjectId; count: number; mine: number }>([
+    { $match: { comment: { $in: ids } } },
+    { $group: { _id: "$comment", count: { $sum: 1 }, mine: { $max: { $cond: [{ $eq: ["$user", viewer] }, 1, 0] } } } },
+  ]);
+}
+
 export async function listComments(req: Request, res: Response) {
   const id = param(req, "id");
   await loadReadablePostAuthor(id, req.userId!);
@@ -371,10 +378,7 @@ export async function listComments(req: Request, res: Response) {
   const ids = comments.map(({ _id }) => _id);
   const viewer = new mongoose.Types.ObjectId(req.userId!);
   const [likes, replies] = ids.length ? await Promise.all([
-    CommentLike.aggregate<{ _id: mongoose.Types.ObjectId; count: number; mine: number }>([
-      { $match: { comment: { $in: ids } } },
-      { $group: { _id: "$comment", count: { $sum: 1 }, mine: { $max: { $cond: [{ $eq: ["$user", viewer] }, 1, 0] } } } },
-    ]),
+    loadCommentLikes(ids, viewer),
     Comment.aggregate<{ _id: mongoose.Types.ObjectId; count: number }>([
       { $match: { post: new mongoose.Types.ObjectId(id), parent: { $in: ids } } },
       { $group: { _id: "$parent", count: { $sum: 1 } } },
@@ -441,6 +445,7 @@ export async function setCommentLike(req: Request, res: Response) {
   const target = await Comment.findOne({ _id: comment, post, ...visibleContent }).select("author").lean();
   if (!target) throw notFound("Comment not found");
   const filter = { post, comment, user: req.userId! };
+  const returnReaction = req.query.reaction === "1";
   if (req.method === "DELETE") {
     await CommentLike.deleteOne(filter);
   } else {
@@ -452,10 +457,17 @@ export async function setCommentLike(req: Request, res: Response) {
       if ((err as { code?: number }).code !== 11000) throw err;
     }
     // A post deletion racing with the upsert must not leave an orphan reaction.
-    if (!await Comment.exists({ _id: comment, post })) await CommentLike.deleteOne(filter);
-    else if (added) await notify({ user: target.author, actor: req.userId!, type: "like", post, comment });
+    if (!await Comment.exists({ _id: comment, post })) {
+      await CommentLike.deleteOne(filter);
+      if (returnReaction) throw notFound("Comment not found");
+    } else if (added) await notify({ user: target.author, actor: req.userId!, type: "like", post, comment });
   }
-  res.status(204).end();
+  if (!returnReaction) {
+    res.status(204).end();
+    return;
+  }
+  const [saved] = await loadCommentLikes([new mongoose.Types.ObjectId(comment)], new mongoose.Types.ObjectId(filter.user));
+  res.json({ likeCount: saved?.count ?? 0, likedByMe: Boolean(saved?.mine) } satisfies CommentReactionDTO);
 }
 
 /**

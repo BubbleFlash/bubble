@@ -645,6 +645,8 @@ export interface CommentDTO {
   createdAt: string;
 }
 
+export type CommentReactionDTO = Pick<CommentDTO, "likeCount" | "likedByMe">;
+
 export interface AuthResponse {
   user: AccountUser;
   accessToken: string;

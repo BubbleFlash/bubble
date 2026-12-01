@@ -653,8 +653,8 @@
 .chat-emoji__grid button span { display: block; width: 20px; height: 20px; background-size: 6100% 6100%; background-repeat: no-repeat; }
 .chat-emoji__results p { margin: 4px; }
 .chat-emoji__credit { font-size: 10px; color: var(--aero-color-text-muted); }
-.post-actions .post-like { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
-.post-actions .post-like[aria-pressed="true"] svg { color: var(--like); }
+:is(.post-actions .post-like, .comment-actions .comment-like) { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
+:is(.post-actions .post-like, .comment-actions .comment-like)[aria-pressed="true"] svg { color: var(--like); }
 @media (hover: none) {
   .aero-home .post-actions .post-like:hover:not(:active) {
     background: transparent;
