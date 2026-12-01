@@ -4,19 +4,37 @@ import AssetImage from "./AssetImage";
 import { useDialogBackdrop } from "../hooks/useDialogBackdrop";
 import { useNearViewport } from "../hooks/useNearViewport";
 import type { FeedCardState } from "../lib/feedWindow";
+import { imagePreviews } from "@commune/shared";
+
+// Old URLs have no dimensions. Learn them only from the image the user already loaded.
+const learnedDimensions = new Map<string, { width: number; height: number }>();
+
+function galleryRatio(src: string) {
+  const manifest = imagePreviews(src);
+  if (manifest?.originalHeight) return `${manifest.originalWidth} / ${manifest.originalHeight}`;
+  const known = learnedDimensions.get(src);
+  return known ? `${known.width} / ${known.height}` : "2 / 1";
+}
 
 function GalleryImage({ src, alt, hidden, onSettled }: { src: string; alt: string; hidden: boolean; onSettled?: (loaded: boolean) => void }) {
   const [state, setState] = useState<"loading" | "loaded" | "error">("loading");
   useLayoutEffect(() => {
     if (state !== "loading") onSettled?.(state === "loaded");
   }, [state, onSettled]);
-  return <span className={`gallery-image${state === "loaded" ? "" : " gallery-image--waiting"}`}>
+  return <span className={`gallery-image${state === "loaded" ? "" : " gallery-image--waiting"}`} style={{ aspectRatio: galleryRatio(src) }}>
     {state === "loading" && <span className="gallery-image__loading" role="status" aria-label="Загрузка изображения" />}
     {state === "error" && <span className="gallery-image__error">Не удалось загрузить изображение</span>}
     <AssetImage src={src} alt={alt} draggable={false} loading="eager" decoding="async"
       preview="post" sizes="(max-width: 600px) calc(100vw - 70px), (max-width: 1100px) calc(100vw - 64px), 760px"
       fetchPriority={hidden ? "low" : "auto"}
-      onLoad={() => setState("loaded")} onError={() => setState("error")} />
+      onLoad={({ currentTarget: { naturalWidth, naturalHeight } }) => {
+        if (naturalWidth && naturalHeight && !imagePreviews(src)?.originalHeight) {
+          learnedDimensions.delete(src);
+          learnedDimensions.set(src, { width: naturalWidth, height: naturalHeight });
+          if (learnedDimensions.size > 4096) learnedDimensions.delete(learnedDimensions.keys().next().value!);
+        }
+        setState("loaded");
+      }} onError={() => setState("error")} />
   </span>;
 }
 
@@ -76,7 +94,7 @@ export default function ImageGallery({ images, alt, mobileCarouselFrom = 3, reta
     return <button type="button" className="image-gallery__item" key={`${url}-${i}`}
       hidden={carousel && i !== visibleSlide} onClick={() => setIndex(i)}
       aria-label={`Открыть изображение ${i + 1} из ${images.length}`}>
-      {near ? <GalleryImage src={url} alt={alt} hidden={carousel && i !== visibleSlide && i !== requestedSlide} onSettled={carousel && i === requestedSlide ? settleSlide : undefined} /> : <span className="gallery-image gallery-image--waiting" />}
+      {near ? <GalleryImage src={url} alt={alt} hidden={carousel && i !== visibleSlide && i !== requestedSlide} onSettled={carousel && i === requestedSlide ? settleSlide : undefined} /> : <span className="gallery-image gallery-image--waiting" style={{ aspectRatio: galleryRatio(url) }} />}
     </button>;
   });
   const moveSlide = (offset: number) => {

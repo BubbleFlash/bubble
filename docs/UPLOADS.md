@@ -16,6 +16,8 @@ The public upload endpoint accepts `?preview=post` or `?preview=avatar`. It keep
 
 The gallery and avatar select resources with `srcset` and `sizes`. The full-screen viewer uses the preserved original. A legacy path works as before. The preview URL adds `?w=<width>` to the canonical path. The API checks moderation using the canonical path before reading the variant. Preview responses use the proxy and its ETag policy. A missing preview falls back to the original. Normal deletion of an unreferenced upload deletes its previews.
 
+New static post uploads include the oriented width and height in the canonical filename, using `-p<mask>-<width>-<height>`. Mask zero carries dimensions for an original with no variants. The gallery reserves space from the aspect ratio before requesting bytes. Existing paths and codecs without reliable dimensions keep their original URL. The client can learn dimensions from images it already displayed. [Feed regression notes](performance/FEED-REGRESSIONS.md)
+
 The API and the shared schema must support the new path before the frontend requests variants. A rollback to an API version that predates the new path format would reject paths already produced by the new version. To pause new variants, stop requesting or generating them while retaining the new path reader and validator.
 
 ## Reusing existing downloads (#58)

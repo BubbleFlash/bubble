@@ -224,6 +224,16 @@ describe("POST /api/uploads", () => {
     expect(storage.uploadObject.mock.calls).toEqual([[response.body.url.slice(1), png, "image/png"]]);
   });
 
+  it("publishes oriented dimensions for a post even when the original needs no preview", async () => {
+    const original = await sharp({ create: { width: 120, height: 240, channels: 3, background: "#37658a" } })
+      .jpeg().withMetadata({ orientation: 6 }).toBuffer();
+    const response = await request(app).post("/api/uploads?preview=post").set(auth)
+      .attach("file", original, "rotated.jpg");
+    expect(response.status).toBe(201);
+    expect(response.body.url).toMatch(/^\/uploads\/[a-f0-9]{32}-p0-240-120\.jpg$/);
+    expect(storage.uploadObject.mock.calls).toEqual([[response.body.url.slice(1), original, "image/jpeg"]]);
+  });
+
   it("checks moderation on the original and conditionally serves the exact preview key", async () => {
     env.S3_DIRECT_IMAGES = true;
     env.S3_PUBLIC_ENDPOINT = "https://storage.example.test";

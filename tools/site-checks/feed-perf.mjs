@@ -18,14 +18,19 @@ const profiles = (process.argv[4] ?? "desktop,mobile").split(",");
 const cap = Number(process.argv[5] ?? 240);
 const scrollOnly = process.env.BUBBLE_PERF_SCROLL_ONLY === "1";
 const continuousDepth = mode === "depth" && process.env.BUBBLE_PERF_INPUT === "continuous";
+const renderStudy = mode === "render";
+if (renderStudy) process.env.BUBBLE_PERF_RENDER_STUDY = "1";
+const feedGeometryProbe = mode === "depth" && process.env.BUBBLE_PERF_GEOMETRY === "1";
 const windowed = process.env.BUBBLE_PERF_WINDOW === "1";
 const filmstrip = mode === "media" && process.env.BUBBLE_PERF_FILMSTRIP === "1";
 const galleryStudy = mode === "media" && process.env.BUBBLE_PERF_GALLERY === "1";
 const audioPair = galleryStudy && process.env.BUBBLE_PERF_AUDIO_PAIR === "1";
-const delivery = process.env.BUBBLE_PERF_DELIVERY === "mixed" ? "mixed"
+const delivery = renderStudy || process.env.BUBBLE_PERF_DELIVERY === "mixed" ? "mixed"
   : galleryStudy && process.env.BUBBLE_PERF_DELIVERY === "1";
 const uploadStudy = mode === "avatars" && process.env.BUBBLE_PERF_UPLOAD_SAMPLES === "1";
 function variants() {
+  if (renderStudy) return process.env.BUBBLE_PERF_CASES === "current"
+    ? ["current"] : ["current", "fixed-window", "static-media", "simple-shell"];
   if (mode === "mount") return ["full", "limited"];
   if (mode === "effects") return ["default", "reduced"];
   if (mode === "cadence")
@@ -51,7 +56,8 @@ const output = join(
   "feed-perf",
   new Date().toISOString().replaceAll(/[:.]/g, "-") + "-" + mode,
 );
-assert.ok(["depth", "mount", "effects", "media", "session", "cadence", "avatars"].includes(mode));
+assert.ok(["depth", "mount", "effects", "media", "session", "cadence", "avatars", "render"].includes(mode));
+if (renderStudy) assert.ok(windowed && profiles.every(profile => profile !== "desktop") && cap >= 40);
 assert.ok(Number.isSafeInteger(repeats) && repeats >= 1 && repeats <= 12);
 assert.ok(profiles.every((profile) => ["desktop", "mobile", "mobile6"].includes(profile)));
 assert.ok(Number.isSafeInteger(cap) && cap >= 20 && cap <= 1000 && cap % 20 === 0);
@@ -121,6 +127,8 @@ try {
     cap,
     scrollOnly,
     continuousDepth,
+    feedGeometryProbe,
+    overscanOverride: process.env.VITE_FEED_OVERSCAN,
     windowed,
     filmstrip,
     galleryStudy,
@@ -181,7 +189,7 @@ async function runCase(profile, run, variant) {
   const viewport = mobile ? { width: 390, height: 850 } : { width: 1280, height: 850 };
   const cpuRate = profile === "mobile6" ? 6 : mobile ? 4 : 1;
   const name =
-    mode === "cadence" || mode === "avatars" || galleryStudy
+    renderStudy || mode === "cadence" || mode === "avatars" || galleryStudy
       ? `${profile}-${windowed ? "window" : "full"}-${variant}-${run}`
       : `${profile}-${windowed ? "window" : variant}-${run}`;
   const context = await browser.newContext({
@@ -251,6 +259,14 @@ async function runCase(profile, run, variant) {
       });
     }
     await page.addInitScript(installProbe);
+    if (renderStudy) await page.addInitScript((variant) => {
+      window.feedStudy = { stub: variant === "static-media", commits: [], rangeCommits: [], heightChanges: [], textProbes: [], overflowChecks: [], mounts: [] };
+      window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
+        supportsFiber: true,
+        inject: () => 1,
+        onCommitFiberRoot: () => window.feedStudy.commits.push(performance.now()),
+      };
+    }, variant);
     if (mode === "media" || mode === "avatars") await page.addInitScript(installAvatarProbe);
     if (mode === "avatars")
       await page.addInitScript((v) => {
@@ -264,6 +280,21 @@ async function runCase(profile, run, variant) {
       }, variant);
     await page.goto(server.origin, { waitUntil: "domcontentloaded" });
     await card(0).waitFor();
+    if (feedGeometryProbe) await page.evaluate(() => {
+      const feed = document.querySelector(".feed-window");
+      window.perfProbe.rowChanges = [];
+      if (!feed) return;
+      const observer = new window.MutationObserver(records => {
+        let mounted = 0;
+        let removed = 0;
+        for (const record of records) {
+          for (const node of record.addedNodes) if (node.dataset?.feedRow) mounted++;
+          for (const node of record.removedNodes) if (node.dataset?.feedRow) removed++;
+        }
+        if (mounted || removed) window.perfProbe.rowChanges.push({ mounted, removed });
+      });
+      observer.observe(feed, { childList: true });
+    });
     await page.evaluate(() => document.fonts.ready);
     const navigation = await page.evaluate(() => ({
       firstCardObservedMs: performance.now(),
@@ -271,7 +302,7 @@ async function runCase(profile, run, variant) {
       paints: performance.getEntriesByType("paint").map((entry) => entry.toJSON()),
     }));
     const stopDepths =
-      mode === "mount"
+      renderStudy || mode === "mount"
         ? [cap]
         : ["effects", "session", "avatars", "cadence"].includes(mode)
           ? [20]
@@ -282,6 +313,38 @@ async function runCase(profile, run, variant) {
       const target = card(mode === "effects" ? 3 : depth - 7);
       await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
       await advance(page, target, depth, viewport);
+      if (renderStudy) {
+        if (variant === "simple-shell") await page.addStyleTag({ content: `
+          .aero-home { background: var(--aero-color-canvas) !important; }
+          .aero-home::before, .aero-home::after { background: none !important; }
+          .aero-home *, .aero-home *::before, .aero-home *::after {
+            backdrop-filter: none !important; -webkit-backdrop-filter: none !important;
+            box-shadow: none !important; text-shadow: none !important;
+            animation: none !important; transition: none !important;
+          }
+          .aero-home :is(.aero-window, .aero-fixed-frame, .aero-fixed-frame::before, .shell, .feed-post, .feed-tabs, .bottom-nav) {
+            background: var(--aero-color-surface-solid) !important;
+          }
+        ` });
+        if (variant === "fixed-window") {
+          await page.evaluate((depth) => {
+            window.feedStudy.fixed = { first: depth - 13, last: depth - 1 };
+            window.dispatchEvent(new Event("resize"));
+          }, depth);
+          await page.locator(`[data-feed-row="perf-${depth - 1}"]`).waitFor({ state: "attached" });
+        }
+        await page.evaluate((depth) => {
+          const target = document.querySelector(`article[data-post-id="perf-${depth - 7}"]`);
+          window.scrollBy(0, target.getBoundingClientRect().top - 180);
+          const observer = new window.MutationObserver(records => {
+            for (const record of records)
+              for (const node of record.addedNodes)
+                if (node.dataset?.feedRow) window.feedStudy.mounts.push({ id: node.dataset.feedRow, time: performance.now() });
+          });
+          observer.observe(document.querySelector(".feed-window"), { childList: true });
+        }, depth);
+        await delay(800);
+      }
       if (variant === "limited") await limitMount(page, depth - 20);
       if (variant === "reduced") {
         await page.addStyleTag({
@@ -308,6 +371,7 @@ async function runCase(profile, run, variant) {
       await page.evaluate(() => {
         for (const key of ["keys", "events", "longTasks", "loaf", "media"])
           window.perfProbe[key].length = 0;
+        if (window.perfProbe.rowChanges) window.perfProbe.rowChanges.length = 0;
         window.perfProbe.frames = {};
       });
       const traceFile = `${name}-${depth}.trace.json.gz`;
@@ -379,7 +443,18 @@ async function runCase(profile, run, variant) {
       }
       const film = filmstrip ? await captureFilmstrip(cdp, name, depth) : null;
       const windows = await trace(cdp, traceFile, async () => {
-        if (mode === "media") {
+        if (renderStudy) {
+          await page.evaluate(() => { window.feedStudy.gestureStart = performance.now(); });
+          for (const direction of [1, -1]) {
+            for (let pass = 1; pass <= 3; pass++) {
+              const start = await page.evaluate(() => window.scrollY);
+              await mark(page, `scroll-${direction === 1 ? "forward" : "back"}-${pass}`,
+                () => continuousGesture(cdp, "paced-touch", direction));
+              const end = await page.evaluate(() => window.scrollY);
+              assert.ok((end - start) * direction > 200, `Render study gesture: ${start} → ${end}`);
+            }
+          }
+        } else if (mode === "media") {
           await mediaActions(page, target, depth, mobile, variant);
         } else {
           await mark(page, "idle", () => delay(650));
@@ -389,7 +464,7 @@ async function runCase(profile, run, variant) {
           }
           if (mode !== "effects" && !scrollOnly) await commentAndLike(page, target);
         }
-        return page.evaluate(() => ({ ...window.perfProbe, timeOrigin: performance.timeOrigin }));
+        return page.evaluate(() => ({ ...window.perfProbe, timeOrigin: performance.timeOrigin, feedStudy: window.feedStudy }));
       }).finally(async () => {
         await film?.finish();
       });
@@ -411,6 +486,12 @@ async function runCase(profile, run, variant) {
           ),
         }),
       };
+      if (renderStudy && variant === "fixed-window") {
+        assert.ok(stats.structure.cards === 13, JSON.stringify(stats.structure));
+        const study = stats.windows.feedStudy;
+        // Measurements from preparation are kept in the artifact, separated by the trace marks.
+        assert.ok(!study.mounts.some(entry => entry.time > study.gestureStart), JSON.stringify(study.mounts));
+      }
       depths.push(stats);
       console.log(name, depth, structure.cards, "cards", structure.elements, "elements");
       await save(`${name}.json`, {

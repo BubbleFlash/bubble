@@ -153,10 +153,12 @@ function summarize(trace, marker, probe, serverRequests) {
   }
   const ms = marker.args.data.startTime;
   const endMs = ms + (end - marker.ts) / 1000;
+  const study = probe.feedStudy;
   const requests = serverRequests.filter(
     (request) => request.at >= probe.timeOrigin + ms && request.at <= probe.timeOrigin + endMs,
   );
   const mediaRequests = requests.filter((request) => request.path.startsWith("/perf-media/"));
+  const inGesture = (time) => time >= ms && time <= endMs;
   const mediaBefore = new Set(
     serverRequests
       .filter(
@@ -221,6 +223,24 @@ function summarize(trace, marker, probe, serverRequests) {
     engineThreadMs,
     engineCount,
     engineMaxMs,
+    ...(study && {
+      study: {
+        rowsMounted: study.mounts.filter(event => inGesture(event.time)).length,
+        reactCommits: study.commits.filter(inGesture).length,
+        rangeCommits: quantiles(study.rangeCommits.filter(event => inGesture(event.time)).map(event => event.duration)),
+        mountingCommits: quantiles(study.rangeCommits.filter(event => event.entering && inGesture(event.time)).map(event => event.duration)),
+        textProbes: study.textProbes.filter(event => inGesture(event.time)),
+        overflowChecks: study.overflowChecks?.filter(event => inGesture(event.time)),
+        heightChanges: study.heightChanges.filter(event => inGesture(event.time)),
+        mainBlockingMs: round(probe.longTasks.filter(event => inGesture(event.startTime))
+          .reduce((sum, event) => sum + Math.max(0, event.duration - 50), 0)),
+        mediaRequests: requests.filter(request => request.path.startsWith("/perf-media/")).length,
+        compositorMs: Object.fromEntries(["Layerize", "LayerTreeHostImpl::ActivateSyncTree", "MainFrame.Draw", "GpuImageDecodeCache::DecodeImage"].map(name => [
+          name, round(thread.filter(event => event.name === name && event.ph === "X" && inWindow(event.ts))
+            .reduce((sum, event) => sum + event.dur, 0) / 1000),
+        ])),
+      },
+    }),
     network: {
       requests: requests.length,
       media: mediaRequests.length,

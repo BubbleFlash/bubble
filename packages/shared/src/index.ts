@@ -61,19 +61,20 @@ export const deleteAccountSchema = z.object({ confirmation: z.literal("УДАЛ�
 /** Canonical image path. New uploads can carry a manifest of their responsive variants. */
 export const uploadUrlSchema = z
   .string()
-  .regex(/^\/uploads\/[a-f0-9]{32}(?:-(?:p[123]|a[123])-[1-9]\d{0,4})?\.(png|jpg|gif|webp)$/, "Invalid image reference");
+  .regex(/^\/uploads\/[a-f0-9]{32}(?:-(?:p[0-3]-[1-9]\d{0,4}-[1-9]\d{0,4}|[pa][123]-[1-9]\d{0,4}))?\.(png|jpg|gif|webp)$/, "Invalid image reference");
 
 export const imagePreviewWidths = { post: [640, 1280], avatar: [96, 192] } as const;
 export type ImagePreviewKind = keyof typeof imagePreviewWidths;
 
 export function imagePreviews(url: string) {
-  const manifest = /^\/uploads\/[a-f0-9]{32}-([pa])([123])-([1-9]\d{0,4})\.(?:png|jpg|webp)$/.exec(url);
+  const manifest = /^\/uploads\/[a-f0-9]{32}-(?:(p)([0-3])-([1-9]\d{0,4})-([1-9]\d{0,4})|([pa])([123])-([1-9]\d{0,4}))\.(?:png|jpg|webp)$/.exec(url);
   if (!manifest) return undefined;
-  const [, role, mask, originalWidth] = manifest;
-  const kind = role === "p" ? "post" : "avatar";
+  const [, post, postMask, postWidth, postHeight, legacyRole, legacyMask, legacyWidth] = manifest;
+  const kind = (post ?? legacyRole) === "p" ? "post" : "avatar";
   return {
-    kind, originalWidth: Number(originalWidth),
-    widths: imagePreviewWidths[kind].filter((_, index) => Number(mask) & (1 << index)),
+    kind, originalWidth: Number(postWidth ?? legacyWidth),
+    originalHeight: postHeight ? Number(postHeight) : undefined,
+    widths: imagePreviewWidths[kind].filter((_, index) => Number(postMask ?? legacyMask) & (1 << index)),
   };
 }
 

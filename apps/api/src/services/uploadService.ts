@@ -30,7 +30,9 @@ export async function saveImage(
 ): Promise<string> {
   const id = crypto.randomBytes(16).toString("hex");
   const previews = kind && ext !== "gif" ? await prepareImagePreviews(buffer, kind) : undefined;
-  const manifest = previews ? `-${kind === "post" ? "p" : "a"}${previews.mask}-${previews.width}` : "";
+  const manifest = previews
+    ? (kind === "post" ? `-p${previews.mask}-${previews.width}-${previews.height}` : `-a${previews.mask}-${previews.width}`)
+    : "";
   const name = `${id}${manifest}.${ext}`;
   const key = `${STORAGE_PREFIX}/${name}`;
   const url = `/uploads/${name}`;

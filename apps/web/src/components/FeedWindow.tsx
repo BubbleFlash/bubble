@@ -4,6 +4,8 @@ import type { PostDTO } from "@commune/shared";
 import PostCard from "./PostCard";
 import {
   FeedGeometry,
+  feedContentKey,
+  feedHeightKey,
   type FeedAnchor,
   type FeedCardState,
   type FeedMeasurements,
@@ -14,6 +16,7 @@ import { FEED_SCROLL_RESET } from "../lib/feedNavigation";
 
 const focusable = 'a[href], button, input, textarea, select, [tabindex]:not([tabindex="-1"])';
 const gutter = 8;
+const overscanOverride = import.meta.env.VITE_FEED_OVERSCAN;
 
 function rowControls(row: HTMLElement) {
   return [...row.querySelectorAll<HTMLElement>(focusable)].filter(
@@ -27,11 +30,13 @@ function rowControls(row: HTMLElement) {
 
 const Row = memo(function Row({
   post,
+  height,
   session,
   pinTarget,
   attach,
 }: {
   post: PostDTO;
+  height: number;
   session: FeedSession;
   pinTarget?: string;
   attach: (id: string, node: HTMLDivElement | null, state: FeedCardState) => void;
@@ -42,8 +47,10 @@ const Row = memo(function Row({
     [attach, post.id, state],
   );
   return (
-    <div className="feed-window-row" data-feed-row={post.id} ref={ref}>
-      <PostCard post={post} inlineComments pinTarget={pinTarget} retained={state} />
+    <div className="feed-window-row" data-feed-row={post.id} ref={ref} style={{ height }}>
+      <div className="feed-window-row__content">
+        <PostCard post={post} inlineComments pinTarget={pinTarget} retained={state} />
+      </div>
     </div>
   );
 });
@@ -80,11 +87,12 @@ export default function FeedWindow({
       previous &&
       previousMeasurement.current === layoutMeasurement &&
       previous.indices.size === posts.length &&
-      posts.every(({ id }, index) => previous.indices.get(id) === index)
+      posts.every((post, index) => previous.indices.get(post.id) === index &&
+        (currentPosts.current[index] === post || feedContentKey(currentPosts.current[index]!) === feedContentKey(post)))
     )
       return previous;
-    return new FeedGeometry(posts, layoutMeasurement);
-  }, [posts, layoutMeasurement]);
+    return new FeedGeometry(posts, layoutMeasurement, session.cards);
+  }, [posts, layoutMeasurement, session.cards]);
   useLayoutEffect(() => {
     currentPosts.current = posts;
     previousMeasurement.current = layoutMeasurement;
@@ -100,11 +108,11 @@ export default function FeedWindow({
   const attach = useCallback(
     (id: string, node: HTMLDivElement | null, state: FeedCardState) => {
       const previous = rows.current.get(id);
-      if (previous) observer.current?.unobserve(previous);
+      if (previous) observer.current?.unobserve(previous.firstElementChild!);
       if (node) {
         session.cards.set(id, state);
         rows.current.set(id, node);
-        observer.current?.observe(node, { box: "border-box" });
+        observer.current?.observe(node.firstElementChild!, { box: "border-box" });
       } else {
         rows.current.delete(id);
         if (
@@ -131,7 +139,7 @@ export default function FeedWindow({
     let scrollTarget: EventTarget;
     let scroller = getPageScroller();
     if (!scroller) return;
-    const pendingSizes = new Map<string, { node: Element; height: number }>();
+    let bottomBeforeMount: number | undefined;
     const getViewport = () => {
       const listTop = list.getBoundingClientRect().top;
       const paneTop =
@@ -167,29 +175,15 @@ export default function FeedWindow({
       const viewport = getViewport();
       let start = viewport.start;
       const { size } = viewport;
-      const atBottom =
-        start > 0 && scroller!.scrollHeight - scroller!.clientHeight - scroller!.scrollTop < 2;
       let adjustment = 0;
-      const anchor = start > 0 ? geometry.indexAt(start) : -1;
-      let changedHeight = false;
-      for (const [id, { node, height }] of pendingSizes) {
-        const index = geometry.indices.get(id);
-        if (index === undefined || rows.current.get(id) !== node || height <= gutter) continue;
-        if (!measurement.heights.has(id) && measurement.heights.size >= 4096) {
-          measurement.heights.delete(measurement.heights.keys().next().value!);
-        }
-        measurement.heights.set(id, height);
-        const delta = geometry.measure(index, height);
-        if (index < anchor) adjustment += delta;
-        changedHeight ||= Math.abs(delta) > 0.1;
-      }
-      pendingSizes.clear();
 
-      const saved =
-        pendingRestore.current ??
-        (previousGeometry.current !== geometry && scroller!.scrollTop > 1
-          ? lastAnchor.current
-          : null);
+      let saved = pendingRestore.current;
+      const previousLayout = previousGeometry.current;
+      if (!saved && previousLayout && previousLayout !== geometry && start > 0) {
+        const index = previousLayout.indexAt(start);
+        const id = previousLayout.ids[index];
+        saved = id ? { id, index, offset: previousLayout.offset(index) - start } : lastAnchor.current;
+      }
       previousGeometry.current = geometry;
       if (saved) {
         const index = geometry.indices.get(saved.id);
@@ -201,8 +195,10 @@ export default function FeedWindow({
         pendingRestore.current = null;
       }
       start += adjustment;
-      const first = geometry.indexAt(start - size);
-      const last = geometry.indexAt(start + size * 2);
+      const overscan = overscanOverride === "1" ? 1 : overscanOverride === "2" ? 2
+        : window.matchMedia("(max-width: 1100px)").matches ? 1 : 2;
+      const first = geometry.indexAt(start - size * overscan);
+      const last = geometry.indexAt(start + size * (1 + overscan));
       const current = viewRef.current;
       // Keep the existing range until the viewport approaches its buffered edge.
       const safeFirst = geometry.indexAt(start - size / 3);
@@ -226,24 +222,18 @@ export default function FeedWindow({
       const next = [...indices].sort((a, b) => a - b);
       const rangeChanged =
         next.length !== current.length || next.some((index, i) => index !== current[i]);
-      // Measured rows already occupy their real height in flow. Only changing
-      // which rows are represented by spacers requires a React commit.
+      // Rows and spacers occupy the same geometry when they trade places.
       if (rangeChanged) {
+        const scrollTop = scroller!.scrollTop;
+        if (!saved && start > 0 && scroller!.scrollHeight - size - scrollTop < 2)
+          bottomBeforeMount = scrollTop;
         viewRef.current = next;
         if (sync) flushSync(() => setView(next));
         else setView(next);
       }
-      if (
-        sync &&
-        atBottom &&
-        !saved &&
-        endIndex === posts.length - 1 &&
-        (changedHeight || rangeChanged)
-      ) {
-        scroller!.scrollTo({ top: scroller!.scrollHeight, behavior: "instant" });
-        start = getViewport().start;
-      } else if (Math.abs(adjustment) >= 0.5) {
+      if (Math.abs(adjustment) >= 0.5) {
         scroller!.scrollBy({ top: adjustment, behavior: "instant" });
+        start = getViewport().start;
       }
       const visible = geometry.indexAt(start);
       const nextAnchor =
@@ -317,25 +307,59 @@ export default function FeedWindow({
       }
     };
     const sizes = new ResizeObserver((entries) => {
+      const changed: { row: HTMLElement; index: number; height: number }[] = [];
       for (const entry of entries) {
         if (entry.target === list) {
-          const nextWidth = Math.round(entry.contentRect.width);
+          const nextWidth = entry.contentRect.width;
           if (nextWidth && nextWidth !== measurement.width) {
             if (measurement.width) measurement.heights.clear();
             measurement.width = nextWidth;
             refreshLayoutMeasurement({ ...measurement });
           }
         } else {
-          const row = entry.target as HTMLDivElement;
+          const row = entry.target.parentElement!;
+          const id = row.dataset.feedRow!;
+          const index = geometry.indices.get(id);
+          if (index === undefined || rows.current.get(id) !== row) continue;
           const height = entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height + gutter;
-          pendingSizes.set(row.dataset.feedRow!, { node: row, height });
+          if (height <= gutter) continue;
+          if (height !== geometry.height(index)) changed.push({ row, index, height });
+          measurement.heights.delete(id);
+          const state = session.cards.get(id);
+          measurement.heights.set(id, { key: feedHeightKey(currentPosts.current[index]!, state), height });
+          if (measurement.heights.size > 4096)
+            measurement.heights.delete(measurement.heights.keys().next().value!);
         }
       }
+      if (!changed.length) return;
+      const { start } = getViewport();
+      const anchor = start >= 0 ? geometry.indexAt(start) : -1;
+      const scrollTop = scroller!.scrollTop;
+      const atBottom = start > 0 && (
+        scroller!.scrollHeight - scroller!.clientHeight - scrollTop < 2 ||
+        (bottomBeforeMount !== undefined && Math.abs(scrollTop - bottomBeforeMount) < 2)
+      );
+      bottomBeforeMount = undefined;
+      let adjustment = 0;
+      let totalDelta = 0;
+      for (const { row, index, height } of changed) {
+        row.style.height = `${height}px`;
+        const delta = geometry.measure(index, height);
+        if (index < anchor) adjustment += delta;
+        totalDelta += delta;
+      }
+      // Publish geometry and preserve the anchor in the same rendering step.
+      // ResizeObserver measures the inner card, so writing the outer row cannot
+      // trigger another measurement of the same height.
+      if (atBottom && Math.abs(totalDelta) >= 0.5)
+        scroller!.scrollTo({ top: scroller!.scrollHeight, behavior: "instant" });
+      else if (Math.abs(adjustment) >= 0.5)
+        scroller!.scrollTo({ top: scrollTop + adjustment, behavior: "instant" });
       schedule();
     });
     observer.current = sizes;
     sizes.observe(list);
-    for (const row of rows.current.values()) sizes.observe(row, { box: "border-box" });
+    for (const row of rows.current.values()) sizes.observe(row.firstElementChild!, { box: "border-box" });
     bindScroll();
     window.addEventListener("resize", resize);
     window.addEventListener("blur", schedule);
@@ -366,7 +390,7 @@ export default function FeedWindow({
       document.removeEventListener("selectionchange", selectionChanged);
       document.fonts.removeEventListener("loadingdone", fontChange);
     };
-  }, [geometry, measurement, remember]);
+  }, [geometry, measurement, remember, session.cards]);
 
   useLayoutEffect(() => {
     for (const id of measurement.heights.keys()) {
@@ -386,7 +410,8 @@ export default function FeedWindow({
           space > 0 && (
             <div key={`before-${post.id}`} aria-hidden="true" style={{ height: space }} />
           ),
-          <Row key={post.id} post={post} session={session} pinTarget={pinTarget} attach={attach} />,
+          <Row key={post.id} post={post} height={geometry.height(index)}
+            session={session} pinTarget={pinTarget} attach={attach} />,
         ];
       })}
       {cursor < posts.length && (

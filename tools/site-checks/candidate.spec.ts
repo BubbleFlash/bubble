@@ -986,6 +986,175 @@ test("type a comment at both ends of a long desktop feed", async ({ page }, info
   }
 });
 
+test("windowed feed anchors a stopped reader while a legacy photo above loads", async ({ page }, info) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const photo = "/anchor-test/portrait.svg";
+  const release = Promise.withResolvers<void>();
+  const items = Array.from({ length: 60 }, (_, index) => ({
+    ...posts[0]!, id: `anchor-${index}`, content: `Запись ${index}`, musicAttachments: [],
+    imageUrls: index === 8 ? [photo] : [],
+  }));
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.route("**/anchor-test/portrait.svg", async route => {
+    await release.promise;
+    await route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="700"><rect width="100%" height="100%" fill="teal"/></svg>' });
+  });
+  await page.goto(origin);
+  const row = page.locator('[data-feed-row="anchor-9"]');
+  await expect(page.locator(".feed-window")).toBeAttached();
+  await page.evaluate(() => window.scrollTo(0, 1300));
+  await expect(row).toBeAttached();
+  await row.evaluate(element => window.scrollBy(0, element.getBoundingClientRect().top + 8));
+  const portrait = page.locator(`[src$="${photo}"]`);
+  await expect(portrait).toBeAttached();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const samples = row.evaluate(element => new Promise<{ y: number; height: number; scroll: number }[]>(resolve => {
+    const data: { y: number; height: number; scroll: number }[] = [];
+    function sample() {
+      data.push({ y: element.getBoundingClientRect().top, height: element.previousElementSibling!.getBoundingClientRect().height, scroll: window.scrollY });
+      if (data.length < 45) requestAnimationFrame(sample);
+      else resolve(data);
+    }
+    requestAnimationFrame(sample);
+  }));
+  await page.waitForTimeout(100);
+  release.resolve();
+  await expect(portrait).toHaveJSProperty("complete", true);
+  const frames = await samples;
+  await info.attach("stationary-anchor", { body: JSON.stringify({ anchor: "anchor-9", frames }), contentType: "application/json" });
+  expect(Math.max(...frames.map(frame => frame.height)) - Math.min(...frames.map(frame => frame.height))).toBeGreaterThan(100);
+  expect(Math.max(...frames.map(frame => Math.abs(frame.y - frames[0]!.y)))).toBeLessThanOrEqual(2);
+  const legacy = page.locator('[data-feed-row="anchor-8"]');
+  const position = await page.evaluate(() => window.scrollY);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(legacy).toHaveCount(0);
+  await page.evaluate(y => window.scrollTo(0, y), position);
+  await expect.poll(async () => (await legacy.locator(".image-gallery").boundingBox())?.height ?? 0).toBeCloseTo(540, 0);
+});
+
+test("windowed feed reserves photo dimensions and keeps media behind sticky controls", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const photo = `/uploads/${"a".repeat(32)}-p0-300-700.png`;
+  const release = Promise.withResolvers<void>();
+  const items = Array.from({ length: 60 }, (_, index) => ({
+    ...posts[0]!, id: `reserved-${index}`, content: `Запись ${index}`, musicAttachments: [],
+    imageUrls: index === 0 || index === 4 ? [photo] : [],
+  }));
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.route(url => url.pathname === photo, async route => {
+    await release.promise;
+    await route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="700"><rect width="100%" height="100%" fill="teal"/></svg>' });
+  });
+  await page.goto(origin);
+  const row = page.locator('[data-feed-row="reserved-0"]');
+  const gallery = row.locator(".image-gallery");
+  await expect(gallery).toBeVisible();
+  await expect.poll(async () => (await gallery.boundingBox())!.height).toBeCloseTo(540, 0);
+  await gallery.evaluate(element => window.scrollBy(0, element.getBoundingClientRect().top + 20));
+  const picture = gallery.locator("img");
+  await expect(picture).toBeAttached();
+  const before = (await row.boundingBox())!.height;
+  release.resolve();
+  await expect(picture).toHaveJSProperty("naturalHeight", 700);
+  await expect(row.locator(".gallery-image--waiting")).toHaveCount(0);
+  expect((await row.boundingBox())!.height).toBeCloseTo(before, 0);
+  await expect.poll(() => gallery.evaluate(element => {
+    const tabs = document.querySelector(".feed-tabs")!.getBoundingClientRect();
+    const { left, width, top, bottom } = element.getBoundingClientRect();
+    const y = (tabs.top + tabs.bottom) / 2;
+    return top < y && y < bottom && Boolean(document.elementFromPoint(left + width / 2, y)?.closest(".feed-tabs"));
+  })).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(row).toHaveCount(0);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect.poll(async () => (await gallery.boundingBox())!.height).toBeCloseTo(540, 0);
+  expect((await row.boundingBox())!.height).toBeCloseTo(before, 0);
+  if (page.viewportSize()!.width <= 1100) {
+    await page.evaluate(() => window.scrollTo(0, 750));
+    const later = page.locator('[data-feed-row="reserved-4"] .image-gallery');
+    await expect(later).toBeAttached();
+    await later.evaluate(element => {
+      const dock = document.querySelector(".bottom-nav")!.getBoundingClientRect();
+      const { top, height } = element.getBoundingClientRect();
+      window.scrollBy(0, top + height / 2 - dock.top);
+    });
+    await expect.poll(() => later.evaluate(element => {
+      const dock = document.querySelector(".bottom-nav")!.getBoundingClientRect();
+      const { left, width, top, bottom } = element.getBoundingClientRect();
+      const y = (dock.top + dock.bottom) / 2;
+      return top < y && y < bottom && Boolean(document.elementFromPoint(left + width / 2, y)?.closest(".bottom-nav"));
+    })).toBe(true);
+  }
+});
+
+test("windowed feed keeps the anchor during continuous scroll and reversal", async ({ page, context, browserName }, info) => {
+  test.skip(browserName !== "chromium", "CDP scroll gestures");
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const items = Array.from({ length: 60 }, (_, index) => {
+    const height = [120, 330, 700][index % 3];
+    const image = index % 2 ? `/uploads/${index.toString(16).padStart(32, "0")}-p0-300-${height}.png` : `/anchor-test/${index}-${height}.svg`;
+    return { ...posts[0]!, id: `continuous-${index}`, content: `Запись ${index}`, musicAttachments: [], imageUrls: [image] };
+  });
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.route(/\/(?:anchor-test|uploads)\//, async route => {
+    // Let cold images finish at different points in an active gesture.
+    const height = Number(/-(\d+)\./.exec(new URL(route.request().url()).pathname)?.[1]);
+    await new Promise(resolve => setTimeout(resolve, height));
+    await route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="${height}"><rect width="100%" height="100%" fill="teal"/></svg>` });
+  });
+  await page.goto(origin);
+  await expect(page.locator(".feed-window")).toBeAttached();
+  await page.evaluate(() => window.scrollTo(0, 1000));
+  const viewport = page.viewportSize()!;
+  const cdp = await context.newCDPSession(page);
+  await page.evaluate(() => {
+    const scrollTo = Element.prototype.scrollTo;
+    const samples: { anchor?: string; scroll: number; correction: number; residual: number; mounted: number }[] = [];
+    let anchor: HTMLElement | null = null;
+    let previousY = 0;
+    let previousScroll = window.scrollY;
+    let correction = 0;
+    let frame = 0;
+    Element.prototype.scrollTo = function (...args: [ScrollToOptions]) {
+      const before = window.scrollY;
+      scrollTo.apply(this, args);
+      if (this === document.scrollingElement) correction += window.scrollY - before;
+    };
+    const observe = () => {
+      const scroll = window.scrollY;
+      const residual = anchor?.isConnected ? anchor.getBoundingClientRect().top - previousY + (scroll - previousScroll) - correction : 0;
+      const rows = [...document.querySelectorAll<HTMLElement>(".feed-window-row")];
+      samples.push({ anchor: anchor?.dataset.feedRow, scroll, correction, residual, mounted: rows.length });
+      anchor = rows.find(row => {
+        const { top, bottom } = row.getBoundingClientRect();
+        return top <= 0 && bottom > 0;
+      }) ?? null;
+      previousY = anchor?.getBoundingClientRect().top ?? 0;
+      previousScroll = scroll;
+      correction = 0;
+      frame = requestAnimationFrame(observe);
+    };
+    frame = requestAnimationFrame(observe);
+    Object.assign(window, { stopFeedProbe: () => {
+      cancelAnimationFrame(frame);
+      Element.prototype.scrollTo = scrollTo;
+      return samples;
+    } });
+  });
+  for (const [distance, speed] of [[-850, 500], [850, 500], [-500, 240], [500, 240]]) {
+    await cdp.send("Input.synthesizeScrollGesture", { x: viewport.width / 2, y: viewport.height / 2, yDistance: distance, speed, gestureSourceType: "mouse", preventFling: true });
+    await page.waitForTimeout(100);
+  }
+  const samples = await page.evaluate(() => (window as unknown as { stopFeedProbe: () => { anchor?: string; scroll: number; correction: number; residual: number; mounted: number }[] }).stopFeedProbe());
+  await info.attach("continuous-anchors", { body: JSON.stringify(samples), contentType: "application/json" });
+  expect(samples.filter(sample => sample.anchor).length).toBeGreaterThan(30);
+  expect(Math.max(...samples.map(sample => sample.scroll)) - Math.min(...samples.map(sample => sample.scroll))).toBeGreaterThan(400);
+  expect(Math.max(...samples.map(sample => Math.abs(sample.residual)))).toBeLessThanOrEqual(2);
+});
+
 test("windowed feed keeps focus, drafts, slides and history across deep scroll", async ({ page }, info) => {
   test.setTimeout(70_000);
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
@@ -997,7 +1166,7 @@ test("windowed feed keeps focus, drafts, slides and history across deep scroll",
     window.ResizeObserver = class extends Original {
       private tracked = new Set<Element>();
       observe(target: Element, options?: ResizeObserverOptions) {
-        if (target.matches(".feed-window, .feed-window-row") && !this.tracked.has(target)) {
+        if (target.matches(".feed-window, .feed-window-row__content") && !this.tracked.has(target)) {
           this.tracked.add(target);
           metrics.targets++;
         }
@@ -1084,50 +1253,51 @@ test("windowed feed keeps focus, drafts, slides and history across deep scroll",
   await info.attach("windowed-feed-mounted", { body: String(await cards.count()), contentType: "text/plain" });
 });
 
-test("post text reuses its cut after scrolling away and remeasures at a new width", async ({ page }) => {
+test("post text clamps native lines and retains controls across remount", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
-  const items = Array.from({ length: 40 }, (_, index) => ({
-    ...posts[0]!, id: `cut-${index}`,
-    content: "Проверяем перенос длинного текста по словам. ".repeat(35) + "Последняя строка",
-    imageUrls: [], musicAttachments: [],
+  const items = Array.from({ length: 60 }, (_, index) => ({
+    ...posts[0]!, id: `cut-${index}`, musicAttachments: [],
+    content: index === 0
+      ? "Первая строка 👩‍💻 https://example.test/visible\n" + "Длинная строка для обрезки\n".repeat(12) + "Последняя строка https://example.test/hidden"
+      : index === 1 ? "Короткий текст 👩‍💻" : "Переносы сохранены. ".repeat(20),
   }));
   await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
   await page.goto(origin);
   const first = page.locator('[data-post-id="cut-0"]');
-  const body = first.locator(".post-text__body");
+  const short = page.locator('[data-post-id="cut-1"]');
+  const body = first.locator("p.post-body");
   const expand = first.getByRole("button", { name: "Читать далее…" });
   await expect(expand).toBeVisible();
-  await page.evaluate(async () => { await document.fonts.ready; });
-  await body.evaluate(el => {
-    el.setAttribute("data-probes", "0");
-    new MutationObserver(records => {
-      const probes = records.flatMap(record => [...record.addedNodes])
-        .filter(node => node instanceof HTMLElement && node.style.visibility === "hidden");
-      el.setAttribute("data-probes", String(Number(el.getAttribute("data-probes")) + probes.length));
-    }).observe(el, { childList: true });
-    new IntersectionObserver(([entry]) => {
-      el.setAttribute("data-near", String(entry!.isIntersecting));
-    }, { rootMargin: "600px 0px" }).observe(el);
-  });
-  await expand.evaluate(el => el.focus({ preventScroll: true }));
-  const before = await body.innerText();
-  await page.evaluate(() => window.scrollTo({ top: 2500, behavior: "instant" }));
-  await expect(body).toHaveAttribute("data-near", "false");
-  await expect(expand).toBeFocused();
-  await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
-  await expect(body).toHaveAttribute("data-near", "true");
-  await body.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-  await expect(body).toHaveAttribute("data-probes", "0");
-  expect(await body.innerText()).toBe(before);
-
-  await body.evaluate(el => { el.style.width = "150px"; });
-  await expect(body).toHaveAttribute("data-probes", "1");
-  await expect.poll(async () => (await body.innerText()).length).toBeLessThan(before.length);
+  expect(await expand.evaluate(el => el.previousElementSibling?.matches("p.post-body"))).toBe(true);
+  await expect(short.getByRole("button", { name: "Читать далее…" })).toHaveCount(0);
+  await expect(body.getByRole("link", { name: "https://example.test/visible" })).toHaveAttribute("tabindex", "0");
+  const hidden = body.getByRole("link", { name: "https://example.test/hidden" });
+  await expect(hidden).toHaveAttribute("tabindex", "-1");
+  const collapsedHeight = (await body.boundingBox())!.height;
   await expand.click();
-  await expect(body.getByText("Последняя строка", { exact: false })).toBeVisible();
-});
+  const collapse = first.getByRole("button", { name: "Свернуть" });
+  await expect(collapse).toHaveAttribute("aria-expanded", "true");
+  await expect(hidden).not.toHaveAttribute("tabindex");
+  expect((await body.boundingBox())!.height).toBeGreaterThan(collapsedHeight);
+  await collapse.blur();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(first).toHaveCount(0);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(collapse).toBeVisible();
+  await collapse.click();
+  await expect(expand).toBeVisible();
+  await expect.poll(async () => (await body.boundingBox())!.height).toBe(collapsedHeight);
+  await expect(body).toContainText("Первая строка 👩‍💻");
 
+  const wrapping = page.locator('[data-post-id="cut-2"]');
+  const wrapBody = wrapping.locator("p.post-body");
+  const wrapButton = wrapping.getByRole("button", { name: "Читать далее…" });
+  await wrapBody.evaluate(el => { el.style.width = "1000px"; });
+  await expect(wrapButton).toHaveCount(0);
+  await wrapBody.evaluate(el => { el.style.width = "100px"; });
+  await expect(wrapButton).toBeVisible();
+});
 test("windowed feed covers the viewport during a fast touch scroll", async ({ page, context, browserName }, info) => {
   test.skip(browserName !== "chromium" || !info.project.use.hasTouch);
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;

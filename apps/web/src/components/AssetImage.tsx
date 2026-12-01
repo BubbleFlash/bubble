@@ -16,7 +16,7 @@ export default function AssetImage({
   const direct = localUpload && failedSource !== src;
   const original = direct ? `${proxy}?direct=1` : proxy;
   const variants = direct && src && preview ? imagePreviews(src) : undefined;
-  const srcSet = variants && variants.kind === preview
+  const srcSet = variants?.widths.length && variants.kind === preview
     ? [...variants.widths.map(width => `${proxy}?w=${width} ${width}w`), `${original} ${variants.originalWidth}w`].join(", ")
     : props.srcSet;
   return (

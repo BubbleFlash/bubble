@@ -173,6 +173,7 @@ const textProbeControl = {
   enforce: "pre",
   transform(source, id) {
     if (!id.replaceAll("\\", "/").endsWith("/components/PostText.tsx")) return;
+    if (source.includes("post-body--clamped")) return;
     const at = "const update = () => {";
     if (!source.includes(at)) throw new Error("Missing PostText measurement point");
     const code = new MagicString(source);
@@ -187,6 +188,64 @@ const textProbeControl = {
       code: code.toString(),
       map: code.generateMap({ source: id, hires: true, includeContent: true }),
     };
+  },
+};
+
+// All four mobile render cases use this same production-mode build.
+const renderStudyProbe = {
+  name: "feed-render-study",
+  enforce: "pre",
+  transform(source, id) {
+    const file = id.replaceAll("\\", "/");
+    const inject = (at, replacement) => {
+      if (!source.includes(at)) throw new Error("Missing feed render probe: " + at);
+      source = source.replace(at, replacement);
+    };
+    if (file.endsWith("/components/FeedWindow.tsx")) {
+      inject("const indices = new Set(",
+        `const fixed = (window as any).feedStudy?.fixed;
+      const indices = new Set(`);
+      inject("Array.from({ length: endIndex - startIndex + 1 }, (_, i) => startIndex + i)",
+        "Array.from({ length: (fixed?.last ?? endIndex) - (fixed?.first ?? startIndex) + 1 }, (_, i) => (fixed?.first ?? startIndex) + i)");
+      inject("if (sync) flushSync(() => setView(next));", `if (sync) {
+        const time = performance.now();
+        const entering = next.filter(i => !current.includes(i)).length;
+        flushSync(() => setView(next));
+        (window as any).feedStudy?.rangeCommits.push({ time, duration: performance.now() - time, entering });
+      }`);
+      inject("const delta = geometry.measure(index, height);",
+        `const delta = geometry.measure(index, height);
+        (window as any).feedStudy?.heightChanges.push({ time: performance.now(), delta });`);
+      return source;
+    }
+    if (file.endsWith("/components/PostText.tsx")) {
+      if (source.includes("post-body--clamped")) {
+        inject("const updateToggle = () => {", "const updateToggle = () => { const time = performance.now();");
+        const check = "button!.hidden = element.scrollHeight <= element.clientHeight + 1;";
+        inject(check, check + `(window as any).feedStudy?.overflowChecks.push({ time, duration: performance.now() - time });`);
+        return source;
+      }
+      inject("const probe = element.cloneNode(false) as HTMLParagraphElement;",
+        `const time = performance.now();
+        const probe = element.cloneNode(false) as HTMLParagraphElement;`);
+      inject("finally { probe.remove(); }", `finally {
+        probe.remove();
+        (window as any).feedStudy?.textProbes.push({ time, duration: performance.now() - time,
+          id: element.closest("[data-feed-row]")?.getAttribute("data-feed-row") });
+      }`);
+      return source;
+    }
+    if (file.endsWith("/components/AssetImage.tsx")) {
+      inject("  return (", `  if ((window as any).feedStudy?.stub && (preview === "post" || preview === "avatar")) {
+    return <img {...props} ref={imageRef} style={{ ...props.style, background: "#adbac8" }} />;
+  }
+  return (`);
+      return source;
+    }
+    if (file.endsWith("/components/ImageGallery.tsx")) {
+      inject('("loading");', '((window as any).feedStudy?.stub ? "loaded" : "loading");');
+      return source;
+    }
   },
 };
 
@@ -276,7 +335,11 @@ export async function startFeedFixture(
       const legacy = delivery === "mixed" && postIndex % 2 === 0;
       const mask = legacy ? 0 : widths.reduce((bits, width, i) => bits | (responsive.has(`${index}/${width}`) ? 1 << i : 0), 0);
       const id = (canonicalPaths.size + 1).toString(16).padStart(32,"0");
-      const url = `/uploads/${id}${mask ? `-${avatar ? "a" : "p"}${mask}-${media[index].width}` : ""}.jpg`;
+      const { width, height } = media[index];
+      const manifest = !avatar && (process.env.BUBBLE_PERF_RENDER_STUDY === "1" || (!legacy && process.env.BUBBLE_PERF_GEOMETRY === "1"))
+        ? `-p${mask}-${width}-${height}`
+        : mask ? `-${avatar ? "a" : "p"}${mask}-${width}` : "";
+      const url = `/uploads/${id}${manifest}.jpg`;
       canonicalPaths.set(path,url);
       mediaRoutes.set(url,{ path,index });
       return url;
@@ -413,6 +476,7 @@ export async function startFeedFixture(
         },
       }] : []),
       ...(sessionStudy ? [windowCounterProbe] : []),
+      ...(process.env.BUBBLE_PERF_RENDER_STUDY === "1" ? [renderStudyProbe] : []),
       ...(/freeze-text|repeat-text/.test(process.env.BUBBLE_PERF_CASES ?? "")
         ? [textProbeControl]
         : []),

@@ -540,18 +540,26 @@
   .aero-checkbox:checked::after { content: none; }
 }
 
-.image-gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; margin-bottom: 10px; min-width: 0; }
+.image-gallery { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; margin-bottom: 10px; min-width: 0; isolation: isolate; }
 .image-gallery--1 { grid-template-columns: minmax(0, 1fr); }
 .image-gallery__item { display: block; min-width: 0; padding: 0; border: 0; border-radius: 8px; overflow: hidden; background: transparent; cursor: pointer; }
 .image-gallery__item[hidden] { display: none; }
-.gallery-image { display: block; position: relative; }
+.gallery-image { display: block; position: relative; height: 180px; }
 .gallery-image__loading { position: absolute; z-index: 1; top: 50%; left: 50%; width: 28px; height: 28px; margin: -14px; border: 3px solid #b9d9ed; border-top-color: #237cb7; border-radius: 50%; animation: gallery-loading .8s linear infinite; }
 .gallery-image__error { position: absolute; z-index: 1; inset: 0; display: grid; place-items: center; padding: 8px; color: var(--aero-color-text); }
 @keyframes gallery-loading { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .gallery-image__loading { animation-duration: 2s; } }
-.image-gallery__item img { display: block; width: 100%; height: 180px; object-fit: contain; }
+.image-gallery__item img { display: block; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .image-draft { display: flex; flex-wrap: wrap; gap: 6px; max-height: 180px; overflow-y: auto; }
 .post-text__body { position: relative; min-width: 0; }
+.post-text__body .post-body--clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 10;
+  max-block-size: 10lh;
+  overflow: hidden;
+  overflow: clip;
+}
 .post-images { position: relative; overflow: hidden; border-radius: 6px; }
 .post-images--concealed .post-images__gallery { filter: blur(24px); pointer-events: none; }
 .post-images__cover { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; background: rgb(85 93 101 / 79%); color: white; display: flex; flex-direction: column; gap: 8px; align-items: center; justify-content: center; cursor: pointer; font: inherit; font-weight: 700; }
@@ -566,6 +574,7 @@
 .site-content-editor textarea { width: 100%; box-sizing: border-box; resize: vertical; }
 .site-content-editor > button { justify-self: start; }
 .post-text__body .post-read-more { font-size: inherit; line-height: inherit; font-weight: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.post-text__body .post-read-more[hidden] { display: none; }
 .composer > .image-draft { margin-top: 8px; }
 .image-draft .image-preview { flex: 0 0 90px; width: 90px; margin: 0; }
 .image-draft .image-preview img { width: 90px; height: 72px; object-fit: cover; }
@@ -641,9 +650,6 @@
 .chat-emoji__grid button span { display: block; width: 20px; height: 20px; background-size: 6100% 6100%; background-repeat: no-repeat; }
 .chat-emoji__results p { margin: 4px; }
 .chat-emoji__credit { font-size: 10px; color: var(--aero-color-text-muted); }
-.gallery-image--waiting { min-height: 72px; }
-.image-gallery--1 .gallery-image--waiting,
-.image-gallery--carousel .gallery-image--waiting { aspect-ratio: 2 / 1; }
 .post-actions .post-like { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 .post-actions .post-like[aria-pressed="true"] svg { color: var(--like); }
 @media (hover: none) {
@@ -654,12 +660,12 @@
   }
   .aero-home .post-actions .post-like[aria-pressed="true"]:hover:not(:active) { color: var(--like); }
 }
-.image-gallery--1 .image-gallery__item img { width: 100%; height: auto; max-height: 540px; object-fit: contain; }
+.image-gallery--1 .gallery-image,
+.image-gallery--carousel .gallery-image { height: auto; max-height: 540px; }
 .image-gallery--3 .image-gallery__item:first-child { grid-row: span 2; }
-.image-gallery--3 .image-gallery__item:first-child img { height: 364px; }
+.image-gallery--3 .image-gallery__item:first-child .gallery-image { height: 364px; }
 .image-gallery--carousel { position: relative; display: block; overflow: hidden; border-radius: 8px; touch-action: pan-y; }
 .image-gallery--carousel .image-gallery__item { width: 100%; }
-.image-gallery--carousel .image-gallery__item img { width: 100%; height: auto; max-height: 540px; object-fit: contain; }
 .image-gallery__feedback { pointer-events: none; }
 .image-gallery__feedback.gallery-image__error {
   inset: 50% auto auto 50%;
