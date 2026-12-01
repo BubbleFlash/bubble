@@ -1,6 +1,8 @@
 /* eslint no-console: "off" */
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 import { CreateBucketCommand, DeleteBucketCommand, DeleteObjectsCommand, ListObjectsV2Command } from "@aws-sdk/client-s3";
 import mongoose from "mongoose";
 import sharp from "sharp";
@@ -33,11 +35,18 @@ const { createApp } = await import("../../apps/api/src/app.ts");
 const { env } = await import("../../apps/api/src/config/env.ts");
 const { User } = await import("../../apps/api/src/models/User.ts");
 const { Post } = await import("../../apps/api/src/models/Post.ts");
+const { StoredImageDimensions } = await import("../../apps/api/src/models/StoredImageDimensions.ts");
 const { signAccessToken } = await import("../../apps/api/src/utils/tokens.ts");
 const { s3Client } = await import("../../apps/api/src/services/s3Client.ts");
 const { deleteUploadIfUnused } = await import("../../apps/api/src/services/uploadService.ts");
 const { imagePreviewKey } = await import("../../apps/api/src/services/imagePreviews.ts");
 const app = request(createApp());
+const run = promisify(execFile);
+async function backfill(...args) {
+  const { stdout } = await run(process.execPath, ["--import", "tsx", "apps/api/src/scripts/backfillImageDimensions.ts",
+    "--limit", "1", "--delay-ms", "250", ...args]);
+  return JSON.parse(stdout.trim().split("\n").at(-1));
+}
 let ownsBucket = false;
 let ownsDatabase = false;
 
@@ -55,10 +64,26 @@ try {
   const fresh = await app.post("/api/uploads?preview=post").set(auth).attach("file", body, "photo.jpg").expect(201);
   assert.match(legacy.body.url, /\/uploads\/[a-f0-9]{32}\.jpg$/);
   const url = fresh.body.url;
-  assert.match(url, /-p3-1600\.jpg$/);
+  assert.match(url, /-p3-1600-1000\.jpg$/);
   const original = await app.get(url).expect(200);
   assert.deepEqual(original.body, body);
   assert.deepEqual((await app.get(legacy.body.url).expect(200)).body, body);
+
+  const stored = await Post.create({ author: user._id, imageUrls: [legacy.body.url, url] });
+  const originalPost = await app.get("/api/posts/" + stored.id).set(auth).expect(200);
+  assert.equal(originalPost.body.imageDimensions, undefined);
+  const dryRun = await backfill("--dry-run");
+  assert.equal(dryRun.found, 1);
+  assert.equal(dryRun.resumeAfter, stored.id);
+  assert.equal(await StoredImageDimensions.countDocuments({}), 0);
+  assert.equal((await backfill("--apply")).found, 1);
+  const continued = await backfill("--apply", "--after", dryRun.resumeAfter);
+  assert.equal(continued.checked, 0);
+  assert.equal((await backfill("--apply")).alreadyKnown, 1);
+  assert.equal(await StoredImageDimensions.countDocuments({}), 1);
+  const prepared = await app.get("/api/posts/" + stored.id).set(auth).expect(200);
+  assert.deepEqual(prepared.body.imageDimensions, { [legacy.body.url]: { width: 1600, height: 1000 } });
+  await Post.deleteOne({ _id: stored._id });
 
   const preview = await app.get(url + "?w=640").expect(200).expect("Content-Type", /image\/webp/);
   assert.equal((await sharp(preview.body).metadata()).width, 640);
@@ -85,7 +110,8 @@ try {
   const after = await s3Client.send(new ListObjectsV2Command({ Bucket: bucket }));
   assert.deepEqual(after.Contents.map(x => x.Key), [legacy.body.url.slice(1)]);
   console.log(JSON.stringify({ status: "PASS", legacy: true, originalBytes: body.length, previewBytes: preview.body.length,
-    conditional304: true, signedOriginal: true, moderationBefore304: true, deletePreview: true }));
+    conditional304: true, signedOriginal: true, moderationBefore304: true, deletePreview: true, backfillDryRun: true,
+    backfillApplied: true, backfillResumed: true, backfillIdempotent: true, dimensionsInDto: true }));
 } finally {
   try {
     if (ownsDatabase) await mongoose.connection.dropDatabase();

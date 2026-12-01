@@ -72,7 +72,9 @@ export default function FeedWindow({
 }) {
   const root = useRef<HTMLDivElement>(null);
   const rows = useRef(new Map<string, HTMLDivElement>());
+  const measuredRows = useRef(new WeakSet<HTMLElement>());
   const observer = useRef<ResizeObserver>();
+  const motion = useRef<{ scroller: Element; position: number; direction: number; time: number }>();
   const pendingRestore = useRef(restore);
   const activeEmbed = useRef<HTMLIFrameElement>();
   const previousGeometry = useRef<FeedGeometry>();
@@ -140,11 +142,43 @@ export default function FeedWindow({
     let scroller = getPageScroller();
     if (!scroller) return;
     let bottomBeforeMount: number | undefined;
+    let scroll = motion.current?.scroller === scroller ? motion.current
+      : { scroller, position: scroller.scrollTop, direction: 0, time: -Infinity };
+    motion.current = scroll;
+    const galleryMedia = window.matchMedia("(max-width: 600px)");
+    let resampleFrame = 0;
+    const resample = new Set<Element>();
+    const measureMotion = () => {
+      const current = scroller!.scrollTop;
+      if (current === scroll.position) return;
+      scroll.direction = Math.sign(current - scroll.position);
+      scroll.position = current;
+      scroll.time = performance.now();
+    };
+    const movement = () => performance.now() - scroll.time < 200 ? scroll.direction : 0;
     const getViewport = () => {
       const listTop = list.getBoundingClientRect().top;
       const paneTop =
         scroller === document.scrollingElement ? 0 : scroller!.getBoundingClientRect().top;
-      return { start: paneTop - listTop, size: scroller!.clientHeight };
+      return { start: paneTop - listTop, size: scroller!.clientHeight, paneTop };
+    };
+    const readAnchor = (layout: FeedGeometry, { start, size, paneTop }: ReturnType<typeof getViewport>, moving: number, changing: (index: number) => boolean) => {
+      if (start < 0 || !layout.ids.length) return -1;
+      const tabs = list.parentElement?.querySelector(".feed-tabs") ?? document.querySelector(".feed-tabs");
+      const dock = document.querySelector(".aero-bottom-dock, .bottom-nav")?.getBoundingClientRect();
+      const top = start + Math.max(0, (tabs?.getBoundingClientRect().bottom ?? paneTop) - paneTop);
+      const end = start + Math.min(size, dock?.height ? dock.top - paneTop : size);
+      const first = layout.indexAt(top);
+      const last = layout.indexAt(Math.max(top, end - 1));
+      let candidate: number | undefined;
+      for (let index = first; index <= last; index++) {
+        // A partially clipped row can still be the only readable row, but
+        // prioritize a stable header actually below the sticky tabs.
+        if (changing(index) || !rows.current.has(layout.ids[index]!)) continue;
+        if (candidate === undefined || moving < 0 || layout.offset(candidate) < top) candidate = index;
+        if (moving >= 0 && layout.offset(index) >= top) break;
+      }
+      return candidate ?? first;
     };
 
     const findPins = () => {
@@ -180,7 +214,10 @@ export default function FeedWindow({
       let saved = pendingRestore.current;
       const previousLayout = previousGeometry.current;
       if (!saved && previousLayout && previousLayout !== geometry && start > 0) {
-        const index = previousLayout.indexAt(start);
+        const index = readAnchor(previousLayout, viewport, movement(), index => {
+          const next = geometry.indices.get(previousLayout.ids[index]!);
+          return next === undefined || previousLayout.height(index) !== geometry.height(next);
+        });
         const id = previousLayout.ids[index];
         saved = id ? { id, index, offset: previousLayout.offset(index) - start } : lastAnchor.current;
       }
@@ -233,6 +270,7 @@ export default function FeedWindow({
       }
       if (Math.abs(adjustment) >= 0.5) {
         scroller!.scrollBy({ top: adjustment, behavior: "instant" });
+        scroll.position = scroller!.scrollTop;
         start = getViewport().start;
       }
       const visible = geometry.indexAt(start);
@@ -251,9 +289,15 @@ export default function FeedWindow({
           update(true);
         });
     };
+    const onScroll = () => {
+      measureMotion();
+      schedule();
+    };
     const reset = () => {
       pendingRestore.current = null;
       lastAnchor.current = null;
+      scroll.position = scroller!.scrollTop;
+      scroll.time = -Infinity;
       range.current = undefined;
       schedule();
     };
@@ -271,17 +315,24 @@ export default function FeedWindow({
       }
     };
     const resize = () => {
+      if (galleryMedia.matches !== measurement.mobileGallery) {
+        measurement.mobileGallery = galleryMedia.matches;
+        measurement.heights.clear();
+        refreshLayoutMeasurement({ ...measurement });
+      }
       const nextScroller = getPageScroller();
       if (nextScroller !== scroller && nextScroller) {
-        scrollTarget.removeEventListener("scroll", schedule);
+        scrollTarget.removeEventListener("scroll", onScroll);
         scroller = nextScroller;
+        scroll = { scroller, position: scroller.scrollTop, direction: 0, time: -Infinity };
+        motion.current = scroll;
         bindScroll();
       }
       schedule();
     };
     function bindScroll() {
       scrollTarget = scroller === document.scrollingElement ? window : scroller!;
-      scrollTarget.addEventListener("scroll", schedule, { passive: true });
+      scrollTarget.addEventListener("scroll", onScroll, { passive: true });
     }
     const tab = (event: KeyboardEvent) => {
       if (event.key !== "Tab" || event.defaultPrevented || !(event.target instanceof HTMLElement))
@@ -323,19 +374,42 @@ export default function FeedWindow({
           if (index === undefined || rows.current.get(id) !== row) continue;
           const height = entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height + gutter;
           if (height <= gutter) continue;
+          const state = session.cards.get(id);
+          const key = feedHeightKey(currentPosts.current[index]!, state);
+          const cached = measurement.heights.get(id);
+          if (!measuredRows.current.has(row) && cached?.key === key && cached.height - height > 0.5) {
+            // A remount can report a shorter inner row before the nested
+            // observers finish. Keep the saved outer slot until layout settles.
+            resample.add(entry.target);
+            if (!resampleFrame) resampleFrame = requestAnimationFrame(() => {
+              resampleFrame = 0;
+              for (const target of resample) {
+                if (!list.contains(target)) continue;
+                measuredRows.current.add(target.parentElement!);
+                sizes.unobserve(target);
+                sizes.observe(target, { box: "border-box" });
+              }
+              resample.clear();
+            });
+            continue;
+          }
+          measuredRows.current.add(row);
           if (height !== geometry.height(index)) changed.push({ row, index, height });
           measurement.heights.delete(id);
-          const state = session.cards.get(id);
-          measurement.heights.set(id, { key: feedHeightKey(currentPosts.current[index]!, state), height });
+          measurement.heights.set(id, { key, height });
           if (measurement.heights.size > 4096)
             measurement.heights.delete(measurement.heights.keys().next().value!);
         }
       }
       if (!changed.length) return;
-      const { start } = getViewport();
-      const anchor = start >= 0 ? geometry.indexAt(start) : -1;
+      measureMotion();
+      const moving = movement();
+      const viewport = getViewport();
+      const { start } = viewport;
+      const changing = new Set(changed.map(({ index }) => index));
+      const anchor = readAnchor(geometry, viewport, moving, index => changing.has(index));
       const scrollTop = scroller!.scrollTop;
-      const atBottom = start > 0 && (
+      const atBottom = start > 0 && moving >= 0 && (
         scroller!.scrollHeight - scroller!.clientHeight - scrollTop < 2 ||
         (bottomBeforeMount !== undefined && Math.abs(scrollTop - bottomBeforeMount) < 2)
       );
@@ -355,9 +429,11 @@ export default function FeedWindow({
         scroller!.scrollTo({ top: scroller!.scrollHeight, behavior: "instant" });
       else if (Math.abs(adjustment) >= 0.5)
         scroller!.scrollTo({ top: scrollTop + adjustment, behavior: "instant" });
+      scroll.position = scroller!.scrollTop;
       schedule();
     });
     observer.current = sizes;
+    measurement.mobileGallery ??= galleryMedia.matches;
     sizes.observe(list);
     for (const row of rows.current.values()) sizes.observe(row.firstElementChild!, { box: "border-box" });
     bindScroll();
@@ -377,9 +453,10 @@ export default function FeedWindow({
     update(false);
     return () => {
       cancelAnimationFrame(frame);
+      cancelAnimationFrame(resampleFrame);
       sizes.disconnect();
       observer.current = undefined;
-      scrollTarget.removeEventListener("scroll", schedule);
+      scrollTarget.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", resize);
       window.removeEventListener("blur", schedule);
       window.removeEventListener(FEED_SCROLL_RESET, reset);

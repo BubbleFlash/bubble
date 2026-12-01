@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createPostSchema,
   fontUploadUrlSchema,
+  imageDimensions,
   updateAppearanceSchema,
   updateProfileSchema,
   uploadUrlSchema,
@@ -27,6 +28,7 @@ import { User } from "../models/User.js";
 import { Community } from "../models/Community.js";
 import { Wallpaper } from "../models/Wallpaper.js";
 import { Comment } from "../models/Comment.js";
+import { StoredImageDimensions } from "../models/StoredImageDimensions.js";
 import { createApp } from "../app.js";
 import { deleteUploadIfUnused } from "../services/uploadService.js";
 import { env } from "../config/env.js";
@@ -132,6 +134,13 @@ describe("POST /api/uploads", () => {
     const res = await request(app).post("/api/uploads").set(auth).attach("file", image, "large.gif");
     expect(res.status).toBe(201);
     expect(storage.uploadObject).toHaveBeenCalled();
+  });
+
+  it("announces dimensions of a GIF used in a post without creating a still preview", async () => {
+    const image = await sharp({ create: { width: 73, height: 219, channels: 3, background: "teal" } }).gif().toBuffer();
+    const res = await request(app).post("/api/uploads?preview=post").set(auth).attach("file", image, "post.gif").expect(201);
+    expect(imageDimensions(res.body.url)).toEqual({ width: 73, height: 219 });
+    expect(storage.uploadObject.mock.calls).toEqual([[res.body.url.slice(1), image, "image/gif"]]);
   });
 
   it("rejects files over 10 MB", async () => {
@@ -290,10 +299,12 @@ describe("POST /api/uploads", () => {
     for (const model of [Post, User, Community, Wallpaper, Comment]) {
       vi.spyOn(model, "exists").mockResolvedValue(null);
     }
+    const cleanup = vi.spyOn(StoredImageDimensions, "deleteOne").mockResolvedValue({ acknowledged: true, deletedCount: 1 });
     await deleteUploadIfUnused(`/uploads/${file}`, true);
     expect(storage.deleteObject.mock.calls).toEqual([
       [`uploads/${file}`], [`uploads/previews/${file}-96.webp`], [`uploads/previews/${file}-192.webp`],
     ]);
+    expect(cleanup).toHaveBeenCalledWith({ _id: `/uploads/${file}` });
   });
 
   it("revalidates cached bytes in storage without downloading them again", async () => {

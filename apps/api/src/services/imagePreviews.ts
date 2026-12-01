@@ -1,5 +1,5 @@
 import sharp from "sharp";
-import { imagePreviewWidths, type ImagePreviewKind } from "@commune/shared";
+import { imagePreviewWidths, type ImageDimensions, type ImagePreviewKind } from "@commune/shared";
 import { logger } from "../config/logger.js";
 
 export const imagePreviewKey = (canonicalFile: string, width: number) => `uploads/previews/${canonicalFile}-${width}.webp`;
@@ -7,17 +7,19 @@ export const imagePreviewKey = (canonicalFile: string, width: number) => `upload
 let active = 0;
 
 /** Optional work on upload. Keep decoder memory bounded and prefer the original under load. */
-export async function prepareImagePreviews(buffer: Buffer, kind: ImagePreviewKind) {
-  const encode = active < 2;
+export async function prepareImagePreviews(buffer: Buffer, kind: ImagePreviewKind, allowEncoding = true) {
+  const encode = allowEncoding && active < 2;
   if (!encode && kind !== "post") return undefined;
   if (encode) active++;
   try {
     const image = sharp(buffer, { limitInputPixels: 12_000_000, autoOrient: true });
     const metadata = await image.metadata();
-    const { width, height } = metadata.autoOrient;
-    if (width < 1 || height < 1 || width > 99_999 || height > 99_999 || width * height > 12_000_000) return undefined;
+    const size = orientedImageDimensions(metadata);
+    if (!size) return undefined;
+    const { width, height } = size;
     // libvips may expose only the first APNG frame.
-    if ((metadata.pages ?? 1) > 1 || (metadata.format === "png" && buffer.includes("acTL"))) return undefined;
+    if (!allowEncoding || (metadata.pages ?? 1) > 1 || (metadata.format === "png" && buffer.includes("acTL")))
+      return kind === "post" ? { mask: 0, width, height, variants: [] } : undefined;
     let mask = 0;
     const variants: { target: number; bytes: Buffer }[] = [];
     const widths = imagePreviewWidths[kind];
@@ -40,4 +42,12 @@ export async function prepareImagePreviews(buffer: Buffer, kind: ImagePreviewKin
   } finally {
     if (encode) active--;
   }
+}
+
+export function orientedImageDimensions(metadata: sharp.Metadata): ImageDimensions | undefined {
+  const { width, height } = metadata.autoOrient;
+  const frameHeight = metadata.pageHeight ?? height;
+  if (width < 1 || frameHeight < 1 || width > 99_999 || frameHeight > 99_999 || width * frameHeight > 12_000_000)
+    return undefined;
+  return { width, height: frameHeight };
 }

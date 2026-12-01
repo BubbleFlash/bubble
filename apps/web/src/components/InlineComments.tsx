@@ -141,7 +141,7 @@ function CommentRow({ comment, prefix, focused, onReply }: {
         <p>{comment.mention && comment.content.startsWith(`${comment.mention.name},`) ? <>
           <Link to={`/u/${comment.mention.username}`}>{comment.mention.name}</Link><LinkedText text={comment.content.slice(comment.mention.name.length)} />
         </> : <LinkedText text={comment.content} />}</p><LinkPreview text={comment.content} />
-        {Boolean(comment.imageUrls?.length) && <PostImages images={comment.imageUrls!} alt="Изображение комментария" mobileCarouselFrom={2} />}
+        {Boolean(comment.imageUrls?.length) && <PostImages images={comment.imageUrls!} dimensions={comment.imageDimensions} alt="Изображение комментария" mobileCarouselFrom={2} />}
         {Boolean(comment.musicAttachments?.length) && <MusicAttachments attachments={comment.musicAttachments!} source={`comment:${comment.id}`} />}
         <div className="comment-actions">
           <button type="button" className={`btn btn-ghost comment-like${comment.likedByMe ? " liked" : ""}`} disabled={like.isPending} aria-pressed={comment.likedByMe} aria-label={`Нравится · ${comment.likeCount}`} onClick={() => like.mutate({ id: comment.id, liked: !comment.likedByMe })}><Icon name="heart" size={15} filled={comment.likedByMe} /> {comment.likeCount}</button>

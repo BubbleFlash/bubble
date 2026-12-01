@@ -67,7 +67,7 @@ export const imagePreviewWidths = { post: [640, 1280], avatar: [96, 192] } as co
 export type ImagePreviewKind = keyof typeof imagePreviewWidths;
 
 export function imagePreviews(url: string) {
-  const manifest = /^\/uploads\/[a-f0-9]{32}-(?:(p)([0-3])-([1-9]\d{0,4})-([1-9]\d{0,4})|([pa])([123])-([1-9]\d{0,4}))\.(?:png|jpg|webp)$/.exec(url);
+  const manifest = /^\/uploads\/[a-f0-9]{32}-(?:(p)([0-3])-([1-9]\d{0,4})-([1-9]\d{0,4})|([pa])([123])-([1-9]\d{0,4}))\.(?:png|jpg|gif|webp)$/.exec(url);
   if (!manifest) return undefined;
   const [, post, postMask, postWidth, postHeight, legacyRole, legacyMask, legacyWidth] = manifest;
   const kind = (post ?? legacyRole) === "p" ? "post" : "avatar";
@@ -76,6 +76,15 @@ export function imagePreviews(url: string) {
     originalHeight: postHeight ? Number(postHeight) : undefined,
     widths: imagePreviewWidths[kind].filter((_, index) => Number(postMask ?? legacyMask) & (1 << index)),
   };
+}
+
+export type ImageDimensions = { width: number; height: number };
+export type ImageDimensionsByUrl = Record<string, ImageDimensions>;
+
+export function imageDimensions(url: string, stored?: ImageDimensionsByUrl): ImageDimensions | undefined {
+  const manifest = imagePreviews(url);
+  if (manifest?.originalHeight) return { width: manifest.originalWidth, height: manifest.originalHeight };
+  return stored?.[url];
 }
 
 /** Largest image the API accepts. Stays under the 4.5 MB request limit of Vercel functions. */
@@ -481,6 +490,7 @@ export interface PostDTO {
   adult?: boolean;
   imageUrl: string | null;
   imageUrls?: string[];
+  imageDimensions?: ImageDimensionsByUrl;
   musicAttachments: MusicAttachmentDTO[];
   author: AuthorDTO;
   likeCount: number;
@@ -513,6 +523,7 @@ export type RepostPreviewDTO =
       hideAuthor?: boolean;
       adult?: boolean;
       imageUrls: string[];
+      imageDimensions?: ImageDimensionsByUrl;
       musicAttachments: MusicAttachmentDTO[];
       community?: { slug: string; name: string; avatarUrl?: string | null };
       repost?: RepostPreviewDTO;
@@ -628,6 +639,7 @@ export interface CommentDTO {
   likedByMe: boolean;
   content: string;
   imageUrls?: string[];
+  imageDimensions?: ImageDimensionsByUrl;
   musicAttachments?: MusicAttachmentDTO[];
   author: AuthorDTO;
   createdAt: string;

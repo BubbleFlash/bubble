@@ -1,7 +1,9 @@
-import { imagePreviews, type CommentDTO, type MusicTrackDTO, type PostDTO } from "@commune/shared";
+import type { CommentDTO, MusicTrackDTO, PostDTO, RepostPreviewDTO } from "@commune/shared";
 import type { ImageDraftStore } from "../hooks/useImageDraft";
 import type { FeedType } from "../hooks/usePosts";
 import { createContext } from "react";
+import { galleryRatio, isGalleryCarousel } from "./galleryGeometry";
+import { firstLink, youtubeId } from "./linkContent";
 
 export type FeedCardState = {
   commentsOpen?: boolean;
@@ -27,19 +29,19 @@ export type FeedEditorDraft = {
 };
 
 export type FeedAnchor = { id: string; offset: number; index: number };
-export type FeedMeasurements = { width: number; heights: Map<string, {
+export type FeedMeasurements = { width: number; mobileGallery?: boolean; heights: Map<string, {
   key: string;
   height: number;
 }> };
 
 export function feedContentKey(post: PostDTO) {
-  return JSON.stringify([post.content, post.imageUrls ?? post.imageUrl, post.adult, post.pinned,
+  return JSON.stringify([post.content, post.imageUrls ?? post.imageUrl, post.imageDimensions, post.adult, post.pinned,
     post.author.displayName, post.community?.name, post.repost, post.musicAttachments.length]);
 }
 
 export function feedHeightKey(post: PostDTO, state?: FeedCardState) {
   return JSON.stringify([feedContentKey(post), state?.expanded, state?.commentsOpen,
-    state?.slideUrl, state?.revealed, state?.editor !== undefined]);
+    state?.revealed, state?.editor !== undefined]);
 }
 
 export function createFeedSession() {
@@ -73,7 +75,31 @@ export function createFeedSession() {
 export type FeedSession = ReturnType<typeof createFeedSession>;
 export const FeedSessionContext = createContext<FeedSession | null>(null);
 
-function estimate(post: PostDTO, width: number) {
+function previewHeight(text: string, width: number) {
+  const href = firstLink(text);
+  if (!href) return 0;
+  return 16 + (youtubeId(href) ? Math.max(202, Math.min(560, width) * 9 / 16) : 110);
+}
+
+function photoHeight(pictures: string[], width: number, dimensions: PostDTO["imageDimensions"], mobile: boolean) {
+  if (!pictures.length) return 0;
+  if (pictures.length === 1 || isGalleryCarousel(pictures.length, mobile))
+    return Math.min(540, width / galleryRatio(pictures[0]!, dimensions)) + 10;
+  return Math.ceil(pictures.length / 2) * 184 + 6;
+}
+
+function repostHeight(repost: RepostPreviewDTO | undefined, width: number, mobile: boolean): number {
+  if (!repost) return 0;
+  if (repost.kind === "link" || repost.kind === "unavailable") return 45;
+  const previewWidth = Math.max(0, width - 26);
+  const media = previewHeight(repost.content, previewWidth);
+  return 150 + media + (repost.kind === "post"
+    ? photoHeight(repost.imageUrls, previewWidth, repost.imageDimensions, mobile) +
+      repost.musicAttachments.length * 55 + repostHeight(repost.repost, previewWidth, mobile)
+    : 0);
+}
+
+function estimate(post: PostDTO, width: number, mobile: boolean) {
   const lines = (post.content ?? "")
     .split("\n")
     .reduce(
@@ -81,18 +107,13 @@ function estimate(post: PostDTO, width: number) {
       0,
     );
   const pictures = post.imageUrls?.length ? post.imageUrls : post.imageUrl ? [post.imageUrl] : [];
-  const dimensions = pictures[0] && imagePreviews(pictures[0]);
   const imageWidth = Math.max(0, width - 26);
-  const carousel = pictures.length >= (window.innerWidth <= 600 ? 3 : 5);
-  const mediaHeight = !pictures.length ? 0
-    : pictures.length === 1 || carousel
-      ? Math.min(540, dimensions && dimensions.originalHeight ? imageWidth * dimensions.originalHeight / dimensions.originalWidth : imageWidth / 2)
-      : Math.ceil(pictures.length / 2) * 184;
   return (
     104 +
     Math.min(10, lines) * 20 +
-    mediaHeight +
-    (post.repost ? 150 : 0) +
+    photoHeight(pictures, imageWidth, post.imageDimensions, mobile) +
+    previewHeight(post.content, imageWidth) +
+    repostHeight(post.repost, imageWidth, mobile) +
     (post.musicAttachments?.length ?? 0) * 55
   );
 }
@@ -105,6 +126,7 @@ export class FeedGeometry {
   private readonly heights: Float64Array;
 
   constructor(posts: PostDTO[], measurement: FeedMeasurements, cards: FeedSession["cards"]) {
+    const mobile = measurement.mobileGallery ?? window.matchMedia("(max-width: 600px)").matches;
     this.ids = posts.map(post => post.id);
     this.heights = new Float64Array(posts.length);
     this.sums = new Float64Array(posts.length + 1);
@@ -112,7 +134,7 @@ export class FeedGeometry {
       this.indices.set(post.id, index);
       const cached = measurement.heights.get(post.id);
       this.heights[index] = cached?.key === feedHeightKey(post, cards.get(post.id))
-        ? cached.height : estimate(post, measurement.width || 500);
+        ? cached.height : estimate(post, measurement.width || 500, mobile);
       const node = index + 1;
       this.sums[node] = this.sums[node]! + this.heights[index]!;
       const parent = node + (node & -node);

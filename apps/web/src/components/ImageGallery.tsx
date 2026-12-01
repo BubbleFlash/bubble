@@ -4,41 +4,29 @@ import AssetImage from "./AssetImage";
 import { useDialogBackdrop } from "../hooks/useDialogBackdrop";
 import { useNearViewport } from "../hooks/useNearViewport";
 import type { FeedCardState } from "../lib/feedWindow";
-import { imagePreviews } from "@commune/shared";
+import type { ImageDimensionsByUrl } from "@commune/shared";
+import { galleryRatio, isGalleryCarousel } from "../lib/galleryGeometry";
 
-// Old URLs have no dimensions. Learn them only from the image the user already loaded.
-const learnedDimensions = new Map<string, { width: number; height: number }>();
-
-function galleryRatio(src: string) {
-  const manifest = imagePreviews(src);
-  if (manifest?.originalHeight) return `${manifest.originalWidth} / ${manifest.originalHeight}`;
-  const known = learnedDimensions.get(src);
-  return known ? `${known.width} / ${known.height}` : "2 / 1";
-}
-
-function GalleryImage({ src, alt, hidden, onSettled }: { src: string; alt: string; hidden: boolean; onSettled?: (loaded: boolean) => void }) {
+function GalleryImage({ src, alt, hidden, ratio, onSettled }: {
+  src: string; alt: string; hidden: boolean; ratio: number; onSettled?: (loaded: boolean) => void;
+}) {
   const [state, setState] = useState<"loading" | "loaded" | "error">("loading");
   useLayoutEffect(() => {
     if (state !== "loading") onSettled?.(state === "loaded");
   }, [state, onSettled]);
-  return <span className={`gallery-image${state === "loaded" ? "" : " gallery-image--waiting"}`} style={{ aspectRatio: galleryRatio(src) }}>
+  return <span className={`gallery-image${state === "loaded" ? "" : " gallery-image--waiting"}`} style={{ aspectRatio: ratio }}>
     {state === "loading" && <span className="gallery-image__loading" role="status" aria-label="Загрузка изображения" />}
     {state === "error" && <span className="gallery-image__error">Не удалось загрузить изображение</span>}
     <AssetImage src={src} alt={alt} draggable={false} loading="eager" decoding="async"
       preview="post" sizes="(max-width: 600px) calc(100vw - 70px), (max-width: 1100px) calc(100vw - 64px), 760px"
       fetchPriority={hidden ? "low" : "auto"}
-      onLoad={({ currentTarget: { naturalWidth, naturalHeight } }) => {
-        if (naturalWidth && naturalHeight && !imagePreviews(src)?.originalHeight) {
-          learnedDimensions.delete(src);
-          learnedDimensions.set(src, { width: naturalWidth, height: naturalHeight });
-          if (learnedDimensions.size > 4096) learnedDimensions.delete(learnedDimensions.keys().next().value!);
-        }
-        setState("loaded");
-      }} onError={() => setState("error")} />
+      onLoad={() => setState("loaded")} onError={() => setState("error")} />
   </span>;
 }
 
-export default function ImageGallery({ images, alt, mobileCarouselFrom = 3, retained }: { images: string[]; alt: string; mobileCarouselFrom?: number; retained?: FeedCardState }) {
+export default function ImageGallery({ images, alt, dimensions, mobileCarouselFrom = 3, retained }: {
+  images: string[]; alt: string; dimensions?: ImageDimensionsByUrl; mobileCarouselFrom?: number; retained?: FeedCardState;
+}) {
   const [index, setIndex] = useState<number | null>(null);
   const [slide, setSlide] = useState(() => Math.max(0, images.indexOf(retained?.slideUrl ?? "")));
   const [readySlide, setReadySlide] = useState<{ index: number; url: string }>();
@@ -86,7 +74,8 @@ export default function ImageGallery({ images, alt, mobileCarouselFrom = 3, reta
   const move = (offset: number) => setIndex((current) => current === null ? null : (current + offset + images.length) % images.length);
   const visibleSlide = readySlide && images[readySlide.index] === readySlide.url ? readySlide.index : requestedSlide;
   const switching = visibleSlide !== requestedSlide;
-  const carousel = images.length >= (mobile ? mobileCarouselFrom : 5);
+  const carousel = isGalleryCarousel(images.length, mobile, mobileCarouselFrom);
+  const ratio = galleryRatio(images[0]!, dimensions);
   const slides = images.map((url, i) => {
     const distance = Math.abs(i - requestedSlide);
     // Keep the displayed image mounted while loading the requested image and its neighbors.
@@ -94,7 +83,7 @@ export default function ImageGallery({ images, alt, mobileCarouselFrom = 3, reta
     return <button type="button" className="image-gallery__item" key={`${url}-${i}`}
       hidden={carousel && i !== visibleSlide} onClick={() => setIndex(i)}
       aria-label={`Открыть изображение ${i + 1} из ${images.length}`}>
-      {near ? <GalleryImage src={url} alt={alt} hidden={carousel && i !== visibleSlide && i !== requestedSlide} onSettled={carousel && i === requestedSlide ? settleSlide : undefined} /> : <span className="gallery-image gallery-image--waiting" style={{ aspectRatio: galleryRatio(url) }} />}
+      {near ? <GalleryImage src={url} alt={alt} ratio={ratio} hidden={carousel && i !== visibleSlide && i !== requestedSlide} onSettled={carousel && i === requestedSlide ? settleSlide : undefined} /> : <span className="gallery-image gallery-image--waiting" style={{ aspectRatio: ratio }} />}
     </button>;
   });
   const moveSlide = (offset: number) => {

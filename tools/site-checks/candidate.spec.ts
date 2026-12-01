@@ -986,7 +986,7 @@ test("type a comment at both ends of a long desktop feed", async ({ page }, info
   }
 });
 
-test("windowed feed anchors a stopped reader while a legacy photo above loads", async ({ page }, info) => {
+test("windowed feed keeps an unmeasured legacy photo stable and anchors a stopped reader", async ({ page }, info) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
   const photo = "/anchor-test/portrait.svg";
@@ -1023,27 +1023,49 @@ test("windowed feed anchors a stopped reader while a legacy photo above loads", 
   await expect(portrait).toHaveJSProperty("complete", true);
   const frames = await samples;
   await info.attach("stationary-anchor", { body: JSON.stringify({ anchor: "anchor-9", frames }), contentType: "application/json" });
-  expect(Math.max(...frames.map(frame => frame.height)) - Math.min(...frames.map(frame => frame.height))).toBeGreaterThan(100);
+  expect(Math.max(...frames.map(frame => frame.height)) - Math.min(...frames.map(frame => frame.height))).toBeLessThan(0.5);
   expect(Math.max(...frames.map(frame => Math.abs(frame.y - frames[0]!.y)))).toBeLessThanOrEqual(2);
   const legacy = page.locator('[data-feed-row="anchor-8"]');
+  const gallery = legacy.locator(".image-gallery");
+  const reserved = (await gallery.boundingBox())!.height;
+  const y = (await row.boundingBox())!.y;
+  await legacy.locator(".post").evaluate(element => { (element as HTMLElement).style.paddingBottom = "152px"; });
+  await expect.poll(async () => (await legacy.boundingBox())!.height).toBeGreaterThan(frames[0]!.height + 100);
+  expect(Math.abs((await row.boundingBox())!.y - y)).toBeLessThanOrEqual(2);
+  const following = page.locator('[data-feed-row="anchor-10"]');
+  await row.evaluate(element => {
+    const tabs = document.querySelector(".feed-tabs")!.getBoundingClientRect();
+    window.scrollBy(0, element.getBoundingClientRect().top - tabs.bottom + 55);
+  });
+  await expect(following).toBeAttached();
+  const beforeReverse = (await following.boundingBox())!.y;
+  const rowBefore = (await row.boundingBox())!.height;
+  await row.evaluate(element => {
+    window.scrollBy(0, -12);
+    element.querySelector<HTMLElement>(".post")!.style.paddingBottom = "92px";
+  });
+  await expect.poll(async () => (await row.boundingBox())!.height - rowBefore).toBeGreaterThan(60);
+  expect(Math.abs((await following.boundingBox())!.y - beforeReverse - 12)).toBeLessThanOrEqual(2);
   const position = await page.evaluate(() => window.scrollY);
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await expect(legacy).toHaveCount(0);
   await page.evaluate(y => window.scrollTo(0, y), position);
-  await expect.poll(async () => (await legacy.locator(".image-gallery").boundingBox())?.height ?? 0).toBeCloseTo(540, 0);
+  await expect.poll(async () => (await gallery.boundingBox())?.height ?? 0).toBeCloseTo(reserved, 0);
 });
 
 test("windowed feed reserves photo dimensions and keeps media behind sticky controls", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
   const photo = `/uploads/${"a".repeat(32)}-p0-300-700.png`;
+  const oldPhoto = `/uploads/${"b".repeat(32)}.png`;
   const release = Promise.withResolvers<void>();
   const items = Array.from({ length: 60 }, (_, index) => ({
     ...posts[0]!, id: `reserved-${index}`, content: `Запись ${index}`, musicAttachments: [],
-    imageUrls: index === 0 || index === 4 ? [photo] : [],
+    imageUrls: index === 0 ? [photo] : index === 4 ? [oldPhoto] : [],
+    imageDimensions: index === 4 ? { [oldPhoto]: { width: 300, height: 700 } } : undefined,
   }));
   await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
-  await page.route(url => url.pathname === photo, async route => {
+  await page.route(url => url.pathname === photo || url.pathname === oldPhoto, async route => {
     await release.promise;
     await route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="700"><rect width="100%" height="100%" fill="teal"/></svg>' });
   });
@@ -1071,9 +1093,10 @@ test("windowed feed reserves photo dimensions and keeps media behind sticky cont
   await page.evaluate(() => window.scrollTo(0, 0));
   await expect.poll(async () => (await gallery.boundingBox())!.height).toBeCloseTo(540, 0);
   expect((await row.boundingBox())!.height).toBeCloseTo(before, 0);
+  const later = page.locator('[data-feed-row="reserved-4"] .image-gallery');
+  await page.evaluate(() => window.scrollTo(0, 750));
+  await expect.poll(async () => (await later.boundingBox())?.height ?? 0).toBeCloseTo(540, 0);
   if (page.viewportSize()!.width <= 1100) {
-    await page.evaluate(() => window.scrollTo(0, 750));
-    const later = page.locator('[data-feed-row="reserved-4"] .image-gallery');
     await expect(later).toBeAttached();
     await later.evaluate(element => {
       const dock = document.querySelector(".bottom-nav")!.getBoundingClientRect();
@@ -1377,13 +1400,20 @@ test("windowed feed retains an engaged video iframe offscreen", async ({ page })
   }));
   await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
   let videos = 0;
+  const release = Promise.withResolvers<void>();
   await page.route("https://www.youtube-nocookie.com/embed/**", route => {
     videos++;
-    return route.fulfill({ contentType: "text/html", body: '<button type="button">Play fixture</button>' });
+    return release.promise.then(() => route.fulfill({ contentType: "text/html", body: '<button type="button">Play fixture</button>' }));
   });
   await page.goto(origin);
   const frame = page.frameLocator('iframe[title="Видео YouTube"]');
+  const slot = page.locator('[data-feed-row="video-window-0"] .link-preview--video');
+  await expect(slot).toBeVisible();
+  const reserved = (await slot.boundingBox())!.height;
+  expect(reserved).toBeGreaterThanOrEqual(202);
+  release.resolve();
   await frame.getByRole("button", { name: "Play fixture" }).click();
+  expect((await slot.boundingBox())!.height).toBeCloseTo(reserved, 1);
   await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("IFRAME");
   await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
   await page.locator('[data-post-id="video-window-0"] .post-like').focus();
@@ -1394,6 +1424,51 @@ test("windowed feed retains an engaged video iframe offscreen", async ({ page })
   await expect(page.locator('[data-post-id="video-window-239"]')).toBeInViewport();
   await expect(frame.getByRole("button", { name: "Play fixture" })).toBeAttached();
   expect(videos).toBe(1);
+});
+
+test("windowed feed keeps attachment slots through gallery changes and preview errors", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const pictures = Array.from({ length: 5 }, (_, index) => `/uploads/${String(index + 1).repeat(32)}-p0-300-${index === 0 ? 700 : 120}.png`);
+  const items = [
+    { ...posts[0]!, id: "carousel-geometry", imageUrls: pictures, content: "https://example.test/article", musicAttachments: [] },
+    { ...posts[0]!, id: "video-error", imageUrls: [], content: "https://youtu.be/abcdefghijk", musicAttachments: [] },
+  ];
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+  const release = Promise.withResolvers<void>();
+  await page.route("**/api/link-preview", async route => {
+    await release.promise;
+    await route.fulfill({ json: { preview: { title: "Заголовок ".repeat(20), description: "Длинное описание ".repeat(30),
+      site: "example.test", image: "/unavailable-preview.png" } } });
+  });
+  await page.route("**/unavailable-preview.png", route => route.fulfill({ status: 404 }));
+  await page.route("**/uploads/*-p0-300-*.png", route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="120"/>',
+  }));
+  const releaseVideo = Promise.withResolvers<void>();
+  await page.route("https://www.youtube-nocookie.com/embed/**", async route => {
+    await releaseVideo.promise;
+    await route.fulfill({ status: 503, body: "Video unavailable", contentType: "text/html" });
+  });
+  await page.goto(origin);
+  const site = page.locator(".link-preview--site");
+  await expect(site).toBeAttached();
+  const siteHeight = (await site.boundingBox())!.height;
+  release.resolve();
+  await expect(site.locator("img")).toBeAttached();
+  expect((await site.boundingBox())!.height).toBeCloseTo(siteHeight, 1);
+  const gallery = page.locator(".image-gallery--carousel");
+  const galleryHeight = (await gallery.boundingBox())!.height;
+  await gallery.getByRole("button", { name: "Следующее фото" }).click();
+  await expect(gallery.locator(".image-gallery__count")).toHaveText("2 / 5");
+  expect((await gallery.boundingBox())!.height).toBeCloseTo(galleryHeight, 1);
+  const video = page.locator(".link-preview--video");
+  await video.scrollIntoViewIfNeeded();
+  const videoHeight = (await video.boundingBox())!.height;
+  releaseVideo.resolve();
+  await expect(video.frameLocator("iframe").getByText("Video unavailable")).toBeVisible();
+  await expect(video.getByRole("link", { name: "Открыть на YouTube" })).toHaveAttribute("href", /youtu\.be/);
+  expect((await video.boundingBox())!.height).toBeCloseTo(videoHeight, 1);
 });
 
 test("resize a post draft from its bottom corner on a touch device", async ({ page }) => {

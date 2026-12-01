@@ -4,7 +4,6 @@ import type { FeedCardState } from "../lib/feedWindow";
 
 export default function PostText({ text, expandable = true, retained }: { text: string; expandable?: boolean; retained?: FeedCardState }) {
   const [expanded, setExpanded] = useState(retained?.expanded ?? false);
-  const [visibleLink, setVisibleLink] = useState<string>();
   const body = useRef<HTMLParagraphElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const collapsed = expandable && !expanded;
@@ -13,10 +12,8 @@ export default function PostText({ text, expandable = true, retained }: { text: 
     const element = body.current!;
     const button = toggle.current;
     const links = [...element.querySelectorAll("a")];
-    const first = links[0];
     if (!collapsed) {
       if (button) button.hidden = false;
-      setVisibleLink(first ? text : undefined);
       return;
     }
 
@@ -35,14 +32,13 @@ export default function PostText({ text, expandable = true, retained }: { text: 
       size.disconnect();
       document.fonts.removeEventListener("loadingdone", checkAfterFontLoad);
     };
-    if (!first) return stopMeasuring;
+    if (!links.length) return stopMeasuring;
 
     // CSS clipping does not remove offscreen links from the keyboard tab order.
     const visibility = new IntersectionObserver(entries => {
       for (const entry of entries) {
         const visible = entry.intersectionRect.height > 0 && entry.intersectionRect.width > 0;
         (entry.target as HTMLAnchorElement).tabIndex = visible ? 0 : -1;
-        if (entry.target === first) setVisibleLink(visible ? text : undefined);
       }
     }, { root: element });
     for (const link of links) {
@@ -64,6 +60,6 @@ export default function PostText({ text, expandable = true, retained }: { text: 
         {expanded ? "Свернуть" : "Читать далее…"}
       </button>}
     </div>
-    {visibleLink === text && <LinkPreview text={text} />}
+    <LinkPreview text={text} />
   </>;
 }

@@ -20,6 +20,7 @@ import { PostView } from "../models/PostView.js";
 import { User } from "../models/User.js";
 import { FeedSettings } from "../models/FeedSettings.js";
 import { loadPostMusic, validateMusicTrackIds } from "../services/postMusic.js";
+import { dimensionsFor, loadImageDimensions } from "../services/imageDimensions.js";
 import { AUTHOR_FIELDS, COMMUNITY_FIELDS, loadPost, loadReadablePostAuthor, readablePostFilter } from "../services/postAccess.js";
 import { presentReposts, reactionSource, repostCounts, validateRepostSource } from "../services/repostService.js";
 import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
@@ -53,7 +54,7 @@ export async function presentPosts(userId: string | undefined, posts: PopulatedP
     const target = reactionSource(post);
     return [String(target), target] as const;
   })).values()];
-  const [liked, online, counts, previews, music, memberships, readableTargets, viewer] = await Promise.all([
+  const [liked, online, counts, previews, music, memberships, readableTargets, viewer, dimensions] = await Promise.all([
     userId ? likedSet(userId, ids) : new Set<string>(),
     onlineUsers(posts.map((post) => post.author._id.toString())),
     repostCounts(ids),
@@ -67,6 +68,7 @@ export async function presentPosts(userId: string | undefined, posts: PopulatedP
       return rows.map((row) => row._id);
     }) : [],
     userId && posts.some((post) => post.hideAuthor && post.community) ? User.findById(userId).select("role").lean() : null,
+    loadImageDimensions(posts),
   ]);
   const membershipIds = new Map(memberships.map((row) => [String(row.community), row._id]));
   const readable = new Set(readableTargets.map(String));
@@ -81,6 +83,7 @@ export async function presentPosts(userId: string | undefined, posts: PopulatedP
     if (!revealAuthor) dto.author = { id: "", username: "", displayName: "Автор скрыт", avatarUrl: null, plus: false };
     return {
       ...dto,
+      imageDimensions: dimensionsFor(p, dimensions),
       likeCount: p.likeCount,
       ...(p.repost ? { likePostId: accessible ? root : key } : {}),
       repostCount: counts.get(key) ?? 0,
@@ -201,14 +204,16 @@ export async function createPost(req: Request, res: Response) {
     musicTrackIds,
   });
   const post = await loadPost(created._id.toString(), req.userId!);
-  const [music, online] = await Promise.all([
+  const [music, online, dimensions] = await Promise.all([
     loadPostMusic([post]),
     onlineUsers([post.author._id.toString()]),
+    loadImageDimensions([post]),
   ]);
   const role = post.community ? (await communityMembership(post.community, req.userId!)).role : null;
   const canManage = post.community && canManageCommunityPost(post.community, role, true);
   res.status(201).json({
     ...toPostDTO(post, false, music.get(post._id.toString()), online.has(post.author._id.toString())),
+    imageDimensions: dimensionsFor(post, dimensions),
     repostCount: 0,
     ...(post.community ? { communityActions: { edit: Boolean(canManage), delete: Boolean(canManage) } } : {}),
   });
@@ -377,12 +382,13 @@ export async function listComments(req: Request, res: Response) {
   ]) : [[], []];
   const likesById = new Map(likes.map((like) => [String(like._id), like]));
   const repliesById = new Map(replies.map((reply) => [String(reply._id), reply.count]));
-  const music = await loadPostMusic(comments);
+  const [music, dimensions] = await Promise.all([loadPostMusic(comments), loadImageDimensions(comments)]);
   comments.sort((a, b) => String(a._id).localeCompare(String(b._id)));
   res.json(comments.map((comment) => {
     const key = String(comment._id);
     const like = likesById.get(key);
-    return { ...toCommentDTO(comment, like?.count, Boolean(like?.mine), repliesById.get(key)), musicAttachments: music.get(key) ?? [] };
+    return { ...toCommentDTO(comment, like?.count, Boolean(like?.mine), repliesById.get(key)),
+      imageDimensions: dimensionsFor(comment, dimensions), musicAttachments: music.get(key) ?? [] };
   }));
 }
 
@@ -410,8 +416,9 @@ export async function addComment(req: Request, res: Response) {
   const comment = (await Comment.findById(created._id)
     .populate("author", AUTHOR_FIELDS)
     .lean()) as unknown as PopulatedComment;
-  const music = await loadPostMusic([comment]);
-  res.status(201).json({ ...toCommentDTO(comment), musicAttachments: music.get(String(comment._id)) ?? [] });
+  const [music, dimensions] = await Promise.all([loadPostMusic([comment]), loadImageDimensions([comment])]);
+  res.status(201).json({ ...toCommentDTO(comment), imageDimensions: dimensionsFor(comment, dimensions),
+    musicAttachments: music.get(String(comment._id)) ?? [] });
 }
 
 export async function deleteComment(req: Request, res: Response) {

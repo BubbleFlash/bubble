@@ -16,7 +16,23 @@ The public upload endpoint accepts `?preview=post` or `?preview=avatar`. It keep
 
 The gallery and avatar select resources with `srcset` and `sizes`. The full-screen viewer uses the preserved original. A legacy path works as before. The preview URL adds `?w=<width>` to the canonical path. The API checks moderation using the canonical path before reading the variant. Preview responses use the proxy and its ETag policy. A missing preview falls back to the original. Normal deletion of an unreferenced upload deletes its previews.
 
-New static post uploads include the oriented width and height in the canonical filename, using `-p<mask>-<width>-<height>`. Mask zero carries dimensions for an original with no variants. The gallery reserves space from the aspect ratio before requesting bytes. Existing paths and codecs without reliable dimensions keep their original URL. The client can learn dimensions from images it already displayed. [Feed regression notes](performance/FEED-REGRESSIONS.md)
+New post uploads with valid geometry include the oriented width and height in the canonical filename, using `-p<mask>-<width>-<height>`. Mask zero carries dimensions for an original with no variants, including GIF originals. A gallery reserves its space before requesting bytes. A single photo or carousel without known dimensions uses a 2:1 frame with the full image fitted inside. A carousel keeps the first photo's aspect ratio when changing slides. The full-screen viewer still opens the original. [Feed return verification](performance/FEED-RETURN.md)
+
+## Заполнение размеров старых фото
+
+Размеры старых фото хранятся отдельно, по неизменяемому каноническому URL. API добавляет их к доступным записям, репостам и комментариям одним запросом на каждую порцию DTO. S3 не участвует в выдаче ленты. Удаление последней ссылки на файл также удаляет запись размеров. Исходники и превью продолжают обслуживаться по прежним URL.
+
+Запускай из корня репозитория после проверки целевой БД и бакета. По умолчанию команда только читает и печатает итоговый JSON. Для записи нужна явная опция `--apply`. Обрабатывай записи и комментарии отдельными проходами.
+
+```powershell
+npm run backfill:image-dimensions -w @commune/api -- --dry-run --collection posts --limit 50 --delay-ms 500
+npm run backfill:image-dimensions -w @commune/api -- --apply --collection posts --limit 50 --delay-ms 500
+npm run backfill:image-dimensions -w @commune/api -- --apply --collection posts --after <resumeAfter> --limit 50 --delay-ms 500
+```
+
+Для следующей партии используй `resumeAfter` из предыдущего запуска в режиме `--apply`. `--limit` ограничивает число прочитанных документов, включая записи без вложений, в диапазоне от 1 до 500. `--delay-ms` задаёт задержку между объектами от 250 до 60 000 мс. Команда обрабатывает один объект одновременно, запрашивает первые 256 КиБ и при необходимости читает до 10 МиБ. Повторный запуск пропускает уже записанные размеры.
+
+Ctrl+C или SIGTERM завершает текущий запрос и печатает курсор последнего полностью завершённого документа. При внезапной остановке запусти ту же партию с последнего сохранённого курсора. Сетевые и конфигурационные ошибки прерывают партию. Отсутствующие или неподдерживаемые изображения отмечаются как `unavailable` и продолжают использовать резервный кадр. Если объект восстановлен, повтори нужную партию со старым курсором.
 
 The API and the shared schema must support the new path before the frontend requests variants. A rollback to an API version that predates the new path format would reject paths already produced by the new version. To pause new variants, stop requesting or generating them while retaining the new path reader and validator.
 

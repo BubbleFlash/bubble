@@ -12,6 +12,8 @@ import { detectFontType } from "../utils/fonts.js";
 import type { ImageExt } from "../utils/images.js";
 import { deleteObject, uploadObject } from "./storageService.js";
 import { imagePreviewKey, prepareImagePreviews } from "./imagePreviews.js";
+import { StoredImageDimensions } from "../models/StoredImageDimensions.js";
+import { needsImageDimensions } from "./imageDimensions.js";
 
 const STORAGE_PREFIX = "uploads";
 
@@ -29,7 +31,7 @@ export async function saveImage(
   kind?: ImagePreviewKind,
 ): Promise<string> {
   const id = crypto.randomBytes(16).toString("hex");
-  const previews = kind && ext !== "gif" ? await prepareImagePreviews(buffer, kind) : undefined;
+  const previews = kind ? await prepareImagePreviews(buffer, kind, ext !== "gif") : undefined;
   const manifest = previews
     ? (kind === "post" ? `-p${previews.mask}-${previews.width}-${previews.height}` : `-a${previews.mask}-${previews.width}`)
     : "";
@@ -110,6 +112,7 @@ export async function deleteUploadIfUnused(
 
     await deleteObject(`${STORAGE_PREFIX}/${path.basename(url)}`);
     await deleteImagePreviews(url);
+    if (needsImageDimensions(url)) await StoredImageDimensions.deleteOne({ _id: url });
   } catch (err) {
     logger.warn({ err, url }, "Failed to delete upload");
     if (throwOnError) throw err;

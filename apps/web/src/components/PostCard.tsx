@@ -149,7 +149,7 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
           setEditing(false);
         }} /> : <>
           {post.content && <PostText text={post.content} expandable={expandable} retained={retained} />}
-          {(post.imageUrls?.length || post.imageUrl) && <PostImages images={post.imageUrls?.length ? post.imageUrls : [post.imageUrl!]} adult={post.adult} retained={retained} alt={`Изображение пользователя ${displayNameOf(post.author)}`} />}
+          {(post.imageUrls?.length || post.imageUrl) && <PostImages images={post.imageUrls?.length ? post.imageUrls : [post.imageUrl!]} adult={post.adult} dimensions={post.imageDimensions} retained={retained} alt={`Изображение пользователя ${displayNameOf(post.author)}`} />}
           {post.musicAttachments?.length > 0 && <MusicAttachments attachments={post.musicAttachments} source={`post:${post.id}`} />}
         </>}
         {post.repost && <RepostCard preview={post.repost} source={`post-repost:${post.id}`} />}

@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "make-admin": "tsx src/scripts/makeAdmin.ts",
+    "backfill:image-dimensions": "tsx src/scripts/backfillImageDimensions.ts",
     "preview:mail": "tsup src/scripts/previewMail.ts --no-config --format esm --target node20 --out-dir dist/mail-tool && node dist/mail-tool/previewMail.js"
   },
   "dependencies": {
