@@ -625,6 +625,11 @@ router.post(
   accountActionLimiter("message"),
   asyncHandler(messages.start),
 );
+router.patch(
+  "/messages/:id/mute",
+  requireAuth,
+  asyncHandler(messages.setMute),
+);
 router.get(
   "/messages/:id",
   requireAuth,

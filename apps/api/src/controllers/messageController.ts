@@ -38,6 +38,7 @@ interface LeanConversation {
   participants: unknown[];
   lastMessageAt: Date;
   unread?: Record<string, number> | null;
+  mutedUntil?: Record<string, Date> | null;
 }
 interface LeanMessage {
   _id: unknown;
@@ -81,6 +82,7 @@ function toConversationDTO(c: LeanConversation, me: string, other: LeanUser, las
   const otherUnread = Number(counts[str(other._id)] ?? 0);
   return {
     id: str(c._id),
+    mutedUntil: c.mutedUntil?.[me] ? c.mutedUntil[me].toISOString() : null,
     other: {
       id: str(other._id),
       username: other.username,
@@ -92,10 +94,10 @@ function toConversationDTO(c: LeanConversation, me: string, other: LeanUser, las
     },
     lastMessage: last
       ? {
-          text: messageText(last).slice(0, PREVIEW_LENGTH),
-          senderId: str(last.sender),
-          createdAt: last.createdAt.toISOString(),
-        }
+        text: messageText(last).slice(0, PREVIEW_LENGTH),
+        senderId: str(last.sender),
+        createdAt: last.createdAt.toISOString(),
+      }
       : null,
     lastMessageAt: (last?.createdAt ?? c.lastMessageAt).toISOString(),
     unread,
@@ -147,9 +149,16 @@ async function saveMessage(convoId: string, me: string, otherId: string, input: 
   // Live events carry no repost preview. Each participant fetches their own accessible version.
   const dto = toMessageDTO(row, music.get(str(row._id)) ?? []);
   // Live delivery to the recipient, and to the sender's other tabs and devices.
+  // Проверяем, не отключены ли уведомления у получателя
+  const convoDoc = await Conversation.findById(convoId).select("mutedUntil").lean();
+  const mutedUntil = convoDoc?.mutedUntil?.[otherId];
+  const isMuted = mutedUntil && new Date(mutedUntil) > new Date();
+
+  // Если уведомления отключены, не отправляем пуш
+  const pushPromise = isMuted ? Promise.resolve() : notifyByPush(convoId, me, otherId, summary);
   const [, , [repostPreview]] = await Promise.all([
     emitToUsers([me, otherId], "message:new", { message: dto }),
-    notifyByPush(convoId, me, otherId, summary),
+    pushPromise,
     presentReposts([row.repost], me),
     source && notifyRepost(source, me),
   ]);
@@ -163,17 +172,19 @@ export async function listConversations(req: Request, res: Response) {
     { $match: { participants: new mongoose.Types.ObjectId(me) } },
     { $sort: { lastMessageAt: -1 } },
     { $limit: 50 },
-    { $lookup: {
-      from: Message.collection.name,
-      localField: "_id",
-      foreignField: "conversation",
-      pipeline: [
-        { $sort: newestFirst },
-        { $limit: 1 },
-        { $project: { text: 1, imageIds: 1, repost: 1, sender: 1, createdAt: 1 } },
-      ],
-      as: "last",
-    } },
+    {
+      $lookup: {
+        from: Message.collection.name,
+        localField: "_id",
+        foreignField: "conversation",
+        pipeline: [
+          { $sort: newestFirst },
+          { $limit: 1 },
+          { $project: { text: 1, imageIds: 1, repost: 1, sender: 1, createdAt: 1 } },
+        ],
+        as: "last",
+      }
+    },
   ]);
 
   const otherIds = convos.map((c) => c.participants.map(str).find((p) => p !== me) ?? me);
@@ -185,11 +196,11 @@ export async function listConversations(req: Request, res: Response) {
   const out: ConversationDTO[] = [];
   convos.forEach((c, i) => {
     const other = byId.get(otherIds[i]!);
-      if (other && !accountRestriction(other)) {
-        const conversation = toConversationDTO(c, me, other, c.last[0]);
-        conversation.other.online = online.has(str(other._id));
-        out.push(conversation);
-      }
+    if (other && !accountRestriction(other)) {
+      const conversation = toConversationDTO(c, me, other, c.last[0]);
+      conversation.other.online = online.has(str(other._id));
+      out.push(conversation);
+    }
   });
   out.sort((a, b) => Date.parse(b.lastMessageAt) - Date.parse(a.lastMessageAt));
   res.json(out);
@@ -402,5 +413,20 @@ export async function markRead(req: Request, res: Response) {
   const me = req.userId!;
   const { convo, otherId } = await loadConversation(req.params.id, me);
   await markConversationRead(convo, me, otherId);
+  res.status(204).end();
+}
+export async function setMute(req: Request, res: Response) {
+  const me = req.userId!;
+  const { convo } = await loadConversation(req.params.id, me);
+
+  // Получаем время, до которого нужно отключить (если null - значит включить обратно)
+  const { mutedUntil } = req.body as { mutedUntil: string | null };
+
+  // Обновляем поле в базе данных для текущего пользователя
+  await Conversation.updateOne(
+    { _id: convo._id },
+    { $set: { [`mutedUntil.${me}`]: mutedUntil ? new Date(mutedUntil) : null } }
+  );
+
   res.status(204).end();
 }
