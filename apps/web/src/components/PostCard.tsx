@@ -3,11 +3,11 @@ import { pluralRu } from "../lib/plural";
 import { memo, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useNavigate } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import type { PostDTO } from "@commune/shared";
 import { useAuth } from "../store/auth";
-import { useDeletePost, useModeratePost, useSetPostLike } from "../hooks/usePosts";
+import { useDeletePost, useFeedPin, useModeratePost, useSetPostLike } from "../hooks/usePosts";
 import Avatar, { ProfileAvatar } from "./Avatar";
 import Icon from "./Icon";
 import PlusBadge from "./PlusBadge";
@@ -45,14 +45,10 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
   const del = useDeletePost();
   const moderate = useModeratePost();
   const cache = useQueryClient();
-  const globalPin = useQuery({ queryKey: ["global-feed-pin"], queryFn: () => api<{ postId: string | null }>("/admin/feed-pin"), enabled: user?.role === "admin" && post.author.id === user.id && Boolean(pinTarget?.startsWith("/users/")) });
-  const setGlobalPin = useMutation({
-    mutationFn: () => api<void>(`/admin/feed-pin/${post.id}`, { method: globalPin.data?.postId === post.id ? "DELETE" : "PUT" }),
-    onSuccess: () => { void cache.invalidateQueries({ queryKey: ["global-feed-pin"] }); void cache.invalidateQueries({ queryKey: ["feed"] }); },
-  });
+  const feedPin = useFeedPin(post.id);
   const pin = useMutation({
-    mutationFn: () => api<void>(pinTarget === "/admin/feed-pin" ? `${pinTarget}/${post.id}` : `${pinTarget}/posts/${post.id}/pin`, { method: post.pinned ? "DELETE" : "PUT" }),
-    onSuccess: () => { void cache.invalidateQueries({ queryKey: ["feed"] }); void cache.invalidateQueries({ queryKey: ["global-feed-pin"] }); },
+    mutationFn: () => api<void>(`${pinTarget}/posts/${post.id}/pin`, { method: post.pinned ? "DELETE" : "PUT" }),
+    onSuccess: () => { void cache.invalidateQueries({ queryKey: ["feed"] }); },
   });
   const [moderating, setModerating] = useState(false);
   const [reason, setReason] = useState("");
@@ -99,7 +95,7 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
   const canEdit = Boolean(post.communityActions?.edit) || Boolean(!post.community && mine && !editExpired);
   const showEditor = editing && (canEdit || (!post.community && mine));
   const controls: Array<{ label: string; icon: "pin" | "trash" | "flag" | "eye-off"; disabled?: boolean; run: () => void }> = [];
-  if (globalPin.data) controls.push({ label: globalPin.data.postId === post.id ? "Открепить от общей ленты" : "Закрепить в общей ленте", icon: "pin", disabled: setGlobalPin.isPending, run: () => setGlobalPin.mutate() });
+  if (feedPin.canPin) controls.push({ label: feedPin.label, icon: "pin", disabled: feedPin.disabled, run: feedPin.toggle });
   if (pinTarget && post.canPin) controls.push({ label: post.pinned ? "Открепить запись" : "Закрепить запись", icon: "pin", disabled: pin.isPending, run: () => pin.mutate() });
   if (canDelete) controls.push({ label: "Удалить запись", icon: "trash", disabled: del.isPending || moderate.isPending, run: () => { if (staffRemoval) { setReason(""); setCustomReason(""); moderate.reset(); setModerating(true); } else if (window.confirm("Удалить эту запись?")) del.mutate(post.id); } });
   if (!mine) controls.push({ label: "Пожаловаться", icon: "flag", run: () => setReporting(true) });
@@ -170,7 +166,7 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
         </div>
         {del.error && <p className="error" role="alert">{del.error.message}</p>}
         {pin.error && <p className="error" role="alert">{pin.error.message}</p>}
-        {setGlobalPin.error && <p className="error" role="alert">{setGlobalPin.error.message}</p>}
+        {feedPin.error && <p className="error" role="alert">{feedPin.error}</p>}
         {mute.error && <p className="error" role="alert">{mute.error.message}</p>}
         {moderating && <dialog ref={dialog} {...backdrop} className="aero-dialog moderation-dialog post-moderation-dialog" aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); if (!moderate.isPending) setModerating(false); }}>
           <AeroTitlebar closeLabel="Закрыть окно" onClose={() => { if (!moderate.isPending) setModerating(false); }}><h2 id={titleId}>Удалить запись</h2></AeroTitlebar>

@@ -190,8 +190,9 @@ export type UpdateCommunityPostInput = z.infer<typeof updateCommunityPostSchema>
 
 /** Search results come in pages of 20, up to 10 pages. */
 export const SEARCH_PAGE_SIZE = 20;
+export const SEARCH_QUERY_MAX_LENGTH = 50;
 export const searchQuerySchema = z.object({
-  q: z.string().trim().min(2, "Type at least 2 characters").max(50),
+  q: z.string().trim().min(2, "Type at least 2 characters").max(SEARCH_QUERY_MAX_LENGTH),
   page: z.coerce.number().int().min(1).max(10).default(1),
 });
 
@@ -426,7 +427,61 @@ export type ResolveReportInput = z.infer<typeof resolveReportSchema>;
 export type BanUserInput = z.infer<typeof banUserSchema>;
 export type ReportReason = (typeof REPORT_REASONS)[number];
 export type ReportStatus = (typeof REPORT_STATUSES)[number];
-export type Role = "user" | "moderator" | "admin";
+export const SITE_ROLES = ["user", "juniorModerator", "moderator", "admin"] as const;
+export type Role = (typeof SITE_ROLES)[number];
+
+export function canAccessModeration(role: Role | undefined) {
+  return role === "juniorModerator" || role === "moderator" || role === "admin";
+}
+
+export const SITE_TEAM_DEFAULT_TITLES = {
+  founders: "Основатель проекта",
+  developers: "Разработчики",
+  artists: "Художники",
+  testers: "Тестировщики",
+  juniorModerators: "Младшие модераторы",
+  moderators: "Модераторы",
+  administrators: "Администраторы",
+  acknowledgements: "Особая благодарность",
+} as const;
+export type SiteTeamGroup = keyof typeof SITE_TEAM_DEFAULT_TITLES;
+export const SITE_TEAM_DEFAULT_ORDER = Object.keys(SITE_TEAM_DEFAULT_TITLES) as SiteTeamGroup[];
+export const SITE_TEAM_MANUAL_GROUPS = ["founders", "developers", "artists", "testers", "acknowledgements"] as const;
+type SiteTeamManualGroup = (typeof SITE_TEAM_MANUAL_GROUPS)[number];
+export const SITE_TEAM_DEFAULT_NOTE = "Список команды дополняется вручную. Если вас нет в списке, напишите администраторам, чтобы они вас добавили.";
+export const SITE_TEAM_NOTE_MAX_LENGTH = 500;
+export type SiteTeamLayout = { order: SiteTeamGroup[]; titles: Record<SiteTeamGroup, string>; note: string };
+export const SITE_TEAM_CONTRIBUTION_MAX_LENGTH = 150;
+export type SiteTeamParticipant = {
+  accountId?: string;
+  username: string;
+  primaryRole: SiteTeamGroup | null;
+  additionalRoles: SiteTeamGroup[];
+  contribution: string;
+  hidden: boolean;
+};
+export type SiteTeamEditorParticipant = SiteTeamParticipant & {
+  automaticRole?: SiteTeamGroup;
+  displayName?: string;
+};
+export type SiteTeamSettingsDTO = SiteTeamLayout & Record<SiteTeamManualGroup, string[]> & {
+  participants?: SiteTeamEditorParticipant[];
+};
+type SiteTeamMember = {
+  id?: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  avatarFrame?: AvatarFrame | null;
+  role?: Role;
+  plus?: boolean;
+  additionalRoles?: SiteTeamGroup[];
+  contribution?: string;
+};
+export type PublicSiteTeamDTO = SiteTeamLayout & {
+  members: SiteTeamMember[];
+  groups: Record<SiteTeamGroup, SiteTeamMember[]>;
+};
 
 export interface PublicUser {
   id: string;

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { LinkedText, LinkPreview, splitLinks } from "./LinkContent";
+import { LinkedText, LinkPreview, splitTextLinks } from "./LinkContent";
 
 const MAX_PREVIEW = 700;
 
@@ -12,14 +12,14 @@ export default function PostText({ text, expandable = true }: { text: string; ex
     if (!element || !expandable || expanded || !element.parentElement) return;
     const parent = element.parentElement;
     const characters = Array.from(text);
-    const parts = splitLinks(text);
+    const parts = splitTextLinks(text);
     const prefix = (limit: number) => {
       let remaining = limit;
       let result = "";
       for (const part of parts) {
         const chars = Array.from(part.value);
         if (chars.length <= remaining) { result += part.value; remaining -= chars.length; }
-        else { if (!part.href) result += chars.slice(0, remaining).join(""); break; }
+        else { if (!part.href && !part.hashtag) result += chars.slice(0, remaining).join(""); break; }
       }
       return result.trimEnd();
     };
@@ -63,7 +63,7 @@ export default function PostText({ text, expandable = true }: { text: string; ex
   const showToggle = expandable && (expanded || shortened);
   return <>
     <div className="post-text__body">
-      <p ref={body} className="post-body"><LinkedText text={visible} />{shortened && "…"}{showToggle && <> <button type="button" className="link-btn post-read-more" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>{expanded ? "Свернуть" : "Читать далее…"}</button></>}</p>
+      <p ref={body} className="post-body"><LinkedText text={visible} hashtags />{shortened && "…"}{showToggle && <> <button type="button" className="link-btn post-read-more" aria-expanded={expanded} onClick={() => setExpanded((value) => !value)}>{expanded ? "Свернуть" : "Читать далее…"}</button></>}</p>
     </div>
     <LinkPreview text={visible} />
   </>;

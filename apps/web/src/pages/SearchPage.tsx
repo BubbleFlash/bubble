@@ -1,5 +1,5 @@
 import { displayNameOf } from "@commune/shared";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import Avatar from "../components/Avatar";
 import PlusBadge from "../components/PlusBadge";
 import SearchBox from "../components/SearchBox";
@@ -9,13 +9,14 @@ import { useSearchPosts, useSearchUsers } from "../hooks/useSearch";
 type Tab = "people" | "posts";
 
 export default function SearchPage() {
+  const { key } = useLocation();
   const [params, setParams] = useSearchParams();
   const q = (params.get("q") ?? "").trim();
   const tab: Tab = params.get("type") === "posts" ? "posts" : "people";
-  const users = useSearchUsers(q);
-  const posts = useSearchPosts(q);
+  const users = useSearchUsers(q, key, tab === "people");
+  const posts = useSearchPosts(q, key, tab === "posts");
 
-  const choose = (next: Tab) => setParams({ q, type: next });
+  const choose = (next: Tab) => setParams({ q, type: next }, { replace: next === tab });
   const people = users.data?.pages.flatMap((p) => p.items) ?? [];
 
   if (q.length < 2) {
@@ -30,7 +31,7 @@ export default function SearchPage() {
 
   return (
     <>
-      <h1 className="search-title">Результаты поиска «{q}”</h1>
+      <h1 className="search-title">Результаты поиска «{q}»</h1>
       <div className="tabs" role="tablist">
         {(["people", "posts"] as const).map((t) => (
           <button

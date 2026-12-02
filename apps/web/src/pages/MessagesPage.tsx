@@ -13,7 +13,7 @@ import RepostCard from "../components/RepostCard";
 import EmojiText from "../components/EmojiText";
 import MessageContextMenu from "../components/MessageContextMenu";
 import { EmojiIcon } from "../components/EmojiInputButton";
-import { LinkPreview, splitLinks } from "../components/LinkContent";
+import { LinkedText, LinkPreview, splitLinks } from "../components/LinkContent";
 import { useImageDraft } from "../hooks/useImageDraft";
 import { useImageDrop } from "../hooks/useImageDrop";
 import ImageDropHint from "../components/ImageDropHint";
@@ -39,9 +39,7 @@ import { usesMobileKeyboard } from "../lib/mobileKeyboard";
 const EmojiPicker = lazy(() => import("../components/EmojiPicker"));
 
 function MessageText({ text }: { text: string }) {
-  return <>{splitLinks(text).map((part, index) => part.href
-    ? <a key={index} href={part.href} target="_blank" rel="noopener noreferrer ugc nofollow">{part.value}</a>
-    : <EmojiText key={index} text={part.value} />)}</>;
+  return <LinkedText text={text} hashtags renderText={(value) => <EmojiText text={value} />} />;
 }
 
 /** On desktop, Enter sends and Shift+Enter inserts a new line. */

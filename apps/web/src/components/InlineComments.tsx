@@ -130,8 +130,8 @@ function CommentRow({ comment, prefix, focused, onReply }: {
           <time className="muted inline-comment__time" dateTime={comment.createdAt}>{new Date(comment.createdAt).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" })}</time>
         </div>
         <p>{comment.mention && comment.content.startsWith(`${comment.mention.name},`) ? <>
-          <Link to={`/u/${comment.mention.username}`}>{comment.mention.name}</Link><LinkedText text={comment.content.slice(comment.mention.name.length)} />
-        </> : <LinkedText text={comment.content} />}</p><LinkPreview text={comment.content} />
+          <Link to={`/u/${comment.mention.username}`}>{comment.mention.name}</Link><LinkedText text={comment.content.slice(comment.mention.name.length)} hashtags />
+        </> : <LinkedText text={comment.content} hashtags />}</p><LinkPreview text={comment.content} />
         {Boolean(comment.imageUrls?.length) && <PostImages images={comment.imageUrls!} alt="Изображение комментария" mobileCarouselFrom={2} />}
         {Boolean(comment.musicAttachments?.length) && <MusicAttachments attachments={comment.musicAttachments!} source={`comment:${comment.id}`} />}
         <div className="comment-actions">

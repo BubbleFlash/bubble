@@ -3,7 +3,7 @@ import { api, restrictionText } from "../lib/api";
 
 type Notices = {
   warnings: Array<{ _id: string; reason: string; time: string }>;
-  publishing?: { reason: string; until?: string };
+  publishing?: { reason: string; until: string | null };
 };
 
 export default function ModerationNotices() {
@@ -22,10 +22,10 @@ export default function ModerationNotices() {
           Предупреждение · {warning.reason} · {new Date(warning.time).toLocaleString("ru-RU")}
         </p>
       )}
-      {publishing?.until && (
+      {publishing && (
         <p className="notice" role="status">
           Публикации запрещены ·{" "}
-          {restrictionText({ ...publishing, kind: "publishing", until: publishing.until })}
+          {restrictionText({ ...publishing, kind: "publishing" })}
         </p>
       )}
     </>

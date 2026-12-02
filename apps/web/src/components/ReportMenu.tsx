@@ -5,6 +5,7 @@ import type { AvatarFrame, ReportReason } from "@commune/shared";
 import { api } from "../lib/api";
 import Avatar from "./Avatar";
 import NavigationIcon from "./NavigationIcon";
+import FeedPinButton from "./FeedPinButton";
 import { REASON_LABELS } from "./ReportForm";
 
 type Report = {
@@ -12,6 +13,8 @@ type Report = {
   kind: "post" | "comment" | "wallpaper";
   reason: ReportReason;
   createdAt: string;
+  post?: string;
+  canPinPost?: boolean;
   reporter?: { username: string; displayName?: string; avatarUrl?: string | null; avatarFrame?: AvatarFrame | null };
   author?: { username: string; displayName?: string };
   target?: { content?: string; name?: string };
@@ -69,7 +72,7 @@ export default function ReportMenu() {
         {reports.isLoading && <p role="status">Загрузка…</p>}
         {reports.isError && <p className="error" role="alert">{reports.error.message} <button type="button" className="link-btn" onClick={() => void reports.refetch()}>Повторить</button></p>}
         {reports.isSuccess && count === 0 && <p className="muted">Открытых жалоб нет.</p>}
-        {reports.data?.items.map((report) => <Link className="notification report-popup-item" key={report.kind + report._id}
+        {reports.data?.items.map((report) => <div className="feed-pin-preview" key={report.kind + report._id}><Link className="notification report-popup-item"
           to={`/moderation?report=${report._id}&kind=${report.kind}`} onClick={() => setOpenedAt(null)}>
           {report.reporter && <Avatar username={report.reporter.username} displayName={report.reporter.displayName} url={report.reporter.avatarUrl} frame={report.reporter.avatarFrame} size={32} trackOnline />}
           <span><strong>{REASON_LABELS[report.reason]}</strong><br />
@@ -78,7 +81,7 @@ export default function ReportMenu() {
             {(report.target?.content || report.target?.name || report.snapshot?.content) && <span className="report-popup-preview">{report.target?.content || report.target?.name || report.snapshot?.content}</span>}
           </span>
           <time className="muted" dateTime={report.createdAt}>{new Date(report.createdAt).toLocaleDateString("ru-RU")}</time>
-        </Link>)}
+        </Link>{report.canPinPost && report.post && <FeedPinButton postId={report.post} />}</div>)}
       </div>
       <Link className="notification-popup-link" to="/moderation" onClick={() => setOpenedAt(null)}>Открыть все жалобы</Link>
     </section>}

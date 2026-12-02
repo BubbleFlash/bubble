@@ -137,10 +137,61 @@
 .project-benefit { min-width: 0; padding: 12px 14px; border: 1px solid var(--aero-color-border); border-radius: 6px; background: var(--aero-gradient-card), var(--aero-color-surface-solid); box-shadow: inset 0 1px white, 0 2px 5px var(--aero-color-shadow); }
 .project-benefit h3 { margin: 0 0 5px; font-size: 1.02rem; }
 .project-benefit p { margin: 0; white-space: pre-wrap; }
+.project-team__note { margin: 16px 0 0; white-space: pre-wrap; }
 .project-team__group { margin-top: 16px; }
-.project-team__group h3 { margin: 0 0 6px; font-size: 1.08rem; font-weight: 700; }
-.project-team__group ul { margin: 0; padding-left: 20px; }
+.project-team__group h3 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font-size: 1.08rem; }
+.project-team__group h3::after { content: ""; flex: 1; align-self: center; border-top: 1px solid var(--aero-color-border); }
+.project-team__cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, max(12rem, calc((100% - 8px) / 2))), 1fr));
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.project-team__card {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  min-width: 0;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--aero-color-border);
+  border-radius: var(--aero-radius-control);
+  background: var(--aero-gradient-card), var(--aero-color-surface-solid);
+}
+.project-team__identity { display: grid; grid-template-columns: 38px minmax(0, 1fr); align-items: start; gap: 8px; }
+.project-team__member { min-width: 0; }
+.project-team__name { display: flex; align-items: center; gap: 4px; font-weight: 700; }
+.project-team__badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.project-team__badge {
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: var(--aero-radius-control);
+  background: var(--aero-color-notice-surface);
+  color: var(--aero-color-notice-text);
+  font-size: .72rem;
+  line-height: 1.25;
+}
+.project-team__badge:is([data-role="administrators"], [data-role="moderators"], [data-role="juniorModerators"]) {
+  background: var(--aero-color-warning-surface);
+  color: var(--aero-color-warning-text);
+}
+.project-team__badge:is([data-role="developers"], [data-role="artists"], [data-role="testers"]) {
+  background: var(--aero-color-success-surface);
+  color: var(--aero-color-success-text);
+}
 .project-team__group p { margin: 0; }
+.project-team__contribution {
+  min-block-size: 1.35em;
+  padding-top: 6px;
+  border-top: 1px solid var(--aero-color-border);
+  font-size: .78rem;
+  line-height: 1.35;
+  white-space: pre-wrap;
+}
+.project-team__contribution:empty { visibility: hidden; }
+.project-team__group--acknowledgements .project-team__card { grid-template-rows: auto; padding: 8px; }
+.project-team__group--acknowledgements .project-team__contribution { min-block-size: 0; padding-top: 2px; border-top: 0; }
 .project-accordion { border: 1px solid var(--aero-color-border-strong); border-radius: 6px; overflow: hidden; background: var(--aero-color-surface-solid); }
 .project-accordion summary { padding: 10px 12px; cursor: pointer; font-weight: 700; background: var(--aero-gradient-button); }
 .project-accordion > .site-information__text { padding: 12px; }

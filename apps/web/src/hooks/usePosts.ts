@@ -11,8 +11,36 @@ import { COMMENTS_PAGE_SIZE } from "@commune/shared";
 import { api, withQuery } from "../lib/api";
 import { readAcrossTabs, sharedStaleTime } from "../lib/tabQueries";
 import { useAuth } from "../store/auth";
+import { refreshFeed } from "../lib/feedNavigation";
 
 export type FeedType = "all" | "following";
+
+export function useFeedPin(postId?: string) {
+  const { user } = useAuth();
+  const cache = useQueryClient();
+  const canPin = user?.role === "admin" && Boolean(postId);
+  const queryKey = ["global-feed-pin", user?.id];
+  const pin = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => api<{ postId: string | null }>("/admin/feed-pin", { signal }),
+    enabled: canPin,
+  });
+  const pinned = pin.data?.postId === postId;
+  const change = useMutation({
+    mutationFn: (id: string) => api<void>(`/admin/feed-pin/${id}`, { method: pinned ? "DELETE" : "PUT" }),
+    onSuccess: async () => {
+      await Promise.all([cache.invalidateQueries({ queryKey, exact: true }), refreshFeed(cache, "all")]);
+    },
+  });
+  return {
+    canPin,
+    pinned,
+    label: pinned ? "Открепить из ленты «Все записи»" : "Закрепить в ленте «Все записи»",
+    disabled: !pin.data || change.isPending,
+    error: change.error?.message,
+    toggle: () => { if (canPin && postId && pin.data && !change.isPending) change.mutate(postId); },
+  };
+}
 
 export function useFeed(feed: FeedType = "all") {
   const { confirmed } = useAuth();

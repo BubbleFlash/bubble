@@ -1,12 +1,14 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState, type KeyboardEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { SITE_TEAM_DEFAULT_NOTE, SITE_TEAM_DEFAULT_ORDER, SITE_TEAM_DEFAULT_TITLES, type PublicSiteTeamDTO } from "@commune/shared";
 import { api } from "../lib/api";
 import { useSiteContent } from "../lib/siteContent";
 import { useAuth } from "../store/auth";
 import { LinkedText } from "../components/LinkContent";
 import AuthForm from "../components/AuthForm";
 import Avatar from "../components/Avatar";
+import PlusBadge from "../components/PlusBadge";
 import DevelopmentWidget from "../components/DevelopmentWidget";
 import ForgotPasswordPage from "./ForgotPasswordPage";
 import ResetPasswordPage from "./ResetPassword";
@@ -55,14 +57,56 @@ function AccessPanel({ path }: { path: string }) {
   return <GuestAccess key={path} initialMode={path === "/register" ? "register" : "login"} />;
 }
 
+function TeamCards({ team }: { team: PublicSiteTeamDTO }) {
+  const seen = new Set<string>();
+  const groups = (team.order ?? SITE_TEAM_DEFAULT_ORDER).map((key) => ({
+    key,
+    title: team.titles?.[key] ?? SITE_TEAM_DEFAULT_TITLES[key],
+    members: (team.groups[key] ?? []).filter((member) => {
+      const id = member.id ?? member.username.toLowerCase();
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    }),
+  }));
+  const note = team.note ?? SITE_TEAM_DEFAULT_NOTE;
+  return <>
+    {groups.map(({ key, title, members }) => {
+      const acknowledgement = key === "acknowledgements";
+      return <section className={`project-team__group${acknowledgement ? " project-team__group--acknowledgements" : ""}`} key={key}>
+        <h3>{title}</h3>
+        {members.length ? <ul className="project-team__cards">{members.map((member) => (
+          <li className="project-team__card" key={member.id ?? member.username}>
+            <div className="project-team__identity">
+              <Avatar username={member.username} displayName={member.displayName} url={member.avatarUrl} frame={member.avatarFrame} size={38} trackOnline />
+              <div className="project-team__member">
+                <div className="project-team__name">
+                  <Link to={`/u/${encodeURIComponent(member.username)}`}>{member.displayName}</Link>
+                  <PlusBadge plus={Boolean(member.plus)} />
+                </div>
+                {acknowledgement && member.contribution && <p className="project-team__contribution muted">{member.contribution}</p>}
+                {!acknowledgement && !!member.additionalRoles?.length && <div className="project-team__badges">
+                  {member.additionalRoles.map((role) => <span className="project-team__badge" key={role} data-role={role}>
+                    {team.titles?.[role] ?? SITE_TEAM_DEFAULT_TITLES[role]}
+                  </span>)}
+                </div>}
+              </div>
+            </div>
+            {!acknowledgement && <p className="project-team__contribution muted">{member.contribution}</p>}
+          </li>
+        ))}</ul> : <p className="muted">Пока не указаны</p>}
+      </section>;
+    })}
+    {note && <p className="project-team__note muted small">{note}</p>}
+  </>;
+}
+
 export default function SiteInfoPage() {
   const { pathname } = useLocation();
   const rulesOnly = pathname === "/rules";
   const { user } = useAuth();
   const content = useSiteContent();
-  type TeamMember = { username: string; displayName: string; avatarUrl?: string | null; avatarFrame?: import("@commune/shared").AvatarFrame };
-  type TeamGroups = { developers: TeamMember[]; artists: TeamMember[]; testers: TeamMember[]; moderators: TeamMember[]; administrators: TeamMember[] };
-  const team = useQuery({ queryKey: ["site-team"], queryFn: () => api<{ groups: TeamGroups }>("/site-team"), enabled: !rulesOnly });
+  const team = useQuery({ queryKey: ["site-team"], queryFn: () => api<PublicSiteTeamDTO>("/site-team"), enabled: !rulesOnly });
   const benefits = content.data?.benefits.split(/\n\s*\n/).map((part) => part.trim()).filter(Boolean) ?? [];
   const about = content.data?.about ?? "";
   const structuredAbout = ["Почему Bubble?", "Присоединяйся к разработке", "История обновлений", "Связаться с нами"].every((heading) => about.includes(`\n${heading}\n`));
@@ -90,9 +134,7 @@ export default function SiteInfoPage() {
         {content.data && (rulesOnly ? <div className="site-information__text"><LinkedText text={content.data.rules} /></div> : <>
           <section className="project-benefits"><h2>Почему Bubble?</h2><div className="project-benefits__grid">{benefits.map((item, index) => { const [title, ...body] = item.split("\n"); return <article className="project-benefit" key={index}><h3>{title}</h3><p><LinkedText text={body.join("\n")} /></p></article>; })}</div></section>
           <section className="project-section project-team"><h2>Наша команда</h2>
-            {team.isPending ? <p>Загрузка…</p> : team.isError ? <p>Не удалось загрузить список.</p> : ([
-              ["Разработчики", team.data.groups.developers], ["Художники", team.data.groups.artists], ["Тестировщики", team.data.groups.testers], ["Модераторы", team.data.groups.moderators], ["Администраторы", team.data.groups.administrators],
-            ] as [string, TeamMember[]][]).map(([label, members]) => <div className="project-team__group" key={label}><h3>{label}</h3>{members.length ? <ul>{members.map((member) => <li key={member.username}><Link className="row" to={`/u/${member.username}`}><Avatar username={member.username} displayName={member.displayName} url={member.avatarUrl} frame={member.avatarFrame} size={24} trackOnline />{member.displayName}</Link></li>)}</ul> : <p className="muted">Пока не указаны</p>}</div>)}
+            {team.isPending ? <p>Загрузка…</p> : team.isError ? <p>Не удалось загрузить список.</p> : <TeamCards team={team.data} />}
           </section>
           {contribution && <section className="project-section"><h2>Присоединяйся к разработке</h2><div className="site-information__text"><LinkedText text={contribution} /></div></section>}
           <details className="project-accordion"><summary>Основные принципы</summary><div className="site-information__text"><LinkedText text={content.data.principles.replace(/^Bubble\s*[-—]\s*твой уголок интернета\s*\n[^\n]*\n?/i, "").trimStart()} /></div></details>

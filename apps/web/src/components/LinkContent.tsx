@@ -1,10 +1,13 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { SEARCH_QUERY_MAX_LENGTH } from "@commune/shared";
 import { api } from "../lib/api";
 import { useAuth } from "../store/auth";
 import { useNearViewport } from "../hooks/useNearViewport";
 
-type LinkPart = { value: string; href?: string };
+type LinkPart = { value: string; href?: string; hashtag?: boolean };
 
 export function splitLinks(text: string): LinkPart[] {
   const parts: LinkPart[] = [];
@@ -41,9 +44,40 @@ export function youtubeId(href: string): string | null {
   } catch { return null; }
 }
 
-export function LinkedText({ text }: { text: string }) {
-  const parts = useMemo(() => splitLinks(text), [text]);
-  return <>{parts.map((part, index) => part.href ? <a key={index} href={part.href} target="_blank" rel="noopener noreferrer ugc nofollow">{part.value}</a> : <Fragment key={index}>{part.value}</Fragment>)}</>;
+export function splitTextLinks(text: string): LinkPart[] {
+  const parts: LinkPart[] = [];
+  for (const part of splitLinks(text)) {
+    if (part.href) {
+      parts.push(part);
+      continue;
+    }
+
+    let last = 0;
+    for (const match of part.value.matchAll(/(^|[^\p{L}\p{M}\p{N}_#])(#[\p{L}\p{N}_][\p{L}\p{M}\p{N}_]*)/gu)) {
+      const prefix = match[1]!;
+      const tag = match[2]!;
+      if (tag.length > SEARCH_QUERY_MAX_LENGTH) continue;
+      const start = match.index + prefix.length;
+      if (start > last) parts.push({ value: part.value.slice(last, start) });
+      parts.push({ value: tag, hashtag: true });
+      last = start + tag.length;
+    }
+    if (last < part.value.length) parts.push({ value: part.value.slice(last) });
+  }
+  return parts;
+}
+
+export function LinkedText({ text, hashtags = false, renderText }: {
+  text: string;
+  hashtags?: boolean;
+  renderText?: (text: string) => ReactNode;
+}) {
+  const parts = useMemo(() => hashtags ? splitTextLinks(text) : splitLinks(text), [hashtags, text]);
+  return <>{parts.map((part, index) => {
+    if (part.href) return <a key={index} href={part.href} target="_blank" rel="noopener noreferrer ugc nofollow">{part.value}</a>;
+    if (part.hashtag) return <Link key={index} to={`/search?q=${encodeURIComponent(part.value)}&type=posts`}>{part.value}</Link>;
+    return <Fragment key={index}>{renderText ? renderText(part.value) : part.value}</Fragment>;
+  })}</>;
 }
 
 interface Preview { title: string; description: string; site: string; image: string | null }

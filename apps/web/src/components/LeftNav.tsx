@@ -54,7 +54,7 @@ export default function LeftNav() {
         {inAdmin ? adminNavigation.filter((item) => item.id !== "errors" || user.role === "admin").map((item) => <span key={item.id}>{link(item.to, item.icon, item.label, 0, true)}</span>) : <>
           {navigationFor("member", "desktop").map((item) => <span key={item.id}>{link(item.to(user.username), item.icon, item.label, item.id === "messages" ? m : item.id === "notifications" ? n : 0, item.end)}</span>)}
           {user.role === "admin" && link("/admin", "shield", "Админка")}
-          {user.role === "moderator" && link("/moderation", "shield", "Модерация")}
+          {(user.role === "moderator" || user.role === "juniorModerator") && link("/moderation", "shield", "Модерация")}
         </>}
       </nav>
     </aside>

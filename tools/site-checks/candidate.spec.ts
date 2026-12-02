@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-import { DEFAULT_COMMUNITY_PERMISSIONS, rateLimitDefaults, type RateLimitSettingsDTO } from "@commune/shared";
-import type { AccountUser, ClientNetworkEvent, CommentDTO, CreateCommentInput, MetricsReport, NetworkReport, PostDTO } from "@commune/shared";
+import { DEFAULT_COMMUNITY_PERMISSIONS, SITE_TEAM_DEFAULT_NOTE, SITE_TEAM_DEFAULT_ORDER, SITE_TEAM_DEFAULT_TITLES, rateLimitDefaults, type RateLimitSettingsDTO, type SiteTeamSettingsDTO } from "@commune/shared";
+import type { AccountUser, ClientNetworkEvent, CommentDTO, CreateCommentInput, MetricsReport, NetworkReport, PostDTO, UserSummaryDTO } from "@commune/shared";
 
 const createdAt = "2026-11-17T00:00:00Z";
 const viewer: AccountUser = {
@@ -92,6 +92,351 @@ async function moveCaretToEnd(field: Locator) {
     element.setSelectionRange(element.value.length, element.value.length);
   });
 }
+
+test("open hashtag search from posts, comments and messages", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const post = { ...posts[0]!, content: "#Тест_1 https://example.test/p#fragment" };
+  await page.route(/\/api\/posts(?:\?.*)?$/, (route) => route.fulfill({ json: { items: [post], nextCursor: null } }));
+  await page.route("**/api/posts/fixture-0/comments", (route) => route.fulfill({ json: [{
+    id: "comment", postId: post.id, author: viewer, createdAt, content: "(#Комментарий)", likeCount: 0, likedByMe: false,
+  }] }));
+  const conversation = { id: "thread", other: post.author, lastMessage: null, lastMessageAt: createdAt, unread: 0, seenByOther: true };
+  await page.route("**/api/messages", (route) => route.fulfill({ json: [conversation] }));
+  await page.route(/\/api\/messages\/thread(?:\?.*)?$/, (route) => route.fulfill({ json: {
+    conversation, items: [{ id: "message", conversationId: "thread", senderId: viewer.id, text: "😀 #Сообщение", createdAt }],
+    nextCursor: null,
+  } }));
+  await page.route(/\/api\/search\/(?:posts|users)\?/, (route) => route.fulfill({ json: { items: [], nextCursor: null } }));
+  const layout = page.getByRole("tab", { name: "Записи" });
+  async function checkTag(tag: string) {
+    const request = page.waitForRequest((req) => {
+      const url = new URL(req.url());
+      return url.pathname === "/api/search/posts" && url.searchParams.get("q") === tag;
+    });
+    await page.getByRole("link", { name: tag, exact: true }).click();
+    await request;
+    await expect(layout).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByRole("heading", { name: new RegExp(tag) })).toBeVisible();
+  }
+
+  await page.goto(origin);
+  await expect(page.getByRole("link", { name: "https://example.test/p#fragment", exact: true })).toHaveAttribute("target", "_blank");
+  await checkTag("#Тест_1");
+  await page.goBack();
+  await page.locator('[data-post-id="fixture-0"]').getByRole("button", { name: /комментар/i }).click();
+  await checkTag("#Комментарий");
+  await page.goto(`${origin}/messages/thread`);
+  await expect(page.locator(".bubble .emoji-glyph")).toHaveText("😀");
+  await checkTag("#Сообщение");
+});
+
+test("refresh hashtag results after publication, tab clicks and repeated searches", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const tag = "#Новинка";
+  const old = { ...posts[0]!, content: `Старая запись ${tag}` };
+  const published = { ...old, id: "just-published", author: viewer, content: `Новая запись ${tag}` };
+  let feed = [old];
+  const requests: string[] = [];
+  let people: UserSummaryDTO[] = [];
+  await page.route(/\/api\/posts(?:\?.*)?$/, (route) => {
+    if (route.request().method() === "POST") {
+      expect(route.request().postDataJSON().content).toBe(published.content);
+      feed = [published, old];
+      return route.fulfill({ status: 201, json: published });
+    }
+    return route.fulfill({ json: { items: feed, nextCursor: null } });
+  });
+  await page.route(/\/api\/search\/(posts|users)\?/, (route) => {
+    const url = new URL(route.request().url());
+    const section = url.pathname.endsWith("/posts") ? "posts" : "users";
+    expect(url.searchParams.get("q")).toBe(tag);
+    requests.push(section);
+    return route.fulfill({ json: { items: section === "posts" ? feed : people, nextCursor: null } });
+  });
+  await page.goto(origin);
+  await page.getByRole("link", { name: tag, exact: true }).click();
+  await expect(page.getByText(old.content)).toBeVisible();
+  expect(requests).toEqual(["posts"]);
+
+  await page.goBack();
+  await page.getByRole("textbox", { name: "Написать запись" }).fill(published.content);
+  await page.getByRole("button", { name: "Опубликовать", exact: true }).click();
+  await page.locator('[data-post-id="just-published"]').getByRole("link", { name: tag, exact: true }).click();
+  await expect(page.getByText(published.content)).toBeVisible();
+  expect(requests).toEqual(["posts", "posts"]);
+
+  const usersTab = page.getByRole("tab", { name: "Люди" });
+  const postsTab = page.getByRole("tab", { name: "Записи" });
+  await usersTab.click();
+  await expect(page.getByText(/Пользователи не найдены/)).toBeVisible();
+  people = [{ ...viewer, displayName: "Обновлённый профиль" }];
+  await usersTab.click();
+  await expect(page.getByText("Обновлённый профиль")).toBeVisible();
+  await postsTab.click();
+  await expect(page.getByText(published.content)).toBeVisible();
+  feed = [old];
+  await postsTab.click();
+  await expect(page.getByText(published.content)).toHaveCount(0);
+  await expect(page.getByText(old.content)).toBeVisible();
+  expect(requests).toEqual(["posts", "posts", "users", "users", "posts", "posts"]);
+
+  if (page.viewportSize()!.width > 1100) {
+    feed = [published, old];
+    const search = page.getByRole("searchbox", { name: "Поиск людей и записей" });
+    await expect(search).toHaveValue(tag);
+    await search.press("Enter");
+    await expect(page.getByText(published.content)).toBeVisible();
+    await expect(postsTab).toHaveAttribute("aria-selected", "true");
+    expect(requests.at(-1)).toBe("posts");
+    expect(requests).toHaveLength(7);
+  }
+});
+
+test("pin old posts from a post menu, a repost preview and the development widget", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const original = posts[1]!;
+  const featured = posts[2]!;
+  const post: PostDTO = { ...posts[0]!, visibility: "friends", createdAt: "2020-01-01T00:00:00Z", repost: {
+    kind: "post", postId: original.id, author: original.author, content: original.content, createdAt: original.createdAt,
+    imageUrls: [], musicAttachments: [],
+  } };
+  let postId: string | null = null;
+  await page.route("**/api/auth/refresh", (route) => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, role: "admin" },
+  } }));
+  await page.route("**/api/admin/feed-pin", (route) => route.fulfill({ json: { postId } }));
+  await page.route(/\/api\/admin\/feed-pin\/fixture-\d+$/, (route) => {
+    postId = route.request().method() === "PUT" ? new URL(route.request().url()).pathname.split("/").pop()! : null;
+    return route.fulfill({ status: 204 });
+  });
+  await page.route(`**/api/posts/${post.id}`, (route) => route.fulfill({ json: post }));
+  await page.route("**/api/development-widget", (route) => route.fulfill({ json: {
+    post: { id: featured.id, content: featured.content, createdAt: featured.createdAt, truncated: false },
+  } }));
+  await page.route(/\/api\/posts\?feed=all$/, (route) => route.fulfill({
+    json: { items: [{ ...featured, pinned: postId === featured.id, canPin: true }], nextCursor: null },
+  }));
+  await page.goto(`${origin}/posts/${post.id}`);
+
+  const pin = "Закрепить в ленте «Все записи»";
+  const unpin = "Открепить из ленты «Все записи»";
+  const menu = page.getByRole("button", { name: "Действия с записью" });
+  await menu.click();
+  await page.getByRole("menuitem", { name: pin }).click();
+  await expect.poll(() => postId).toBe(post.id);
+  await menu.click();
+  await expect(page.getByRole("menuitem", { name: unpin })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.getByRole("complementary", { name: "Исходная запись" }).getByRole("button", { name: pin }).click();
+  await expect.poll(() => postId).toBe(original.id);
+  await page.goto(`${origin}/about`);
+  const action = page.getByText("Дневник разработки", { exact: true }).locator("..").getByRole("button", { name: pin });
+  await action.click();
+  await expect.poll(() => postId).toBe(featured.id);
+  await page.goto(origin);
+  await page.getByRole("tab", { name: "Все записи" }).click();
+  const pinned = page.locator(`[data-post-id="${featured.id}"]`);
+  await expect(pinned.getByText("Закреплено", { exact: true })).toBeVisible();
+  await pinned.getByRole("button", { name: "Действия с записью" }).click();
+  await page.getByRole("menuitem", { name: unpin }).click();
+  await expect.poll(() => postId).toBeNull();
+  await expect(pinned.getByText("Закреплено", { exact: true })).toHaveCount(0);
+});
+
+test("open junior moderation, hide a reported post and apply and lift a publishing restriction", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const target = { _id: "a1b2c3d4e5f6789012345678", username: "author", role: "user" };
+  await page.route("**/api/auth/refresh", (route) => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, role: "juniorModerator" },
+  } }));
+  const reportId = "a1b2c3d4e5f6789012345679";
+  let hidden = false;
+  await page.route(/\/api\/moderation\/reports\?/, (route) => route.fulfill({ json: {
+    items: [{
+      _id: reportId, kind: "post", post: "fixture-0", reason: "spam", status: "open", author: target,
+      target: { _id: "fixture-0", content: "Запись по жалобе", moderationState: hidden ? "hidden" : "published", moderationReviewPending: hidden },
+    }], nextCursor: null,
+  } }));
+  await page.route("**/api/moderation/content/post/fixture-0", (route) => {
+    const body = route.request().postDataJSON();
+    expect(body).toMatchObject({ state: "hidden", reportId });
+    hidden = true;
+    return route.fulfill({ status: 204 });
+  });
+  await page.route(/\/api\/moderation\/users(?:\?|$)/, (route) => route.fulfill({ json: { items: [target], nextCursor: null } }));
+  let publishingRestriction: { reason: string; until: null } | null = null;
+  await page.route(`**/api/moderation/users/${target._id}`, (route) => route.fulfill({
+    json: { ...target, publishingRestriction, canLiftPublishing: Boolean(publishingRestriction) },
+  }));
+  const measures: object[] = [];
+  await page.route(`**/api/moderation/users/${target._id}/measures`, (route) => {
+    const body = route.request().postDataJSON();
+    measures.push(body);
+    publishingRestriction = body.action === "permanentPublishing" ? { reason: body.reason, until: null } : null;
+    return route.fulfill({ status: 204 });
+  });
+
+  await page.goto(origin);
+  if (page.viewportSize()!.width <= 1100) await page.getByRole("button", { name: "Открыть меню" }).click();
+  await page.getByRole("link", { name: "Модерация", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Панель модерации" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Журнал", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Контент", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Скрыть до проверки" }).click();
+  const hideDialog = page.getByRole("dialog", { name: "Скрыть до проверки" });
+  await hideDialog.getByLabel("Причина").selectOption({ index: 1 });
+  await hideDialog.getByRole("button", { name: "Подтвердить" }).click();
+  await expect(page.getByText("Запись скрыта младшим модератором и ожидает проверки.")).toBeVisible();
+  await page.getByRole("button", { name: "Пользователи", exact: true }).click();
+  await page.getByRole("button", { name: "author · @author" }).click();
+  await expect(page.getByRole("button", { name: "Временная блокировка", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Запрет публикаций бессрочно", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Запрет публикаций бессрочно" });
+  const reasons = dialog.getByLabel("Причина");
+  await reasons.selectOption({ index: 1 });
+  const reason = await reasons.inputValue();
+  await dialog.getByRole("button", { name: "Подтвердить" }).click();
+  await expect.poll(() => measures).toEqual([{ action: "permanentPublishing", reason }]);
+  const lift = page.getByRole("button", { name: "Снять запрет публикаций", exact: true });
+  await lift.click();
+  const liftDialog = page.getByRole("dialog", { name: "Снять запрет публикаций" });
+  await liftDialog.getByLabel("Причина").selectOption("Пересмотр решения");
+  await liftDialog.getByRole("button", { name: "Подтвердить" }).click();
+  await expect.poll(() => measures[1]).toEqual({ action: "liftPublishing", reason: "Пересмотр решения" });
+  await expect(lift).toHaveCount(0);
+});
+
+test("show the public user ID for a restriction in the moderation journal", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", (route) => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, role: "moderator" },
+  } }));
+  const target = "a1b2c3d4e5f6789012345678";
+  await page.route("**/api/moderation/history", (route) => route.fulfill({ json: {
+    items: [{
+      kind: "user", target, targetUsername: "wAs", actorName: "viewer",
+      event: { _id: "event", action: "publishing", reason: "Спам", time: createdAt },
+    }], nextCursor: null,
+  } }));
+  await page.goto(`${origin}/moderation`);
+  await page.getByRole("button", { name: "Журнал", exact: true }).click();
+  const entry = page.getByRole("article").filter({ hasText: "Запрет публикаций" });
+  await expect(entry.getByRole("link", { name: "@wAs", exact: true })).toHaveAttribute("href", "/u/wAs");
+  await expect(entry).toContainText("@viewer");
+  await expect(entry).not.toContainText(target);
+});
+
+test("manage the team roster and show unique themed cards on About", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  let primaryColor = "";
+  await page.route("**/api/auth/refresh", (route) => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, role: "admin", appearance: { primaryColor: primaryColor || undefined } },
+  } }));
+  let settings: SiteTeamSettingsDTO = {
+    order: SITE_TEAM_DEFAULT_ORDER, titles: { ...SITE_TEAM_DEFAULT_TITLES },
+    note: SITE_TEAM_DEFAULT_NOTE,
+    developers: [], artists: [], testers: [], founders: [], acknowledgements: [],
+    participants: [{
+      username: "junior", automaticRole: "juniorModerators", primaryRole: null, additionalRoles: [], contribution: "", hidden: false,
+    }, {
+      username: "thanks", primaryRole: "acknowledgements", additionalRoles: ["artists"], contribution: "Помощь с оформлением", hidden: false,
+    }],
+  };
+  await page.route("**/api/admin/site-team", (route) => {
+    if (route.request().method() === "PUT") {
+      const input: SiteTeamSettingsDTO = route.request().postDataJSON();
+      settings = { ...settings, ...input, participants: input.participants?.map((row) =>
+        row.username === "junior" ? { ...row, automaticRole: "juniorModerators" } : row) };
+    }
+    return route.fulfill({ json: settings });
+  });
+  await page.route(/\/api\/site-team$/, (route) => {
+    const groups = Object.fromEntries(settings.order.map((key) => [key, settings.participants!
+      .filter((row) => !row.hidden && (row.primaryRole ?? row.automaticRole) === key)
+      .map((row) => ({
+        username: row.username, displayName: row.username, avatarUrl: null, plus: row.username === "author",
+        contribution: row.contribution, additionalRoles: [...row.additionalRoles, ...(row.automaticRole && row.automaticRole !== key ? [row.automaticRole] : [])],
+      })),
+    ]));
+    return route.fulfill({ json: { order: settings.order, titles: settings.titles, note: settings.note, groups } });
+  });
+
+  await page.goto(`${origin}/moderation`);
+  await page.getByRole("button", { name: "Тексты", exact: true }).click();
+  const add = page.getByRole("group", { name: "Добавить участника", exact: true });
+  for (const username of ["author", "helper", "viewer", "discard"]) {
+    await add.getByLabel("ID профиля").fill(username);
+    await add.getByRole("button", { name: "Добавить участника" }).click();
+  }
+  await page.getByRole("button", { name: "Удалить @discard из команды" }).click();
+  await page.getByRole("button", { name: "Скрыть @viewer" }).click();
+  const author = page.getByRole("group", { name: "@author", exact: true });
+  await author.getByText("Дополнительные роли", { exact: true }).click();
+  await author.getByRole("checkbox", { name: "Тестировщики" }).check();
+  await author.getByRole("checkbox", { name: "Особая благодарность" }).check();
+  const contribution = author.getByLabel("Вклад в проект");
+  await expect(contribution).toHaveAttribute("maxlength", "150");
+  await contribution.fill("Проверено более 50 задач.");
+  await page.getByRole("group", { name: "@junior", exact: true }).getByLabel("Основная роль").selectOption("developers");
+  await page.getByRole("button", { name: "Поднять @helper" }).click();
+
+  const founders = page.getByRole("group", { name: "Основатель проекта", exact: true });
+  await founders.getByLabel("Название блока").fill("У истоков Bubble");
+  await founders.getByRole("button", { name: "Опустить блок «Основатель проекта»" }).click();
+  const note = page.getByLabel("Подпись под списком команды");
+  await expect(note).toHaveValue(SITE_TEAM_DEFAULT_NOTE);
+  await note.fill("Хотите добавить себя в список? Напишите администраторам.");
+  await page.getByRole("button", { name: "Сохранить команду" }).click();
+  await expect(page.getByText("Команда сохранена.")).toBeVisible();
+  expect(settings.order.slice(0, 2)).toEqual(["developers", "founders"]);
+  expect(settings.participants?.map((row) => row.username)).toEqual(["junior", "thanks", "helper", "author", "viewer"]);
+
+  await page.goto(`${origin}/about`);
+  const team = page.locator(".project-team");
+  await expect(team.getByRole("heading", { level: 3 }).first()).toHaveText("Разработчики");
+  await expect(team.getByRole("heading", { level: 3 }).nth(1)).toHaveText("У истоков Bubble");
+  await expect(team.getByText("4 участника", { exact: true })).toHaveCount(0);
+  await expect(team.locator(":scope > :last-child")).toHaveText(
+    "Хотите добавить себя в список? Напишите администраторам.",
+  );
+  const grid = team.locator(".project-team__cards").first();
+  const cards = grid.locator(".project-team__card");
+  await expect(cards).toHaveCount(3);
+  await expect(cards.first().getByRole("link", { name: "junior", exact: true })).toHaveAttribute("href", "/u/junior");
+  await expect(cards.first().getByText("Младшие модераторы", { exact: true })).toBeVisible();
+  await expect(cards.first().locator(".avatar")).toHaveCSS("width", "38px");
+  await expect(cards.first().locator(".project-team__contribution")).toHaveCSS("visibility", "hidden");
+  await expect(cards.last().getByText("Проверено более 50 задач.")).toBeVisible();
+  await expect(cards.last().getByText("Тестировщики", { exact: true })).toBeVisible();
+  await expect(cards.last().getByText("Особая благодарность", { exact: true })).toBeVisible();
+  await expect(cards.last().locator(".plus-badge")).toBeVisible();
+  const acknowledgement = team.locator(".project-team__group--acknowledgements .project-team__card");
+  await expect(acknowledgement.locator(".project-team__member .project-team__contribution")).toHaveText("Помощь с оформлением");
+  await expect(acknowledgement.locator(".project-team__contribution")).toHaveCSS("border-top-width", "0px");
+  await expect(acknowledgement.locator(".project-team__badges")).toHaveCount(0);
+  await expect(team.getByRole("link", { name: "viewer", exact: true })).toHaveCount(0);
+  const columns = () => grid.evaluate((element) => getComputedStyle(element).gridTemplateColumns.split(" ").length);
+  const desktop = page.viewportSize()!.width > 1100;
+  await expect.poll(columns).toBe(desktop ? 2 : 1);
+  if (desktop) {
+    await page.setViewportSize({ width: 540, height: 850 });
+    await expect.poll(columns).toBe(2);
+  }
+
+  const getBackground = () => cards.first().evaluate((element) => getComputedStyle(element).backgroundColor);
+  const defaultBackground = await getBackground();
+  primaryColor = "#a33770";
+  await page.reload();
+  await expect(page.locator(".aero-home")).toHaveAttribute("data-custom-primary", "true");
+  await expect.poll(getBackground).not.toBe(defaultBackground);
+  await expect(cards).toHaveCount(3);
+});
 
 test("save and apply the viewer's profile font preference", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;

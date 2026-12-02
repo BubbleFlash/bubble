@@ -13,6 +13,7 @@ import { accountRestriction, publishingRestriction } from "../services/restricti
 import { changeContent } from "../services/moderationService.js";
 import { disconnectUser } from "../services/realtime.js";
 import { loadPostMusic } from "../services/postMusic.js";
+import { readablePostFilter } from "../services/postAccess.js";
 import { getObject } from "../services/storageService.js";
 import { Readable } from "node:stream";
 import { uploadUrlSchema } from "@commune/shared";
@@ -24,6 +25,7 @@ const state = z.enum(["published", "hidden", "removed"]);
 const measure = z.enum([
   "warning",
   "publishing",
+  "permanentPublishing",
   "temporary",
   "permanent",
   "liftPublishing",
@@ -46,6 +48,12 @@ function id(value: unknown) {
 
 function actor(req: Request) {
   return { id: req.userId!, role: req.userRole! };
+}
+
+async function pinnablePosts(req: Request, ids: string[]) {
+  if (req.userRole !== "admin" || !ids.length) return new Set<string>();
+  const found = await Post.distinct("_id", { _id: { $in: ids }, ...await readablePostFilter(req.userId) });
+  return new Set(found.map(String));
 }
 
 export async function listContent(req: Request, res: Response) {
@@ -74,7 +82,7 @@ export async function listContent(req: Request, res: Response) {
       ] } }] : []),
       { $sort: { moderationOrder: -1, _id: -1 } },
       { $limit: 31 },
-      { $project: { content: 1, moderationState: 1, purgedAt: 1, deletionPending: 1, author: 1, createdAt: 1, imageUrl: 1, imageUrls: 1, musicTrackIds: 1, post: 1, name: 1, moderationOrder: 1 } },
+      { $project: { content: 1, moderationState: 1, moderationReviewPending: 1, purgedAt: 1, deletionPending: 1, author: 1, createdAt: 1, imageUrl: 1, imageUrls: 1, musicTrackIds: 1, post: 1, name: 1, moderationOrder: 1 } },
     ]);
     await model.populate(rows, { path: "author", select: "username displayName avatarUrl avatarFrame" });
     return rows.map((row) => ({ ...row, ...(type === "wallpaper" && row.purgedAt ? { imageUrl: undefined } : {}), kind: type }));
@@ -93,8 +101,11 @@ export async function listContent(req: Request, res: Response) {
   const rows = groups.flat().sort((a, b) => b.moderationOrder.getTime() - a.moderationOrder.getTime() || String(b._id).localeCompare(String(a._id)) || b.kind.localeCompare(a.kind));
   const items = rows.slice(0, 30);
   const music = await loadPostMusic(items.filter((row) => row.kind === "post"));
+  const canPin = await pinnablePosts(req, items.flatMap((row) =>
+    row.kind === "post" && (!row.moderationState || row.moderationState === "published") ? [String(row._id)] : [],
+  ));
   res.json({
-    items: items.map((row) => ({ ...row, musicAttachments: music.get(String(row._id)) ?? [] })),
+    items: items.map((row) => ({ ...row, musicAttachments: music.get(String(row._id)) ?? [], ...(row.kind === "post" && canPin.has(String(row._id)) && { canPinPost: true }) })),
     nextCursor: rows.length > 30 ? `${rows[29]!.moderationOrder.getTime()}_${rows[29]!._id}_${rows[29]!.kind}` : null,
   });
 }
@@ -127,10 +138,20 @@ export async function moderateContent(req: Request, res: Response) {
   const input = parse(z.object({ state, reason, reportId: cursor }), req.body);
   const targetKind = parse(kind, req.params.kind);
   const targetId = id(req.params.id);
+  const junior = req.userRole === "juniorModerator";
+  if (junior && (targetKind !== "post" || input.state !== "hidden" || !input.reportId))
+    throw forbidden("Junior moderators can only hide reported posts");
   if (input.reportId) {
     const model: typeof Report = targetKind === "post" ? Report : targetKind === "comment" ? CommentReport : WallpaperReport as unknown as typeof Report;
-    if (!(await model.exists({ _id: id(input.reportId), ...(targetKind === "wallpaper" ? { wallpaper: targetId } : targetKind === "comment" ? commentReportTarget(targetId) : { post: targetId }) })))
+    if (!(await model.exists({ _id: id(input.reportId), ...(junior && { status: "open" }), ...(targetKind === "wallpaper" ? { wallpaper: targetId } : targetKind === "comment" ? commentReportTarget(targetId) : { post: targetId }) })))
       throw notFound("Report not found");
+  }
+  if (junior) {
+    const post = await Post.findById(targetId).select("author").lean();
+    if (!post) throw notFound("Post not found");
+    const author = await User.findById(post.author).select("role").lean();
+    if (!author || String(post.author) === req.userId || (author.role ?? "user") !== "user")
+      throw forbidden("Cannot moderate this account");
   }
   await changeContent(
     targetKind,
@@ -153,7 +174,12 @@ export async function listReports(req: Request, res: Response) {
     }),
     req.query,
   );
-  const kinds = query.kind === "all" ? (["post", "comment", "wallpaper"] as const) : [query.kind];
+  const junior = req.userRole === "juniorModerator";
+  if (junior && query.kind !== "post" && query.kind !== "all") {
+    res.json({ items: [], nextCursor: null });
+    return;
+  }
+  const kinds = junior ? (["post"] as const) : query.kind === "all" ? (["post", "comment", "wallpaper"] as const) : [query.kind];
   await Promise.all(
     kinds
       .map(async (reportKind) => {
@@ -172,6 +198,7 @@ export async function listReports(req: Request, res: Response) {
           },
           { $unwind: "$target" },
           { $match: { "target.moderationState": { $in: ["hidden", "removed", "withdrawn"] } } },
+          ...(reportKind === "post" ? [{ $match: { $nor: [{ "target.moderationState": "hidden", "target.moderationReviewPending": true }] } }] : []),
           { $project: { event: { $arrayElemAt: ["$target.moderationEvents", -1] } } },
         ]);
         for (const entry of pending) {
@@ -204,7 +231,7 @@ export async function listReports(req: Request, res: Response) {
           : query.status;
       const rows = await model
         .find({
-          ...(query.status !== "all" && { status: statusFilter }),
+          ...(junior ? { status: "open" } : query.status !== "all" && { status: statusFilter }),
           ...(query.report ? { _id: id(query.report) } : query.cursor && { _id: { $lt: id(query.cursor) } }),
         })
         .select("-moderationEvents")
@@ -219,7 +246,7 @@ export async function listReports(req: Request, res: Response) {
           const target =
             reportKind === "post"
               ? await Post.findById(row.post)
-                  .select("author content imageUrl imageUrls createdAt moderationState purgedAt deletionPending")
+                  .select("author content imageUrl imageUrls createdAt moderationState purgedAt deletionPending moderationReviewPending")
                   .lean()
               : reportKind === "comment"
                 ? await Comment.findById(commentId)
@@ -247,8 +274,13 @@ export async function listReports(req: Request, res: Response) {
     }),
   );
   const merged = groups.flat().sort((a, b) => String(b._id).localeCompare(String(a._id)));
+  const page = merged.slice(0, 30);
+  const canPin = await pinnablePosts(req, page.flatMap((row) =>
+    row.kind === "post" && row.target && (!row.target.moderationState || row.target.moderationState === "published")
+      ? [String(row.post)] : [],
+  ));
   res.json({
-    items: merged.slice(0, 30),
+    items: page.map((row) => row.kind === "post" && canPin.has(String(row.post)) ? { ...row, canPinPost: true } : row),
     nextCursor: merged.length > 30 ? String(merged[29]!._id) : null,
   });
 }
@@ -263,9 +295,15 @@ export async function decideReport(req: Request, res: Response) {
         : (WallpaperReport as unknown as typeof Report);
   const input = parse(z.object({ status: z.enum(["resolved", "dismissed"]), reason }), req.body);
   const who = actor(req);
+  const reportId = id(req.params.id);
+  if (reportKind === "post") {
+    const open = await Report.findOne({ _id: reportId, status: "open" }).select("post").lean();
+    if (open && await Post.exists({ _id: open.post, moderationState: "hidden", moderationReviewPending: true }))
+      throw conflict("Confirm hiding or restore the post before deciding this report");
+  }
   const report = await model.updateOne(
     {
-      _id: id(req.params.id),
+      _id: reportId,
       status: reportKind === "wallpaper" ? { $in: ["open", null] } : "open",
     },
     {
@@ -285,14 +323,16 @@ export async function decideReport(req: Request, res: Response) {
 export async function listUsers(req: Request, res: Response) {
   const query = parse(z.object({ q: z.string().trim().max(75).default(""), cursor }), req.query);
   const search = query.q.replace(/[.*+?^$(){}|[\]\\]/g, "\\$&");
+  const junior = req.userRole === "juniorModerator";
   const users = await User.find({
+    ...(junior && { role: { $in: ["user", null] } }),
+    ...(query.cursor && { _id: { $lt: id(query.cursor) } }),
     ...(search && {
       $or: [
         { username: { $regex: search, $options: "i" } },
         { displayName: { $regex: search, $options: "i" } },
       ],
     }),
-    ...(query.cursor && { _id: { $lt: id(query.cursor) } }),
   })
     .select(
       "username displayName role avatarUrl avatarFrame banned accountRestriction publishingRestriction",
@@ -316,12 +356,12 @@ export async function listUsers(req: Request, res: Response) {
 }
 
 export async function getUser(req: Request, res: Response) {
-  const user = await User.findById(id(req.params.id))
-    .select(
-      "username displayName role avatarUrl avatarFrame banned accountRestriction publishingRestriction moderationEvents",
-    )
+  const junior = req.userRole === "juniorModerator";
+  const user = await User.findOne({ _id: id(req.params.id), ...(junior && { role: { $in: ["user", null] } }) })
+    .select("username displayName role avatarUrl avatarFrame banned accountRestriction publishingRestriction moderationEvents")
     .lean();
   if (!user) throw notFound("User not found");
+  const publishing = publishingRestriction(user);
   res.json({
     _id: user._id,
     username: user.username,
@@ -330,9 +370,28 @@ export async function getUser(req: Request, res: Response) {
     avatarFrame: user.avatarFrame,
     role: user.role,
     accountRestriction: accountRestriction(user),
-    publishingRestriction: publishingRestriction(user),
-    warnings: activeWarnings(user.moderationEvents ?? []).map(({ _id, reason, time }) => ({ _id, reason, time })),
+    publishingRestriction: publishing,
+    ...(junior && { canLiftPublishing: ownsPublishingRestriction(publishing, user.moderationEvents, req.userId!) }),
+    warnings: junior ? [] : activeWarnings(user.moderationEvents ?? []).map(({ _id, reason, time }) => ({ _id, reason, time })),
   });
+}
+
+function ownsPublishingRestriction(
+  restriction: ReturnType<typeof publishingRestriction>,
+  events: ReadonlyArray<{ action: string; actor: string; reason: string; until?: Date | null }> | null | undefined,
+  actorId: string,
+) {
+  if (!restriction || !events) return false;
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index]!;
+    if (event.action === "liftPublishing") return false;
+    if (event.action === "publishing" || event.action === "permanentPublishing") {
+      return event.actor === actorId &&
+        event.reason === restriction.reason &&
+        event.until?.getTime() === restriction.until?.getTime();
+    }
+  }
+  return false;
 }
 
 function activeWarnings(events: Array<{ _id: Types.ObjectId; action: string; warningId?: string | null; reason: string; time: Date }>) {
@@ -369,19 +428,27 @@ export async function applyMeasure(req: Request, res: Response) {
     req.body,
   );
   const who = actor(req);
+  const junior = who.role === "juniorModerator";
+  const publishing = input.action === "publishing" || input.action === "permanentPublishing";
+  const liftPublishing = input.action === "liftPublishing";
+  if (junior && !publishing && !liftPublishing) throw forbidden("Junior moderators can only moderate publishing");
   const targetId = id(req.params.id);
   const target = await User.findById(targetId)
-    .select("role banned accountRestriction publishingRestriction moderationRevision")
+    .select("role banned accountRestriction publishingRestriction moderationRevision" + (junior && liftPublishing ? " moderationEvents" : ""))
     .lean();
   if (!target) throw notFound("User not found");
   if (
     String(targetId) === who.id ||
     target.role === "admin" ||
-    (who.role === "moderator" && target.role === "moderator")
+    (who.role === "moderator" && target.role === "moderator") ||
+    (junior && (target.role ?? "user") !== "user")
   ) {
     throw forbidden("Cannot moderate this account");
   }
   const existing = accountRestriction(target);
+  const activePublishing = publishingRestriction(target);
+  if (junior && publishing && activePublishing) throw conflict("Publishing is already restricted");
+  if (input.action === "permanentPublishing" && input.minutes !== undefined) throw badRequest("Indefinite restrictions have no duration");
   const permanent = Boolean(existing && !existing.until);
   if (
     who.role !== "admin" &&
@@ -400,13 +467,15 @@ export async function applyMeasure(req: Request, res: Response) {
   if (accountBan) {
     sets.accountRestriction = restriction;
     sets.banned = false;
-  } else if (input.action === "publishing") sets.publishingRestriction = restriction;
+  } else if (publishing) sets.publishingRestriction = restriction;
   else if (input.action === "liftAccount") {
     if (!existing) throw conflict("No active account restriction");
     sets.banned = false;
     clears.accountRestriction = 1;
-  } else if (input.action === "liftPublishing") {
-    if (!publishingRestriction(target)) throw conflict("No active publishing restriction");
+  } else if (liftPublishing) {
+    if (!activePublishing) throw conflict("No active publishing restriction");
+    if (junior && !ownsPublishingRestriction(activePublishing, target.moderationEvents, who.id))
+      throw forbidden("You can only lift your own publishing restrictions");
     clears.publishingRestriction = 1;
   }
   const updated = await User.updateOne(
@@ -430,11 +499,16 @@ export async function applyMeasure(req: Request, res: Response) {
 }
 
 export async function changeRole(req: Request, res: Response) {
-  const input = parse(z.object({ role: z.enum(["user", "moderator"]), reason }), req.body);
-  const opposite = input.role === "user" ? "moderator" : "user";
+  const input = parse(z.object({ role: z.enum(["user", "juniorModerator", "moderator"]), reason }), req.body);
   const who = actor(req);
+  if (who.role !== "admin" && input.role === "moderator") throw forbidden("Admins only");
+  const from = input.role === "juniorModerator" ? ["user", null]
+    : input.role === "moderator" ? ["user", null, "juniorModerator"]
+    : who.role === "admin" ? ["juniorModerator", "moderator"] : ["juniorModerator"];
+  const targetId = id(req.params.id);
+  if (String(targetId) === who.id) throw forbidden("Cannot change your own role");
   const result = await User.updateOne(
-    { _id: id(req.params.id), role: opposite },
+    { _id: targetId, role: { $in: from } },
     {
       $set: { role: input.role },
       $inc: { moderationRevision: 1 },
@@ -512,13 +586,28 @@ export async function history(req: Request, res: Response) {
     }),
   );
   const rows = groups.flat().sort((a, b) => String(b.event._id).localeCompare(String(a.event._id)));
-  const actors = await User.find({ _id: { $in: rows.slice(0, 30).map((row) => row.event.actor) } })
-    .select("username")
+  const page = rows.slice(0, 30);
+  const accountIds = new Set<string>();
+  for (const row of page) {
+    accountIds.add(row.event.actor);
+    if (row.kind === "user") accountIds.add(String(row.target));
+  }
+  const accounts = await User.find({ _id: { $in: [...accountIds] } })
+    .select("username deletionExpiresAt anonymizedAt")
     .lean();
-  const usernames = new Map(actors.map((user) => [String(user._id), user.username]));
+  const accountsById = new Map(accounts.map((account) => [String(account._id), account]));
   res.json({
-    items: rows.slice(0, 30).map((row) => ({ ...row, actorName: usernames.get(row.event.actor) })),
-    nextCursor: rows.length > 30 ? String(rows[29].event._id) : null,
+    items: page.map((row) => {
+      const targetAccount = row.kind === "user" ? accountsById.get(String(row.target)) : undefined;
+      return {
+        ...row,
+        actorName: accountsById.get(row.event.actor)?.username,
+        targetUsername: targetAccount && !targetAccount.deletionExpiresAt && !targetAccount.anonymizedAt
+          ? targetAccount.username
+          : undefined,
+      };
+    }),
+    nextCursor: rows.length > 30 ? String(page[29].event._id) : null,
   });
 }
 

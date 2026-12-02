@@ -5,6 +5,7 @@ import Icon from "./Icon";
 import PostImages from "./PostImages";
 import PostText from "./PostText";
 import MusicAttachments from "./MusicAttachments";
+import FeedPinButton from "./FeedPinButton";
 
 export default function RepostCard({
   preview,
@@ -36,6 +37,7 @@ export default function RepostCard({
             {preview.kind === "comment" ? "Комментарий" : "Запись"} · <time dateTime={preview.createdAt}>{new Date(preview.createdAt).toLocaleDateString("ru-RU")}</time>
           </Link>
         </div>
+        {!guest && preview.kind === "post" && <FeedPinButton postId={preview.postId} />}
       </div>
       {preview.content && <PostText text={preview.content} />}
       {preview.kind === "post" && (
