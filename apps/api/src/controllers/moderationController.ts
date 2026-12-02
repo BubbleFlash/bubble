@@ -616,7 +616,6 @@ export async function ownNotices(req: Request, res: Response) {
     .select("moderationEvents publishingRestriction")
     .lean();
   const warnings = activeWarnings(user?.moderationEvents ?? [])
-    .slice(-10)
     .reverse()
     .map(({ _id, reason, time }) => ({ _id, reason, time }));
   res.json({ warnings, publishing: user ? publishingRestriction(user) : null });

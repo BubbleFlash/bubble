@@ -246,6 +246,52 @@ test("pin old posts from a post menu, a repost preview and the development widge
   await expect(pinned.getByText("Закреплено", { exact: true })).toHaveCount(0);
 });
 
+test("show the publishing restriction in place of the post composer", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const restriction = { kind: "publishing", reason: "Проверка ограничения", until: null };
+  let restricted = true;
+  await page.route("**/api/moderation/notices", (route) => route.fulfill({
+    json: { warnings: [], publishing: restricted ? restriction : null },
+  }));
+  await page.route("**/api/posts", (route) => route.fulfill({
+    status: 403, json: { error: "Publishing is restricted", restriction },
+  }));
+  const notice = page.getByText("Публикации запрещены · Проверка ограничения · бессрочно");
+  const composer = page.getByRole("textbox", { name: "Написать запись" });
+  await page.goto(origin);
+  await expect(notice).toBeVisible();
+  await expect(composer).toHaveCount(0);
+  restricted = false;
+  await page.reload();
+  await expect(composer).toBeVisible();
+  await composer.fill("Публикация из уже открытой формы");
+  await page.getByRole("button", { name: "Опубликовать", exact: true }).click();
+  await expect(notice).toBeVisible();
+  await expect(composer).toHaveCount(0);
+});
+
+test("expand the list of personal moderation warnings", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const reasons = ["Последнее предупреждение", "Предыдущее предупреждение", "Первое предупреждение"];
+  await page.route("**/api/moderation/notices", (route) => route.fulfill({ json: {
+    warnings: reasons.map((reason, index) => ({ _id: String(index), reason, time: createdAt })),
+    publishing: null,
+  } }));
+  await page.goto(origin);
+  const warnings = page.locator(".moderation-notices");
+  await expect(warnings.getByRole("status")).toContainText(reasons[0]!);
+  await expect(warnings.getByText(reasons[1]!, { exact: false })).toBeHidden();
+  await warnings.getByText("Все предупреждения (3)", { exact: true }).click();
+  const entries = warnings.getByRole("listitem");
+  await expect(entries).toHaveCount(3);
+  for (const [index, reason] of reasons.entries()) {
+    await expect(entries.nth(index)).toContainText(reason);
+    await expect(entries.nth(index).locator("time")).toHaveAttribute("datetime", createdAt);
+  }
+});
+
 test("open junior moderation, hide a reported post and apply and lift a publishing restriction", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -411,7 +457,8 @@ test("manage the team roster and show unique themed cards on About", async ({ pa
   await expect(cards.first().getByRole("link", { name: "junior", exact: true })).toHaveAttribute("href", "/u/junior");
   await expect(cards.first().getByText("Младшие модераторы", { exact: true })).toBeVisible();
   await expect(cards.first().locator(".avatar")).toHaveCSS("width", "38px");
-  await expect(cards.first().locator(".project-team__contribution")).toHaveCSS("visibility", "hidden");
+  await expect(cards.first().locator(".project-team__contribution")).toHaveCount(0);
+  await expect.poll(async () => (await cards.first().boundingBox())!.height).toBeLessThan((await cards.last().boundingBox())!.height);
   await expect(cards.last().getByText("Проверено более 50 задач.")).toBeVisible();
   await expect(cards.last().getByText("Тестировщики", { exact: true })).toBeVisible();
   await expect(cards.last().getByText("Особая благодарность", { exact: true })).toBeVisible();

@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   CreateReportInput,
   CommentReportDTO,
@@ -8,6 +8,25 @@ import type {
   ResolveReportInput,
 } from "@commune/shared";
 import { api, withQuery } from "../lib/api";
+import { useAuth } from "../store/auth";
+
+export type OwnModerationNotices = {
+  warnings: Array<{ _id: string; reason: string; time: string }>;
+  publishing: { reason: string; until: string | null } | null;
+};
+
+export const ownModerationNoticesKey = (userId?: string) => ["own-moderation-notices", userId];
+
+export function useOwnModerationNotices(poll = false) {
+  const { user } = useAuth();
+  return useQuery({
+    queryKey: ownModerationNoticesKey(user?.id),
+    queryFn: ({ signal }) => api<OwnModerationNotices>("/moderation/notices", { signal }),
+    enabled: Boolean(user),
+    refetchInterval: poll ? 30_000 : false,
+    retry: false,
+  });
+}
 
 export function useReportPost(postId: string) {
   return useMutation({

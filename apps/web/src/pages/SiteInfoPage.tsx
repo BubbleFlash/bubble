@@ -92,7 +92,7 @@ function TeamCards({ team }: { team: PublicSiteTeamDTO }) {
                 </div>}
               </div>
             </div>
-            {!acknowledgement && <p className="project-team__contribution muted">{member.contribution}</p>}
+            {!acknowledgement && member.contribution && <p className="project-team__contribution muted">{member.contribution}</p>}
           </li>
         ))}</ul> : <p className="muted">Пока не указаны</p>}
       </section>;

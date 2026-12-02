@@ -62,6 +62,15 @@ integration("moderation on isolated MongoDB", () => {
     expect((await post("moderator", path + "/warnings/" + warning + "/lift", { reason: "Повтор" })).status).toBe(409);
     const notice = await app.get("/api/moderation/notices").set(auth("user"));
     expect(notice.body.warnings.map((item: { reason: string }) => item.reason)).toEqual(["Второе"]);
+    for (let index = 1; index <= 10; index++) {
+      expect((await post("moderator", path + "/measures", { action: "warning", reason: "Проверка " + index })).status).toBe(204);
+    }
+    const allWarnings = await app.get("/api/moderation/notices").set(auth("user"));
+    expect(allWarnings.body.warnings.map((item: { reason: string }) => item.reason)).toEqual([
+      "Проверка 10", "Проверка 9", "Проверка 8", "Проверка 7", "Проверка 6",
+      "Проверка 5", "Проверка 4", "Проверка 3", "Проверка 2", "Проверка 1", "Второе",
+    ]);
+    expect((await app.get("/api/moderation/notices").set(auth("reporter"))).body.warnings).toEqual([]);
     const history = await app.get("/api/moderation/history?user=" + ids.user).set(auth("moderator"));
     expect(history.body.items.map((item: { event: { action: string } }) => item.event.action)).toEqual(expect.arrayContaining(["warning", "liftWarning"]));
     expect((await post("moderator", path + "/measures", { action: "publishing", reason: "Спам", minutes: 2 })).status).toBe(204);

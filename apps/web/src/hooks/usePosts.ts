@@ -8,7 +8,8 @@ import {
 } from "@tanstack/react-query";
 import type { CommentDTO, CreateCommentInput, CreatePostInput, Page, PostDTO, UpdateCommunityPostInput } from "@commune/shared";
 import { COMMENTS_PAGE_SIZE } from "@commune/shared";
-import { api, withQuery } from "../lib/api";
+import { api, ApiError, withQuery } from "../lib/api";
+import { ownModerationNoticesKey, type OwnModerationNotices } from "./useModeration";
 import { readAcrossTabs, sharedStaleTime } from "../lib/tabQueries";
 import { useAuth } from "../store/auth";
 import { refreshFeed } from "../lib/feedNavigation";
@@ -96,10 +97,21 @@ export function useComments(id: string, linkedCommentId?: string, enabled = true
 
 export function useCreatePost() {
   const qc = useQueryClient();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: (input: CreatePostInput) => api<PostDTO>("/posts", { method: "POST", body: input }),
     // ["feed"] also covers community feeds, which are keyed ["feed", "community", slug].
     onSuccess: () => qc.invalidateQueries({ queryKey: ["feed"] }),
+    onError: async (error) => {
+      if (!user || !(error instanceof ApiError) || error.restriction?.kind !== "publishing") return;
+      const { reason, until } = error.restriction;
+      const queryKey = ownModerationNoticesKey(user.id);
+      await qc.cancelQueries({ queryKey, exact: true });
+      qc.setQueryData<OwnModerationNotices>(queryKey, (notices) => ({
+        warnings: notices?.warnings ?? [],
+        publishing: { reason, until },
+      }));
+    },
   });
 }
 
