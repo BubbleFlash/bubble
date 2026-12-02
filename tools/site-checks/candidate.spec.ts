@@ -936,6 +936,69 @@ test("post action menu stays above the next card", async ({ page }) => {
   await expect(card.getByRole("button", { name: "Действия с записью" })).toBeVisible();
 });
 
+for (const tab of ["Подписки", "Все записи"]) {
+  test(`returning from a notification restores the ${tab} feed and scroll position`, async ({ page, browserName }) => {
+    const contained = page.viewportSize()!.width <= 1100 && browserName === "firefox";
+    if (contained) {
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Android 15; Mobile; rv:149.0) Gecko/149.0 Firefox/149.0" });
+      });
+    }
+    const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+    await installFixtures(page, origin);
+    await page.route("**/api/posts?*", (route) => {
+      const { searchParams } = new URL(route.request().url());
+      const offset = searchParams.get("feed") === "all" ? 24 : 0;
+      const next = searchParams.has("cursor");
+      const feedPosts = posts.slice(offset + (next ? 12 : 0), offset + (next ? 24 : 12))
+        .map((post) => ({ ...post, content: post.content.split(" https:")[0], musicAttachments: [] }));
+      return route.fulfill({ json: { items: feedPosts, nextCursor: next ? null : "next" } });
+    });
+    const item: NotificationDTO = {
+      id: "event", type: "like", actor: posts[0]!.author, postId: "fixture-0", read: true, createdAt,
+    };
+    await page.route("**/api/notifications?**", (route) => route.fulfill({ json: { items: [item], nextCursor: null } }));
+    await page.goto(origin);
+    const feedTab = page.getByRole("tab", { name: tab });
+    if (tab === "Все записи") await feedTab.click();
+    const scroller = page.locator(contained ? "[data-aero-contained-scroll] > .aero-window" : "html");
+    const scrollTop = () => scroller.evaluate((element) => element.scrollTop);
+    const cards = page.locator("article.feed-post");
+    await expect(cards.first()).toBeVisible();
+    await scroller.evaluate((element) => element.scrollTo({ top: element.scrollHeight, behavior: "instant" }));
+    await expect(cards).toHaveCount(24);
+    const card = page.locator(`[data-post-id="fixture-${tab === "Все записи" ? 39 : 15}"]`);
+    await card.scrollIntoViewIfNeeded();
+    const before = await scrollTop();
+    expect(before).toBeGreaterThan(1000);
+    const anchor = await cards.evaluateAll((elements) => {
+      const top = document.querySelector(".aero-window-chrome")!.getBoundingClientRect().bottom;
+      const firstVisible = elements.find((element) => element.getBoundingClientRect().bottom > top)!;
+      return { id: firstVisible.getAttribute("data-post-id"), top: firstVisible.getBoundingClientRect().top };
+    });
+    await page.getByRole("button", { name: "Уведомления", exact: true }).click();
+    expect(await scrollTop(), "opening the notification menu keeps the feed in place").toBe(before);
+    await page.locator(".notification-popup .notification-target").click();
+    await expect(page).toHaveURL(/\/posts\/fixture-0$/);
+    if (tab === "Все записи") await expect(page.locator("main .post-head")).toHaveCount(1);
+    await page.goBack();
+    const restoredCard = page.locator(`[data-post-id="${anchor.id}"]`);
+    const expectRestoredFeed = async (control: string) => {
+      await expect(feedTab).toHaveAttribute("aria-selected", "true");
+      await expect(cards).toHaveCount(24);
+      // Offscreen cards can use estimated heights, so compare the content position.
+      await expect.poll(async () => Math.abs((await restoredCard.boundingBox())!.y - anchor.top), { message: control }).toBeLessThanOrEqual(2);
+      await expect.poll(scrollTop).toBeGreaterThan(1000);
+    };
+    await expectRestoredFeed("Browser Back restores the visible card");
+    await page.goForward();
+    await expect(page).toHaveURL(/\/posts\/fixture-0$/);
+    await page.getByRole("link", { name: "← Вернуться к ленте" }).click();
+    await expect(page).toHaveURL(origin + "/");
+    await expectRestoredFeed("Return link restores the visible card");
+  });
+}
+
 test("feed navigation jumps to the top and refreshes only the first page", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -973,6 +1036,33 @@ test("feed navigation jumps to the top and refreshes only the first page", async
     return window.scrollY;
   })).toBe(0);
   await expect.poll(() => requests.slice(requestCount)).toEqual(["all:first", "all:first"]);
+
+  const following = page.getByRole("tab", { name: "Подписки" });
+  await following.click();
+  await expect(cards).toHaveCount(12);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(cards).toHaveCount(24);
+  await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/api/posts?feed=all") && response.ok()),
+    tab.click(),
+  ]);
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await page.evaluate(() => {
+    const now = Date.now;
+    Date.now = () => now() + 61_000;
+  });
+  const warmSwitchRequests = requests.length;
+  const firstRenderCount = await following.evaluate((button: HTMLButtonElement) => new Promise<number>((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (button.getAttribute("aria-selected") !== "true") return;
+      observer.disconnect();
+      resolve(document.querySelectorAll("article.feed-post").length);
+    });
+    observer.observe(document.getElementById("main")!, { attributes: true, childList: true, subtree: true });
+    button.click();
+  }));
+  expect(firstRenderCount).toBe(12);
+  await expect.poll(() => requests.slice(warmSwitchRequests)).toEqual(["following:first"]);
 });
 
 test("Firefox keeps the Aero title bar stable while the feed scrolls", async ({ page, browserName }, info) => {

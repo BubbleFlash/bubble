@@ -7,18 +7,20 @@ import { scrollToTop } from "./scrollToTop";
 const feedTypes = ["following", "all"] as const;
 type FeedPages = InfiniteData<Page<PostDTO>, string | undefined>;
 
-export async function refreshFeed(client: QueryClient, feed: FeedType) {
+export function refreshFeed(client: QueryClient, feed: FeedType) {
   const queryKey = ["feed", feed];
   const filter = { queryKey, exact: true };
   const query = client.getQueryState<FeedPages>(queryKey);
   if (!query) return;
   if (!query.data) {
-    if (query.fetchStatus === "idle") await client.invalidateQueries(filter, { cancelRefetch: false });
+    if (query.fetchStatus === "idle") void client.invalidateQueries(filter, { cancelRefetch: false });
     return;
   }
   if (query.isInvalidated && query.fetchStatus === "fetching" && query.data.pages.length === 1) return;
 
-  await client.cancelQueries(filter);
+  // Cancellation reverts the query synchronously. Trim before React selects the
+  // destination feed, or its observer can render and refetch the full cache.
+  void client.cancelQueries(filter);
   const cached = client.getQueryState<FeedPages>(queryKey);
   if (cached?.data && cached.data.pages.length > 1) {
     // An infinite query refetches every cached page in order. Start from the
@@ -28,20 +30,20 @@ export async function refreshFeed(client: QueryClient, feed: FeedType) {
       pageParams: cached.data.pageParams.slice(0, 1),
     }, { updatedAt: cached.dataUpdatedAt });
   }
-  await client.invalidateQueries(filter, { cancelRefetch: false });
+  void client.invalidateQueries(filter, { cancelRefetch: false });
 }
 
 export function openFeed(event: MouseEvent<HTMLAnchorElement>, client: QueryClient, pathname: string) {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  scrollToTop();
   if (pathname !== "/") {
-    void refreshFeed(client, "following");
+    refreshFeed(client, "following");
     return;
   }
 
   event.preventDefault();
+  scrollToTop();
   const active = feedTypes.find((feed) =>
     client.getQueryCache().find({ queryKey: ["feed", feed], exact: true })?.isActive(),
   );
-  if (active) void refreshFeed(client, active);
+  if (active) refreshFeed(client, active);
 }

@@ -1,12 +1,12 @@
 import { Navigate, Route, Routes, matchPath, useLocation, useNavigationType } from "react-router-dom";
-import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { NotificationDTO } from "@commune/shared";
 import { useAuth } from "./store/auth";
 import { useMusicPlayer } from "./store/music";
 import AeroTitlebar from "./components/AeroTitlebar";
 import Header, { AUTH_PATHS } from "./components/Header";
-import FeedPage from "./pages/FeedPage";
+import FeedPage, { type FeedVisit } from "./pages/FeedPage";
 import VerifyBanner from "./components/VerifyBanner";
 import PwaBanner from "./components/PwaBanner";
 import LeftNav from "./components/LeftNav";
@@ -111,10 +111,11 @@ function Protected({ children }: { children: ReactNode }) {
 }
 
 /** "/" shows the feed to members and the public Explore page to everyone else. */
-function Home() {
+function Home({ feedVisits }: { feedVisits?: Map<string, FeedVisit> }) {
   const { user, loading } = useAuth();
+  const { key } = useLocation();
   if (loading) return <PageSkeleton />;
-  return user ? <FeedPage /> : <SiteInfoPage />;
+  return user && feedVisits ? <FeedPage key={`${user.id}/${key}`} visits={feedVisits} /> : <SiteInfoPage />;
 }
 
 function AppRoutes({ onNotificationItems, onWallpaperPreview, onOpacityPreview }: {
@@ -123,6 +124,9 @@ function AppRoutes({ onNotificationItems, onWallpaperPreview, onOpacityPreview }
   onOpacityPreview?: (value?: number) => void;
 }) {
   const { pathname } = useLocation();
+  const { user } = useAuth();
+  const userId = user?.id;
+  const feedVisits = useMemo(() => userId ? new Map<string, FeedVisit>() : undefined, [userId]);
   const { track } = useMusicPlayer();
   return (
     <ErrorBoundary routeKey={pathname} preservePlayback={Boolean(track)}>
@@ -137,10 +141,10 @@ function AppRoutes({ onNotificationItems, onWallpaperPreview, onOpacityPreview }
         <Route path="/reset-password" element={<SiteInfoPage />} />
         <Route path="/verify-email" element={<SiteInfoPage />} />
         <Route path="/confirm-email-change" element={<SiteInfoPage />} />
-        <Route path="/" element={<Home />} />
+        <Route path="/" element={<Home feedVisits={feedVisits} />} />
         <Route
           path="/posts/:id"
-          element={<PostPage />}
+          element={<PostPage feedReturnKey={Array.from(feedVisits?.keys() ?? []).at(-1)} />}
         />
         <Route
           path="/u/:username/music"
