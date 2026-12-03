@@ -14,6 +14,7 @@ export default [
       "**/coverage/**",
       "test-results/**",
       "**/.vite/**",
+      "test-results/**",
       "apps/api/uploads/**",
       "apps/web/public/**", // the service worker and static files are not part of the build
     ],

@@ -429,6 +429,47 @@ integration("reposts on isolated MongoDB", () => {
     expect((await get("vera", `/posts/${share.body.id}`)).body.repost).toEqual({ kind: "unavailable" });
   });
 
+  it("notifies the quoted comment author for reposts in posts and private messages", async () => {
+    const post = await newPost("alice", "Запись с цитируемым комментарием");
+    const reply = await api.post(`/api/posts/${post}/comments`).set(auth("vera")).send({ content: "Цитата для уведомления" });
+    expect(reply.status).toBe(201);
+    const commentId = reply.body.id;
+    const before = await get("vera", "/notifications/unread-count");
+    const events = vi.spyOn(realtime, "emitToUsers").mockResolvedValue(undefined);
+
+    const published = await repost("boris", post, {}, commentId);
+    expect(published.status).toBe(201);
+    const sent = await api.post("/api/messages/with/alice").set(auth("boris")).send({
+      repost: { post, comment: commentId },
+    });
+    expect(sent.status).toBe(201);
+    expect((await repost("vera", post, {}, commentId)).status).toBe(201);
+
+    const event = { type: "repost", read: false, actor: expect.objectContaining({ username: "boris" }) };
+    const publishedEvent = { ...event, postId: published.body.id, repostedComment: true };
+    const privateEvent = { ...event, postId: post, commentId };
+    const notifications = await get("vera", "/notifications?type=repost");
+    const publishedNotification = notifications.body.find((item: { postId: string }) => item.postId === published.body.id);
+    expect(publishedNotification).toMatchObject(publishedEvent);
+    expect(publishedNotification).not.toHaveProperty("commentId");
+    expect(notifications.body.filter((item: { commentId?: string }) => item.commentId === commentId))
+      .toMatchObject([privateEvent]);
+    expect((await get("vera", "/notifications/unread-count")).body.count).toBe(before.body.count + 2);
+    const postAuthor = await get("alice", "/notifications?type=repost");
+    expect(postAuthor.body).not.toContainEqual(expect.objectContaining({ postId: post }));
+    expect(postAuthor.body).not.toContainEqual(expect.objectContaining({ postId: published.body.id }));
+
+    const realtimeNotifications = events.mock.calls.filter(([, event]) => event === "notification:new");
+    expect(realtimeNotifications).toHaveLength(2);
+    expect(realtimeNotifications.map(([, , payload]) => payload)).toMatchObject([
+      { notification: publishedEvent }, { notification: privateEvent },
+    ]);
+    for (const [users, , payload] of realtimeNotifications) {
+      expect(users.map(String)).toEqual([String(ids.get("vera"))]);
+      expect(JSON.stringify(payload)).not.toContain(sent.body.conversationId);
+    }
+  });
+
   it("enforces community roles across member management, appearance, posts and reposts", async () => {
     const base = "/communities/rolecheck";
     const call = (person: Person, method: "post" | "put" | "patch" | "delete", path: string, body?: object) => {

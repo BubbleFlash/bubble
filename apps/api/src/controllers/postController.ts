@@ -222,10 +222,11 @@ export async function createPost(req: Request, res: Response) {
 export async function createRepost(req: Request, res: Response) {
   const userId = req.userId!;
   const { source, content, community } = req.body as CreateRepostInput;
-  const [original, communityId] = await Promise.all([
+  const [validated, communityId] = await Promise.all([
     validateRepostSource(source, userId),
     postingCommunity(userId, community),
   ]);
+  const original = validated.post;
   const ancestors = [...(original.repostAncestors ?? []), original._id];
   const created = await Post.create({
     author: userId,
@@ -234,7 +235,7 @@ export async function createRepost(req: Request, res: Response) {
     repost: source,
     repostAncestors: ancestors,
   });
-  await notifyRepost(original, userId, created._id);
+  await notifyRepost(validated, userId, created._id);
   const post = await loadPost(String(created._id), userId);
   const [dto] = await presentPosts(userId, [post]);
   res.status(201).json(dto);

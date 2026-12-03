@@ -16,11 +16,17 @@ import { communityRole, meetsCommunityRole } from "./communityAccess.js";
 type Source = NonNullable<PopulatedPost["repost"]>;
 const PREVIEW_DEPTH = 3;
 
-export async function validateRepostSource(source: RepostSource, userId: string) {
+export interface ValidatedRepostSource {
+  post: PopulatedPost;
+  comment?: { _id: Types.ObjectId; author: Types.ObjectId };
+}
+
+export async function validateRepostSource(source: RepostSource, userId: string): Promise<ValidatedRepostSource> {
   const post = await loadPost(source.post, userId);
-  if (source.comment && !(await Comment.exists({ _id: source.comment, post: post._id, ...visibleContent })))
-    throw notFound("Comment not found");
-  return post;
+  if (!source.comment) return { post };
+  const comment = await Comment.findOne({ _id: source.comment, post: post._id, ...visibleContent }).select("author").lean();
+  if (!comment) throw notFound("Comment not found");
+  return { post, comment };
 }
 
 /** Resolve references afresh for each viewer, querying one level of the page's previews at a time. */
