@@ -93,6 +93,88 @@ async function moveCaretToEnd(field: Locator) {
   });
 }
 
+test("community directory loads more than 30 groups on scroll and keeps filters separate", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const groups = Array.from({ length: 65 }, (_, index) => ({
+    id: `group-${index + 1}`, slug: `group_${index + 1}`, name: `Тестовая группа ${index + 1}`,
+    avatarUrl: null, memberCount: 1,
+  }));
+  const requests: string[] = [];
+  await page.route(/\/api\/communities(?:\?|$)/, (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const offset = Number(query.get("cursor") ?? 0);
+    const filter = query.has("mine") ? "mine" : query.has("owned") ? "owned" : query.get("q") || "all";
+    requests.push(`${filter}:${offset}`);
+    const results = filter === "mine" ? groups.slice(0, 31) : filter === "owned" ? groups.slice(63) :
+      filter === "all" ? groups : groups.filter(group => group.name.endsWith(` ${filter}`));
+    return route.fulfill({ json: { items: results.slice(offset, offset + 30), nextCursor: offset + 30 < results.length ? String(offset + 30) : null } });
+  });
+  await page.goto(`${origin}/communities`);
+  const items = page.locator(".community-result");
+  await expect(items).toHaveCount(30);
+  await items.last().scrollIntoViewIfNeeded();
+  await expect(items).toHaveCount(31);
+
+  await page.getByRole("tab", { name: "Все группы" }).click();
+  await expect(items).toHaveCount(30);
+  await items.last().scrollIntoViewIfNeeded();
+  await expect(items).toHaveCount(60);
+  await items.last().scrollIntoViewIfNeeded();
+  await expect(items).toHaveCount(65);
+  await expect(page.getByRole("button", { name: "Показать ещё" })).toHaveCount(0);
+
+  const search = page.getByRole("searchbox", { name: "Найти группу" });
+  await search.fill("65");
+  await expect(items).toHaveCount(1);
+  await expect(items.first()).toHaveAttribute("href", "/c/group_65");
+  await search.clear();
+  await page.getByRole("tab", { name: "Мои" }).click();
+  await expect(items).toHaveCount(2);
+  expect(requests).toEqual(expect.arrayContaining(["mine:0", "mine:30", "all:0", "all:30", "all:60", "65:0", "owned:0"]));
+});
+
+test("desktop Beta logo and browser-local snowfall", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(`${origin}/settings`);
+
+  const desktop = page.viewportSize()!.width > 1100;
+  const logo = page.getByRole("link", { name: "На главную Bubble" }).locator("img");
+  const expectedLogo = desktop ? "/bubble-header-beta.webp" : "/bubble-header-mobile.png";
+  await expect.poll(() => logo.evaluate((image: HTMLImageElement) =>
+    image.complete && image.naturalWidth > 0 && new URL(image.currentSrc).pathname,
+  )).toBe(expectedLogo);
+
+  const snowfall = page.locator(".site-snowfall");
+  const checkbox = page.getByRole("checkbox", { name: "Показывать снегопад в этом браузере" });
+  await expect(checkbox).not.toBeChecked();
+  await expect(snowfall).toHaveCount(0);
+  await checkbox.check();
+  await expect(snowfall).toBeVisible();
+  await page.reload();
+  await expect(checkbox).toBeChecked();
+  await expect(snowfall).toHaveAttribute("aria-hidden", "true");
+  await expect(snowfall).toHaveCSS("pointer-events", "none");
+  await expect(snowfall.locator(".site-snowflake:visible")).toHaveCount(desktop ? 18 : 9);
+  await expect(snowfall.locator(".site-snowflake").first()).toHaveCSS("animation-name", "site-snowfall-fall");
+
+  await page.getByRole("tab", { name: "Приватность" }).click();
+  await expect(page.getByRole("tab", { name: "Приватность" })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: "Визуал" }).click();
+  await checkbox.uncheck();
+  await expect(snowfall).toHaveCount(0);
+  await page.reload();
+  await expect(checkbox).not.toBeChecked();
+  await expect(snowfall).toHaveCount(0);
+
+  await checkbox.check();
+  await expect(snowfall).toBeVisible();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(snowfall).toBeHidden();
+});
+
 test("open hashtag search from posts, comments and messages", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -1956,6 +2038,88 @@ test("windowed feed keeps focus, drafts, slides and history across deep scroll",
   await page.goBack();
   await expect.poll(async () => (await tail.count()) ? Math.abs(await position() - beforeProfile) : 1000).toBeLessThan(28);
   await info.attach("windowed-feed-mounted", { body: String(await cards.count()), contentType: "text/plain" });
+});
+
+test("windowed feed opens text and comments below the reader", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  const items = Array.from({ length: 240 }, (_, index) => ({
+    ...posts[0]!, id: `disclosure-${index}`, musicAttachments: [],
+    content: "Строка длинной записи.\n".repeat(26),
+  }));
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+  const pending = new Map<string, () => void>();
+  await page.route("**/api/posts/disclosure-*/comments*", async route => {
+    const id = new URL(route.request().url()).pathname.split("/")[3]!;
+    await new Promise<void>(resolve => pending.set(id, resolve));
+    const comments = Array.from({ length: 5 }, (_, index) => ({
+      id: `${id}-comment-${index}`, postId: id, author: posts[0]!.author,
+      content: `Ответ ${index}`, createdAt, likeCount: 0, likedByMe: false,
+    }));
+    await route.fulfill({ json: comments });
+  });
+  await page.goto(origin);
+  const feed = page.locator('.feed-window[data-feed-count="240"]');
+  await expect(feed).toBeAttached();
+  const settle = () => page.evaluate(() => new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(resolve)),
+  ));
+  const y = async (target: Locator) => (await target.boundingBox())!.y;
+
+  for (const tail of [false, true]) {
+    await page.evaluate(tail => window.scrollTo(0, document.documentElement.scrollHeight / (tail ? 1 : 2)), tail);
+    await settle();
+    const id = tail ? "disclosure-239" : await feed.evaluate(list => {
+      const tabsBottom = document.querySelector(".feed-tabs")!.getBoundingClientRect().bottom;
+      return [...list.querySelectorAll<HTMLElement>("article[data-post-id]")].find(card => {
+        const top = card.getBoundingClientRect().top;
+        return top >= tabsBottom && top < window.innerHeight;
+      })?.dataset.postId;
+    });
+    expect(id).toBeDefined();
+    const card = feed.locator(`[data-post-id="${id}"]`);
+    await expect(card).toBeAttached();
+    if (!tail) {
+      await card.evaluate(element => window.scrollBy(0, element.getBoundingClientRect().top - 50));
+      await settle();
+    }
+
+    const body = card.locator(".post-body");
+    const readMore = card.getByRole("button", { name: "Читать далее…" });
+    await readMore.scrollIntoViewIfNeeded();
+    await settle();
+    const textTop = await y(body);
+    const collapsedHeight = (await body.boundingBox())!.height;
+    const row = card.locator("xpath=ancestor::div[@data-feed-row]");
+    const collapsedRowHeight = (await row.boundingBox())!.height;
+    await readMore.click();
+    await expect.poll(async () => (await body.boundingBox())!.height).toBeGreaterThan(collapsedHeight + 50);
+    await settle();
+    expect(Math.abs(await y(body) - textTop)).toBeLessThanOrEqual(2);
+    await card.getByRole("button", { name: "Свернуть" }).click();
+    await expect.poll(async () => (await row.boundingBox())!.height).toBeCloseTo(collapsedRowHeight, 0);
+
+    const comments = card.getByRole("button", { name: "0 комментариев" });
+    await comments.evaluate((element, tail) => {
+      if (tail) window.scrollTo(0, document.documentElement.scrollHeight);
+      else element.scrollIntoView({ block: "center", behavior: "instant" });
+    }, tail);
+    await settle();
+    const buttonTop = await y(comments);
+    await comments.click();
+    await expect(card.getByText("Загрузка комментариев…")).toBeAttached();
+    await expect.poll(() => pending.has(id!)).toBe(true);
+    expect(Math.abs(await y(comments) - buttonTop)).toBeLessThanOrEqual(2);
+    pending.get(id!)!();
+    await expect(card.getByText("Ответ 4", { exact: true })).toBeVisible();
+    await settle();
+    expect(Math.abs(await y(comments) - buttonTop)).toBeLessThanOrEqual(2);
+    expect(await y(card.getByRole("region", { name: "Комментарии" }))).toBeGreaterThan(buttonTop);
+    await comments.click();
+    await expect(comments).toHaveAttribute("aria-expanded", "false");
+    await expect.poll(() => feed.locator("article").count()).toBeLessThan(32);
+  }
 });
 
 test("post text clamps native lines and retains controls across remount", async ({ page }) => {

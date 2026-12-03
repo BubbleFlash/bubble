@@ -19,6 +19,24 @@ export function useCommunities(filter: { q?: string; mine?: boolean; owned?: boo
   });
 }
 
+export function useCommunityDirectory(q: string, tab: "all" | "subscriptions" | "owned") {
+  return useInfiniteQuery({
+    queryKey: ["communities", "directory", tab, q],
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam, signal }) => {
+      const result = await api<Page<CommunityDTO> | CommunityDTO[]>(withQuery("/communities", {
+        q,
+        mine: tab === "subscriptions" ? "1" : undefined,
+        owned: tab === "owned" ? "1" : undefined,
+        paged: "1",
+        cursor: pageParam,
+      }), { signal });
+      return Array.isArray(result) ? { items: result, nextCursor: null } : result;
+    },
+    getNextPageParam: (last) => last.nextCursor ?? undefined,
+  });
+}
+
 export function useCommunityMembers(slug: string, scope: "members" | "managers" | "team", search: string, enabled: boolean) {
   const q = search.trim();
   return useInfiniteQuery({

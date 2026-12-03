@@ -21,6 +21,7 @@ import { appearanceStyle } from "./lib/appearance";
 import { prefetchLikelyRoutes } from "./lib/prefetch";
 import MusicPlayer from "./components/MusicPlayer";
 import BackToTop from "./components/BackToTop";
+import Snowfall from "./components/Snowfall";
 import GameCatalogDialog from "./components/GameCatalogDialog";
 import { useStickyTabs } from "./hooks/useStickyTabs";
 import { scrollToTop } from "./lib/scrollToTop";
@@ -472,6 +473,7 @@ export default function App() {
       data-custom-opacity={(pathname === "/settings" && opacityPreview !== undefined) || user?.appearance?.windowOpacity !== undefined || undefined}
       style={appearanceStyle({ ...appearance, backgroundUrl, windowOpacity: pathname === "/settings" ? opacityPreview ?? user?.appearance?.windowOpacity : user?.appearance?.windowOpacity }, fontFamily, localWallpaper)}
     >
+      <Snowfall />
       <div className="aero-fixed-frame" aria-hidden="true" />
       <div className="aero-window">
         {skip}

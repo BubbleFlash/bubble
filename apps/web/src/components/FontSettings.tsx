@@ -57,7 +57,7 @@ export default function FontSettings({
         </label>
       </div>
       <p className="muted">WOFF2, WOFF, TTF или OTF, до 2 МБ.</p>
-      <label className="appearance-profile-fonts">
+      <label className="appearance-checkbox">
         <input
           className="aero-checkbox"
           type="checkbox"

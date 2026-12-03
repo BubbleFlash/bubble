@@ -1,6 +1,6 @@
 import mongoose from "mongoose";
 import type { Request, Response } from "express";
-import { COMMENTS_PAGE_SIZE, COMMUNITY_POST_LENGTH } from "@commune/shared";
+import { COMMENTS_PAGE_SIZE, COMMUNITY_POST_LENGTH, FREE_POST_LENGTH } from "@commune/shared";
 import type { CommentReactionDTO, CreateCommentInput, CreateRepostInput, Page, PostDTO, UpdateCommunityPostInput } from "@commune/shared";
 import { changeContent } from "../services/moderationService.js";
 import { visibleContent } from "../models/moderationFields.js";
@@ -283,7 +283,8 @@ export async function updatePost(req: Request, res: Response) {
   if (!personal && !canManageCommunityPost(post.community!, role, post.author._id.equals(userId))) throw forbidden("You cannot edit this community post");
 
   const { content, imageUrls, musicTrackIds, hideAuthor, adult } = req.body as UpdateCommunityPostInput;
-  if (post.community && content && content.length > COMMUNITY_POST_LENGTH) throw badRequest("Community post is too long");
+  const maxLength = personal ? FREE_POST_LENGTH : COMMUNITY_POST_LENGTH;
+  if (content !== undefined && content.length > maxLength) throw badRequest(`Posts here can have up to ${maxLength} characters`);
   if (personal && hideAuthor !== undefined) throw badRequest("Invalid personal post settings");
   const images = imageUrls ?? (post.imageUrls?.length ? post.imageUrls : post.imageUrl ? [post.imageUrl] : []);
   const music = musicTrackIds ?? post.musicTrackIds ?? [];

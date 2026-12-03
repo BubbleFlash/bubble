@@ -18,6 +18,14 @@ const focusable = 'a[href], button, input, textarea, select, [tabindex]:not([tab
 const gutter = 8;
 const overscanOverride = import.meta.env.VITE_FEED_OVERSCAN;
 
+type DisclosureAnchor = {
+  row: HTMLElement;
+  region: HTMLElement;
+  trigger?: HTMLElement;
+  height: number;
+  offset: number;
+};
+
 function rowControls(row: HTMLElement) {
   return [...row.querySelectorAll<HTMLElement>(focusable)].filter(
     (element) =>
@@ -34,12 +42,14 @@ const Row = memo(function Row({
   session,
   pinTarget,
   attach,
+  onDisclosureToggle,
 }: {
   post: PostDTO;
   height: number;
   session: FeedSession;
   pinTarget?: string;
   attach: (id: string, node: HTMLDivElement | null, state: FeedCardState) => void;
+  onDisclosureToggle: (region: HTMLElement, trigger?: HTMLElement) => void;
 }) {
   const [state] = useState(() => session.cards.get(post.id) ?? {});
   const ref = useCallback(
@@ -49,7 +59,7 @@ const Row = memo(function Row({
   return (
     <div className="feed-window-row" data-feed-row={post.id} ref={ref} style={{ height }}>
       <div className="feed-window-row__content">
-        <PostCard post={post} inlineComments pinTarget={pinTarget} retained={state} />
+        <PostCard post={post} inlineComments pinTarget={pinTarget} retained={state} onDisclosureToggle={onDisclosureToggle} />
       </div>
     </div>
   );
@@ -74,6 +84,7 @@ export default function FeedWindow({
   const rows = useRef(new Map<string, HTMLDivElement>());
   const measuredRows = useRef(new WeakSet<HTMLElement>());
   const observer = useRef<ResizeObserver>();
+  const disclosure = useRef<DisclosureAnchor>();
   const motion = useRef<{ scroller: Element; position: number; direction: number; time: number }>();
   const pendingRestore = useRef(restore);
   const activeEmbed = useRef<HTMLIFrameElement>();
@@ -107,6 +118,15 @@ export default function FeedWindow({
   });
   const viewRef = useRef(view);
   const range = useRef<{ first: number; last: number }>();
+  const onDisclosureToggle = useCallback((region: HTMLElement, trigger?: HTMLElement) => {
+    const row = region.closest<HTMLElement>("[data-feed-row]");
+    if (!row) return;
+    disclosure.current = {
+      row, region, trigger,
+      height: region.getBoundingClientRect().height,
+      offset: (trigger ?? region).getBoundingClientRect().top - row.getBoundingClientRect().top,
+    };
+  }, []);
   const attach = useCallback(
     (id: string, node: HTMLDivElement | null, state: FeedCardState) => {
       const previous = rows.current.get(id);
@@ -117,6 +137,7 @@ export default function FeedWindow({
         observer.current?.observe(node.firstElementChild!, { box: "border-box" });
       } else {
         rows.current.delete(id);
+        if (disclosure.current?.row === previous) disclosure.current = undefined;
         if (
           !state.editor &&
           !state.commentsOpen &&
@@ -148,9 +169,11 @@ export default function FeedWindow({
     const galleryMedia = window.matchMedia("(max-width: 600px)");
     let resampleFrame = 0;
     const resample = new Set<Element>();
+    const clearDisclosure = () => { disclosure.current = undefined; };
     const measureMotion = () => {
       const current = scroller!.scrollTop;
       if (current === scroll.position) return;
+      clearDisclosure();
       scroll.direction = Math.sign(current - scroll.position);
       scroll.position = current;
       scroll.time = performance.now();
@@ -294,6 +317,7 @@ export default function FeedWindow({
       schedule();
     };
     const reset = () => {
+      clearDisclosure();
       pendingRestore.current = null;
       lastAnchor.current = null;
       scroll.position = scroller!.scrollTop;
@@ -315,6 +339,7 @@ export default function FeedWindow({
       }
     };
     const resize = () => {
+      clearDisclosure();
       if (galleryMedia.matches !== measurement.mobileGallery) {
         measurement.mobileGallery = galleryMedia.matches;
         measurement.heights.clear();
@@ -407,14 +432,32 @@ export default function FeedWindow({
       const viewport = getViewport();
       const { start } = viewport;
       const changing = new Set(changed.map(({ index }) => index));
-      const anchor = readAnchor(geometry, viewport, moving, index => changing.has(index));
+      let disclosureIndex: number | undefined;
+      let disclosureOffset = 0;
+      const activeDisclosure = disclosure.current;
+      const disclosureRow = activeDisclosure && changed.find(({ row }) => row === activeDisclosure.row);
+      if (activeDisclosure && disclosureRow && activeDisclosure.row.contains(activeDisclosure.region)) {
+        const { row, region, trigger } = activeDisclosure;
+        const height = region.getBoundingClientRect().height;
+        const offset = (trigger ?? region).getBoundingClientRect().top - row.getBoundingClientRect().top;
+        // Opening a disclosure changes the row below this boundary. Preserve
+        // the reader here through the comment animation and delayed response.
+        if (height !== activeDisclosure.height) {
+          disclosureIndex = disclosureRow.index;
+          disclosureOffset = offset - activeDisclosure.offset;
+          if (!trigger || height === 0) clearDisclosure();
+        }
+        activeDisclosure.height = height;
+        activeDisclosure.offset = offset;
+      }
+      const anchor = disclosureIndex ?? readAnchor(geometry, viewport, moving, index => changing.has(index));
       const scrollTop = scroller!.scrollTop;
-      const atBottom = start > 0 && moving >= 0 && (
+      const atBottom = disclosureIndex === undefined && start > 0 && moving >= 0 && (
         scroller!.scrollHeight - scroller!.clientHeight - scrollTop < 2 ||
         (bottomBeforeMount !== undefined && Math.abs(scrollTop - bottomBeforeMount) < 2)
       );
       bottomBeforeMount = undefined;
-      let adjustment = 0;
+      let adjustment = disclosureOffset;
       let totalDelta = 0;
       for (const { row, index, height } of changed) {
         row.style.height = `${height}px`;
@@ -442,6 +485,8 @@ export default function FeedWindow({
     window.addEventListener(FEED_SCROLL_RESET, reset);
     window.visualViewport?.addEventListener("resize", schedule);
     list.addEventListener("keydown", tab);
+    list.addEventListener("keydown", clearDisclosure, true);
+    list.addEventListener("pointerdown", clearDisclosure, true);
     list.addEventListener("focusout", schedule);
     list.addEventListener("click", schedule);
     document.addEventListener("selectionchange", selectionChanged);
@@ -462,6 +507,8 @@ export default function FeedWindow({
       window.removeEventListener(FEED_SCROLL_RESET, reset);
       window.visualViewport?.removeEventListener("resize", schedule);
       list.removeEventListener("keydown", tab);
+      list.removeEventListener("keydown", clearDisclosure, true);
+      list.removeEventListener("pointerdown", clearDisclosure, true);
       list.removeEventListener("focusout", schedule);
       list.removeEventListener("click", schedule);
       document.removeEventListener("selectionchange", selectionChanged);
@@ -488,7 +535,7 @@ export default function FeedWindow({
             <div key={`before-${post.id}`} aria-hidden="true" style={{ height: space }} />
           ),
           <Row key={post.id} post={post} height={geometry.height(index)}
-            session={session} pinTarget={pinTarget} attach={attach} />,
+            session={session} pinTarget={pinTarget} attach={attach} onDisclosureToggle={onDisclosureToggle} />,
         ];
       })}
       {cursor < posts.length && (
