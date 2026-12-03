@@ -40,7 +40,15 @@ export function postTime(iso: string): string {
   return new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" }).format(new Date(iso));
 }
 
-export default memo(function PostCard({ post, inlineComments = false, expandable = true, pinTarget, communitySource, retained }: { post: PostDTO; inlineComments?: boolean; expandable?: boolean; pinTarget?: string; communitySource?: string; retained?: FeedCardState }) {
+export default memo(function PostCard({ post, inlineComments = false, expandable = true, pinTarget, communitySource, retained, onDisclosureToggle }: {
+  post: PostDTO;
+  inlineComments?: boolean;
+  expandable?: boolean;
+  pinTarget?: string;
+  communitySource?: string;
+  retained?: FeedCardState;
+  onDisclosureToggle?: (region: HTMLElement, trigger?: HTMLElement) => void;
+}) {
   const { user } = useAuth();
   const navigate = useNavigate();
   const { key: feedHistoryKey } = useLocation();
@@ -62,6 +70,7 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
   const backdrop = useDialogBackdrop(() => { if (!moderate.isPending) setModerating(false); });
   const [commentsOpen, setCommentsOpen] = useState(retained?.commentsOpen ?? false);
   const [commentsMounted, setCommentsMounted] = useState(retained?.commentsMounted ?? false);
+  const commentsDisclosure = useRef<HTMLDivElement | null>(null);
   const [reporting, setReporting] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
@@ -144,7 +153,7 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
           if (retained) delete retained.editor;
           setEditing(false);
         }} /> : <>
-          {post.content && <PostText text={post.content} expandable={expandable} retained={retained} />}
+          {post.content && <PostText text={post.content} expandable={expandable} retained={retained} onDisclosureToggle={onDisclosureToggle} />}
           {(post.imageUrls?.length || post.imageUrl) && <PostImages images={post.imageUrls?.length ? post.imageUrls : [post.imageUrl!]} adult={post.adult} dimensions={post.imageDimensions} retained={retained} alt={`Изображение пользователя ${displayNameOf(post.author)}`} />}
           {post.musicAttachments?.length > 0 && <MusicAttachments attachments={post.musicAttachments} source={`post:${post.id}`} />}
         </>}
@@ -164,7 +173,8 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
             <Icon name="heart" size={19} filled={like.reaction.likedByMe} />
             <span>{like.reaction.likeCount}</span>
           </button>
-          {inlineComments ? <button type="button" className="btn btn-ghost" aria-label={`${post.commentCount} ${pluralRu(post.commentCount, "комментарий", "комментария", "комментариев")}`} aria-expanded={commentsOpen} onClick={() => {
+          {inlineComments ? <button type="button" className="btn btn-ghost" aria-label={`${post.commentCount} ${pluralRu(post.commentCount, "комментарий", "комментария", "комментариев")}`} aria-expanded={commentsOpen} onClick={(event) => {
+            if (commentsDisclosure.current) onDisclosureToggle?.(commentsDisclosure.current, event.currentTarget);
             if (retained) { retained.commentsMounted = true; retained.commentsOpen = !commentsOpen; }
             setCommentsMounted(true);
             setCommentsOpen(!commentsOpen);
@@ -191,7 +201,10 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
         </dialog>}
         {like.error && <p className="error" role="alert">{like.error.message}</p>}
         {inlineComments && (
-          <div className={`comments-disclosure${commentsOpen ? " is-open" : ""}`} aria-hidden={!commentsOpen} ref={(node) => { node?.toggleAttribute("inert", !commentsOpen); }}>
+          <div className={`comments-disclosure${commentsOpen ? " is-open" : ""}`} aria-hidden={!commentsOpen} ref={(node) => {
+            commentsDisclosure.current = node;
+            node?.toggleAttribute("inert", !commentsOpen);
+          }}>
             <div className="comments-disclosure-inner">{commentsMounted && <InlineComments postId={post.id} open={commentsOpen} retained={retained} />}</div>
           </div>
         )}

@@ -2,7 +2,12 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { LinkedText, LinkPreview } from "./LinkContent";
 import type { FeedCardState } from "../lib/feedWindow";
 
-export default function PostText({ text, expandable = true, retained }: { text: string; expandable?: boolean; retained?: FeedCardState }) {
+export default function PostText({ text, expandable = true, retained, onDisclosureToggle }: {
+  text: string;
+  expandable?: boolean;
+  retained?: FeedCardState;
+  onDisclosureToggle?: (region: HTMLElement) => void;
+}) {
   const [expanded, setExpanded] = useState(retained?.expanded ?? false);
   const body = useRef<HTMLParagraphElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
@@ -56,7 +61,11 @@ export default function PostText({ text, expandable = true, retained }: { text: 
     <div className="post-text__body">
       <p ref={body} className={collapsed ? "post-body post-body--clamped" : "post-body"}><LinkedText text={text} hashtags /></p>
       {expandable && <button ref={toggle} hidden type="button" className="link-btn post-read-more" aria-expanded={expanded}
-        onClick={() => { if (retained) retained.expanded = !expanded; setExpanded(!expanded); }}>
+        onClick={() => {
+          if (body.current) onDisclosureToggle?.(body.current);
+          if (retained) retained.expanded = !expanded;
+          setExpanded(!expanded);
+        }}>
         {expanded ? "Свернуть" : "Читать далее…"}
       </button>}
     </div>
