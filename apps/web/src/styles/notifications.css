@@ -105,6 +105,15 @@
   box-shadow: inset 0 1px var(--aero-color-highlight-solid);
 }
 
+.notification-popup .notification-filter :is(select, .notification-filter__action) {
+  align-self: stretch;
+}
+
+.notification-popup .notification-filter__action {
+  padding-block: 5px;
+  line-height: normal;
+}
+
 .notification-list {
   display: grid;
   align-content: start;

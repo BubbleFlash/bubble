@@ -10,6 +10,7 @@ const notificationSchema = new Schema({
   post: { type: Schema.Types.ObjectId, ref: "Post", default: null },
   comment: { type: Schema.Types.ObjectId, ref: "Comment" },
   postComment: { type: Boolean, default: false },
+  repostedComment: Boolean,
   read: { type: Boolean, default: false },
   createdAt: { type: Date, default: Date.now },
 });

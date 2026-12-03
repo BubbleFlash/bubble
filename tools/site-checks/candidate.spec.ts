@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { DEFAULT_COMMUNITY_PERMISSIONS, rateLimitDefaults, type RateLimitSettingsDTO } from "@commune/shared";
-import type { AccountUser, ClientNetworkEvent, CommentDTO, CreateCommentInput, MetricsReport, NetworkReport, PostDTO } from "@commune/shared";
+import type { AccountUser, ClientNetworkEvent, CommentDTO, CreateCommentInput, MetricsReport, NetworkReport, NotificationDTO, NotificationNewEvent, PostDTO, ReadNotificationsInput } from "@commune/shared";
 
 const createdAt = "2026-11-17T00:00:00Z";
 const viewer: AccountUser = {
@@ -630,15 +630,289 @@ test("resize a post draft from its bottom corner on a touch device", async ({ pa
   await expect.poll(async () => (await field.boundingBox())!.height).toBeCloseTo(start + 68, 1);
 });
 
+async function mockNotificationSocket(page: Page) {
+  let send: ((event: NotificationNewEvent) => void) | undefined;
+  await page.routeWebSocket("**/socket.io/?**", (socket) => {
+    socket.onMessage((message) => {
+      if (String(message).startsWith("40")) {
+        socket.send('40{"sid":"fixture"}');
+        send = (event) => socket.send(`42${JSON.stringify(["notification:new", event])}`);
+      }
+    });
+    socket.send('0{"sid":"fixture","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}');
+  });
+  return async (event: NotificationNewEvent) => {
+    await expect.poll(() => Boolean(send)).toBe(true);
+    send!(event);
+  };
+}
+
+test("notification toast and header action reconcile unread rows and badges", async ({ page }) => {
+  test.skip(page.viewportSize()!.width <= 767, "Toasts are desktop only");
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const item: NotificationDTO = {
+    id: "event", type: "like", actor: posts[0]!.author, postId: "fixture-0", read: false, createdAt,
+  };
+  const rows = [item, { ...item, id: "another-event", type: "repost" as const }];
+  const writes: ReadNotificationsInput[] = [];
+  await page.route("**/api/notifications?**", (route) => {
+    const type = new URL(route.request().url()).searchParams.get("type");
+    return route.fulfill({ json: { items: rows.filter((row) => !type || row.type === type), nextCursor: null } });
+  });
+  await page.route("**/api/notifications/unread-count", (route) => route.fulfill({ json: { count: rows.filter((row) => !row.read).length } }));
+  await page.route("**/api/notifications/read", (route) => {
+    const body: ReadNotificationsInput = route.request().postDataJSON();
+    writes.push(body);
+    for (const row of rows) {
+      if (body.all || body.items?.some(({ id, createdAt }) => row.id === id && row.createdAt === createdAt)) row.read = true;
+    }
+    return route.fulfill({ status: 204 });
+  });
+  const notify = await mockNotificationSocket(page);
+  await page.goto(origin);
+  const bell = page.getByRole("button", { name: "Уведомления", exact: true });
+  await expect(bell.locator(".badge")).toHaveText("2");
+  await expect(page.locator(".feed-post").first()).toBeVisible();
+  await notify({ notification: item, sound: false });
+  await page.locator(".notification-toast").click({ timeout: 2500 });
+  await expect(page).toHaveURL(/\/posts\/fixture-0$/);
+  await expect(bell.locator(".badge")).toHaveText("1");
+  expect(writes).toEqual([{ items: [{ id: item.id, createdAt }] }]);
+  await bell.click();
+  const popup = page.getByRole("region", { name: "Последние уведомления" });
+  await expect(popup.locator(".notification.unread")).toHaveCount(1);
+  await popup.getByLabel("Категория").selectOption("like");
+  await expect(popup.locator(".notification")).toHaveCount(1);
+  await expect(popup.locator(".notification.unread")).toHaveCount(0);
+  await popup.getByRole("button", { name: "Прочитать все" }).click();
+  await expect(bell.locator(".badge")).toHaveCount(0);
+  await expect(popup).toBeVisible();
+  await popup.getByLabel("Категория").selectOption("");
+  await expect(popup.locator(".notification")).toHaveCount(2);
+  await expect(popup.locator(".notification.unread")).toHaveCount(0);
+  await popup.getByRole("link", { name: "Открыть страницу уведомлений" }).click();
+  await expect(page.locator(".notification")).toHaveCount(2);
+  await expect(page.locator(".notification.unread")).toHaveCount(0);
+  await page.getByRole("button", { name: "Прочитать все" }).click();
+  await expect.poll(() => writes).toEqual([{ items: [{ id: item.id, createdAt }] }, { all: true }, { all: true }]);
+});
+
+test("notification lists and badge agree after a late response and a new event after reading", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const item: NotificationDTO = {
+    id: "first", type: "like", actor: posts[0]!.author, postId: "fixture-0", read: false, createdAt,
+  };
+  const rows = [item];
+  const notify = await mockNotificationSocket(page);
+  let listReads = 0;
+  let releaseFirstRead!: () => void;
+  const firstRead = new Promise<void>((resolve) => { releaseFirstRead = resolve; });
+  await page.route("**/api/notifications?**", async (route) => {
+    const items = rows.map((row) => ({ ...row }));
+    if (++listReads === 1) await firstRead;
+    await route.fulfill({ json: { items, nextCursor: null } });
+  });
+  await page.route("**/api/notifications/unread-count", (route) =>
+    route.fulfill({ json: { count: rows.filter((row) => !row.read).length } }));
+  await page.route("**/api/notifications/read", (route) => {
+    const body: ReadNotificationsInput = route.request().postDataJSON();
+    for (const row of rows) {
+      if (body.items?.some(({ id, createdAt }) => row.id === id && row.createdAt === createdAt)) row.read = true;
+    }
+    return route.fulfill({ status: 204 });
+  });
+
+  await page.goto(`${origin}/notifications`);
+  const bell = page.getByRole("button", { name: "Уведомления", exact: true });
+  const badge = bell.locator(".badge");
+  const unread = page.locator("main .notification.unread");
+  const nav = page.viewportSize()!.width <= 1100 ? page.getByRole("navigation", { name: "Вкладки" }) : page.locator(".left-nav");
+  await expect(badge).toHaveText("1");
+  await expect.poll(() => listReads).toBe(1);
+  const duringFetch = { ...item, id: "during-fetch", createdAt: "2026-11-17T00:00:01Z" };
+  rows.unshift(duringFetch);
+  try {
+    await notify({ notification: duringFetch, sound: false });
+    await expect(badge).toHaveText("2");
+  } finally {
+    releaseFirstRead();
+  }
+  await expect(unread).toHaveCount(2);
+
+  await nav.getByRole("link", { name: "Лента", exact: true }).click();
+  await expect(badge).toHaveCount(0);
+  const afterRead = { ...item, id: "after-read", type: "repost" as const, read: false, createdAt: "2026-11-17T00:00:02Z" };
+  rows.unshift(afterRead);
+  await notify({ notification: afterRead, sound: false });
+  await expect(badge).toHaveText("1");
+  await nav.getByRole("link", { name: /^Уведомления/ }).click();
+  await expect(page.locator("main .notification")).toHaveCount(3);
+  await expect(unread).toHaveCount(1);
+  await expect(unread).toContainText("поделился вашей записью");
+  await bell.click();
+  const popupUnread = page.locator(".notification-popup .notification.unread");
+  await expect(popupUnread).toHaveCount(1);
+  await expect(popupUnread).toContainText("поделился вашей записью");
+});
+
+for (const exit of ["notification row", "header notification", "toast", "browser Back"] as const) {
+  test(`notification page keeps items unread until leaving via ${exit}`, async ({ page }) => {
+    test.skip(exit === "toast" && page.viewportSize()!.width <= 767, "Toasts are desktop only");
+    const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+    await installFixtures(page, origin);
+    const rows: NotificationDTO[] = ["first", "second", "unloaded"].map((id) => ({
+      id, type: "like", actor: posts[0]!.author, postId: "fixture-0", read: false, createdAt,
+    }));
+    const notify = exit === "toast" ? await mockNotificationSocket(page) : undefined;
+    const writes: ReadNotificationsInput[] = [];
+    await page.route("**/api/notifications?**", (route) => route.fulfill({ json: { items: rows.slice(0, 2), nextCursor: null } }));
+    await page.route("**/api/notifications/unread-count", (route) =>
+      route.fulfill({ json: { count: rows.filter((row) => !row.read).length } }));
+    await page.route("**/api/notifications/read", (route) => {
+      const body: ReadNotificationsInput = route.request().postDataJSON();
+      writes.push(body);
+      for (const row of rows) {
+        if (body.items?.some((item) => item.id === row.id && item.createdAt === row.createdAt)) row.read = true;
+      }
+      return route.fulfill({ status: 204 });
+    });
+
+    await page.goto(origin);
+    const bell = page.getByRole("button", { name: "Уведомления", exact: true });
+    const popup = page.getByRole("region", { name: "Последние уведомления" });
+    await expect(bell.locator(".badge")).toHaveText("3");
+    await bell.click();
+    await expect(popup.locator(".notification.unread")).toHaveCount(2);
+    const mobile = page.viewportSize()!.width <= 1100;
+    const nav = mobile ? page.getByRole("navigation", { name: "Вкладки" }) : page.locator(".left-nav");
+    if (exit !== "browser Back") {
+      await popup.getByRole("link", { name: "Открыть страницу уведомлений" }).click();
+    } else {
+      await nav.getByRole("link", { name: /^Уведомления/ }).click();
+    }
+    await expect(page).toHaveURL(/\/notifications$/);
+    await expect(popup).toBeHidden();
+    await expect(page.locator("main .notification.unread")).toHaveCount(2);
+    await bell.click();
+    await expect(popup.locator(".notification.unread")).toHaveCount(2);
+    await bell.click();
+    await expect(popup).toBeHidden();
+    await expect(bell.locator(".badge")).toHaveText("3");
+    expect(writes).toEqual([]);
+
+    if (exit === "notification row") {
+      await page.locator("main .notification-target").first().click();
+    } else if (exit === "header notification") {
+      await bell.click();
+      await popup.locator(".notification-target").first().click();
+    } else if (exit === "toast") {
+      await notify!({ notification: rows[0], sound: false });
+      await page.locator(".notification-toast").click({ timeout: 2500 });
+    } else {
+      await page.goBack();
+      await expect(page).toHaveURL(origin + "/");
+      await expect(bell.locator(".badge")).toHaveText("1");
+      expect(writes).toEqual([{ items: [{ id: "first", createdAt }, { id: "second", createdAt }] }]);
+      return;
+    }
+
+    await expect(page).toHaveURL(/\/posts\/fixture-0$/);
+    await expect(bell.locator(".badge")).toHaveText("2");
+    expect(writes).toEqual([{ items: [{ id: "first", createdAt }] }]);
+    await nav.getByRole("link", { name: /^Уведомления/ }).click();
+    await expect(page.locator("main .notification.unread")).toHaveCount(1);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/posts\/fixture-0$/);
+    await expect(bell.locator(".badge")).toHaveText("1");
+    expect(writes).toEqual([{ items: [{ id: "first", createdAt }] }, { items: [{ id: "second", createdAt }] }]);
+  });
+}
+
+test("notification navigation resets scroll and preserves comment links and community return", async ({ page }) => {
+  const mobile = page.viewportSize()!.width <= 1100;
+  if (mobile) {
+    // Exercise Bubble's Firefox Android scroll container even in a desktop browser.
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Android 15; Mobile; rv:149.0) Gecko/149.0 Firefox/149.0" });
+    });
+  }
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const items: NotificationDTO[] = Array.from({ length: 30 }, (_, index) => ({
+    id: `event-${index}`, type: "repost", actor: posts[0]!.author, postId: "fixture-0", commentId: "comment-19",
+    read: true, createdAt,
+  }));
+  const comments: CommentDTO[] = Array.from({ length: 20 }, (_, index) => ({
+    id: `comment-${index}`, postId: "fixture-0", author: viewer, content: `Комментарий ${index}`,
+    parentId: null, likeCount: 0, likedByMe: false, replyCount: 0, createdAt,
+  }));
+  await page.route("**/api/notifications?**", (route) => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.route("**/api/users/author", (route) => route.fulfill({ json: { ...viewer, ...posts[0]!.author } }));
+  await page.route("**/api/users/author/posts", (route) => route.fulfill({ json: { items: posts, nextCursor: null } }));
+  await page.route("**/api/posts/fixture-0/comments?**", (route) => route.fulfill({ json: comments }));
+  await page.goto(origin);
+  const scroller = page.locator(mobile ? "[data-aero-contained-scroll] > .aero-window" : "html");
+  const scrollTop = () => scroller.evaluate((element) => element.scrollTop);
+  const scroll = () => scroller.evaluate((element) => element.scrollTo({ top: 600, behavior: "instant" }));
+  await expect(page.locator(".feed-post").first()).toBeVisible();
+  await scroll();
+  await expect.poll(scrollTop).toBeGreaterThan(400);
+  const nav = mobile ? page.getByRole("navigation", { name: "Вкладки" }) : page.locator(".left-nav");
+  await nav.getByRole("link", { name: "Уведомления", exact: true }).click();
+  await expect(page.locator(".notification")).toHaveCount(30);
+  await expect.poll(scrollTop).toBe(0);
+  await scroll();
+  await expect.poll(scrollTop).toBeGreaterThan(400);
+  await page.locator(".notification-actor").nth(12).click();
+  await expect(page).toHaveURL(/\/u\/author$/);
+  await expect(page.locator(".profile")).toBeVisible();
+  await expect.poll(scrollTop).toBe(0);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/notifications$/);
+  await page.getByRole("link", { name: /поделился вашим комментарием/ }).nth(12).click();
+  await expect(page).toHaveURL(/\?comment=comment-19#comment-comment-19$/);
+  await expect(page.locator(".repost-linked-comment")).toBeVisible();
+  await expect.poll(scrollTop).toBeGreaterThan(0);
+
+  const group = { id: "group", slug: "group", name: "Тестовое сообщество", createdAt, description: "",
+    memberCount: 1, joinedByMe: true, myRole: "owner", permissions: DEFAULT_COMMUNITY_PERMISSIONS,
+    actions: { publish: true, editAppearance: true, manageMembers: true } };
+  await page.route("**/api/communities/group", (route) => route.fulfill({ json: group }));
+  await page.route("**/api/communities/group/team", (route) => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/communities/group/posts", (route) => route.fulfill({ json: { items: posts, nextCursor: null } }));
+  await page.route("**/api/posts/fixture-4", (route) => route.fulfill({ json: posts[4] }));
+  await page.goto(`${origin}/c/group`);
+  const card = page.locator('[data-post-id="fixture-4"]');
+  const postLink = card.locator(".feed-post-time");
+  await postLink.scrollIntoViewIfNeeded();
+  await expect.poll(scrollTop).toBeGreaterThan(0);
+  const cardTop = () => card.evaluate((element) => Math.round(element.getBoundingClientRect().top));
+  const savedTop = await cardTop();
+  await postLink.click();
+  await expect(page).toHaveURL(/\/posts\/fixture-4$/);
+  await page.getByRole("link", { name: /Вернуться в сообщество/ }).click();
+  await expect(page).toHaveURL(/\/c\/group$/);
+  await expect.poll(async () => Math.abs(await cardTop() - savedTop)).toBeLessThanOrEqual(5);
+});
+
 test("notification actor and event have independent links and type icons", async ({ page, browserName }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
-  await page.route("**/api/notifications?**", (route) => route.fulfill({ json: { items: [{ id: "event", type: "comment", actor: { id: "author", username: "author", displayName: "Автор" }, postId: "fixture-0", read: false, createdAt }], nextCursor: null } }));
+  const actor = { id: "author", username: "author", displayName: "Автор" };
+  const items: NotificationDTO[] = [
+    { id: "event", type: "comment", actor, postId: "fixture-0", read: false, createdAt },
+    { id: "public-repost", type: "repost", actor, postId: "fixture-0", repostedComment: true, read: true, createdAt },
+  ];
+  await page.route("**/api/notifications?**", (route) => route.fulfill({ json: { items, nextCursor: null } }));
   await page.goto(`${origin}/notifications`);
   const row = page.locator(".notification").first();
   await expect(row.getByRole("link", { name: "Автор", exact: true })).toHaveAttribute("href", "/u/author");
   await expect(row.locator(".notification-target")).toHaveAttribute("href", "/posts/fixture-0");
   await expect(row.locator(".notification-type--comment")).toBeVisible();
+  const repostLink = page.getByRole("link", { name: "Автор поделился вашим комментарием" });
+  await expect(repostLink).toHaveAttribute("href", "/posts/fixture-0");
 
   const viewport = page.viewportSize()!;
   if (viewport.width <= 1100) {
@@ -675,6 +949,9 @@ test("notification actor and event have independent links and type icons", async
     await expect(page.getByLabel("Основная навигация").getByRole("link", { name: "Уведомления", exact: true })).toHaveAttribute("href", "/notifications");
   }
 
+  if (viewport.width <= 1100) await page.keyboard.press("Escape");
+  await repostLink.click();
+  await expect(page).toHaveURL(/\/posts\/fixture-0$/);
   await page.goto(`${origin}/settings?tab=notifications`);
   const settingsTab = page.getByRole("tab", { name: "Уведомления", exact: true });
   await expect(settingsTab).toHaveAttribute("aria-selected", "true");
@@ -703,6 +980,69 @@ test("post action menu stays above the next card", async ({ page }) => {
   }
   await expect(card.getByRole("button", { name: "Действия с записью" })).toBeVisible();
 });
+
+for (const tab of ["Подписки", "Все записи"]) {
+  test(`returning from a notification restores the ${tab} feed and scroll position`, async ({ page, browserName }) => {
+    const contained = page.viewportSize()!.width <= 1100 && browserName === "firefox";
+    if (contained) {
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Android 15; Mobile; rv:149.0) Gecko/149.0 Firefox/149.0" });
+      });
+    }
+    const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+    await installFixtures(page, origin);
+    await page.route("**/api/posts?*", (route) => {
+      const { searchParams } = new URL(route.request().url());
+      const offset = searchParams.get("feed") === "all" ? 24 : 0;
+      const next = searchParams.has("cursor");
+      const feedPosts = posts.slice(offset + (next ? 12 : 0), offset + (next ? 24 : 12))
+        .map((post) => ({ ...post, content: post.content.split(" https:")[0], musicAttachments: [] }));
+      return route.fulfill({ json: { items: feedPosts, nextCursor: next ? null : "next" } });
+    });
+    const item: NotificationDTO = {
+      id: "event", type: "like", actor: posts[0]!.author, postId: "fixture-0", read: true, createdAt,
+    };
+    await page.route("**/api/notifications?**", (route) => route.fulfill({ json: { items: [item], nextCursor: null } }));
+    await page.goto(origin);
+    const feedTab = page.getByRole("tab", { name: tab });
+    if (tab === "Все записи") await feedTab.click();
+    const scroller = page.locator(contained ? "[data-aero-contained-scroll] > .aero-window" : "html");
+    const scrollTop = () => scroller.evaluate((element) => element.scrollTop);
+    const cards = page.locator("article.feed-post");
+    await expect(cards.first()).toBeVisible();
+    await scroller.evaluate((element) => element.scrollTo({ top: element.scrollHeight, behavior: "instant" }));
+    await expect(cards).toHaveCount(24);
+    const card = page.locator(`[data-post-id="fixture-${tab === "Все записи" ? 39 : 15}"]`);
+    await card.scrollIntoViewIfNeeded();
+    const before = await scrollTop();
+    expect(before).toBeGreaterThan(1000);
+    const anchor = await cards.evaluateAll((elements) => {
+      const top = document.querySelector(".aero-window-chrome")!.getBoundingClientRect().bottom;
+      const firstVisible = elements.find((element) => element.getBoundingClientRect().bottom > top)!;
+      return { id: firstVisible.getAttribute("data-post-id"), top: firstVisible.getBoundingClientRect().top };
+    });
+    await page.getByRole("button", { name: "Уведомления", exact: true }).click();
+    expect(await scrollTop(), "opening the notification menu keeps the feed in place").toBe(before);
+    await page.locator(".notification-popup .notification-target").click();
+    await expect(page).toHaveURL(/\/posts\/fixture-0$/);
+    if (tab === "Все записи") await expect(page.locator("main .post-head")).toHaveCount(1);
+    await page.goBack();
+    const restoredCard = page.locator(`[data-post-id="${anchor.id}"]`);
+    const expectRestoredFeed = async (control: string) => {
+      await expect(feedTab).toHaveAttribute("aria-selected", "true");
+      await expect(cards).toHaveCount(24);
+      // Offscreen cards can use estimated heights, so compare the content position.
+      await expect.poll(async () => Math.abs((await restoredCard.boundingBox())!.y - anchor.top), { message: control }).toBeLessThanOrEqual(2);
+      await expect.poll(scrollTop).toBeGreaterThan(1000);
+    };
+    await expectRestoredFeed("Browser Back restores the visible card");
+    await page.goForward();
+    await expect(page).toHaveURL(/\/posts\/fixture-0$/);
+    await page.getByRole("link", { name: "← Вернуться к ленте" }).click();
+    await expect(page).toHaveURL(origin + "/");
+    await expectRestoredFeed("Return link restores the visible card");
+  });
+}
 
 test("feed navigation jumps to the top and refreshes only the first page", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
@@ -741,6 +1081,33 @@ test("feed navigation jumps to the top and refreshes only the first page", async
     return window.scrollY;
   })).toBe(0);
   await expect.poll(() => requests.slice(requestCount)).toEqual(["all:first", "all:first"]);
+
+  const following = page.getByRole("tab", { name: "Подписки" });
+  await following.click();
+  await expect(cards).toHaveCount(12);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(cards).toHaveCount(24);
+  await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/api/posts?feed=all") && response.ok()),
+    tab.click(),
+  ]);
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await page.evaluate(() => {
+    const now = Date.now;
+    Date.now = () => now() + 61_000;
+  });
+  const warmSwitchRequests = requests.length;
+  const firstRenderCount = await following.evaluate((button: HTMLButtonElement) => new Promise<number>((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (button.getAttribute("aria-selected") !== "true") return;
+      observer.disconnect();
+      resolve(document.querySelectorAll("article.feed-post").length);
+    });
+    observer.observe(document.getElementById("main")!, { attributes: true, childList: true, subtree: true });
+    button.click();
+  }));
+  expect(firstRenderCount).toBe(12);
+  await expect.poll(() => requests.slice(warmSwitchRequests)).toEqual(["following:first"]);
 });
 
 test("Firefox keeps the Aero title bar stable while the feed scrolls", async ({ page, browserName }, info) => {

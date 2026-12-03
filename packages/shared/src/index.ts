@@ -680,6 +680,7 @@ export interface NotificationDTO {
   postId: string | null;
   commentId?: string;
   postComment?: boolean;
+  repostedComment?: boolean;
   read: boolean;
   createdAt: string;
 }

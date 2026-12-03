@@ -27,18 +27,21 @@ function GuestPost({ id }: { id: string }) {
   </>;
 }
 
-function MemberPostPage() {
+function MemberPostPage({ feedReturnKey }: { feedReturnKey?: string }) {
   const { id = "" } = useParams();
   const [params] = useSearchParams();
   const location = useLocation();
   const origin = (location.state as { communityReturn?: { path: string; scrollY: number; mainScroll: number; postId?: string; postTop?: number } } | null)?.communityReturn;
   const communityReturn = origin && /^\/c\/[^/?#]+$/.test(origin.path) && Number.isFinite(origin.scrollY) && Number.isFinite(origin.mainScroll) ? origin : undefined;
+  const returnState = communityReturn
+    ? { restoreCommunityScroll: communityReturn }
+    : feedReturnKey ? { restoreFeedVisit: feedReturnKey } : undefined;
   const post = usePost(id);
   useTrackView(id);
 
   return (
     <>
-      <Link to={communityReturn?.path ?? "/"} state={communityReturn ? { restoreCommunityScroll: communityReturn } : undefined} className="muted">{communityReturn ? "← Вернуться в сообщество" : "← Вернуться к ленте"}</Link>
+      <Link to={communityReturn?.path ?? "/"} state={returnState} className="muted">{communityReturn ? "← Вернуться в сообщество" : "← Вернуться к ленте"}</Link>
       {post.isLoading && <PostListSkeleton count={1} />}
       {post.isError && <p className="error center">Запись не найдена.</p>}
       {post.data && <>
@@ -49,9 +52,9 @@ function MemberPostPage() {
   );
 }
 
-export default function PostPage() {
+export default function PostPage({ feedReturnKey }: { feedReturnKey?: string }) {
   const { user, loading } = useAuth();
   const { id = "" } = useParams();
   if (loading) return <PostListSkeleton count={1} />;
-  return user ? <MemberPostPage /> : <GuestPost id={id} />;
+  return user ? <MemberPostPage feedReturnKey={feedReturnKey} /> : <GuestPost id={id} />;
 }
