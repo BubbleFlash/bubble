@@ -88,6 +88,7 @@ export interface PopulatedNotification {
   post: Types.ObjectId | null;
   comment?: Types.ObjectId | null;
   postComment?: boolean;
+  repostedComment?: boolean | null;
   read: boolean;
   createdAt: Date;
 }
@@ -142,6 +143,7 @@ export function toPublicUser(u: UserLike): PublicUser {
 type UserWithAppearance = UserLike & {
   appearance?: (Omit<Partial<SiteAppearance>, "windowOpacity"> & { windowOpacity?: number | null }) | null;
   shareProfileAppearance?: boolean | null;
+  hideProfileFonts?: boolean | null;
   profileAppearanceVisibility?: FriendsVisibility | null;
 };
 
@@ -155,6 +157,7 @@ export function toAccountUser(u: UserWithAppearance): AccountUser {
     ...toPublicUser(u),
     email: u.email,
     profileAppearanceVisibility: profileAppearanceVisibility(u),
+    hideProfileFonts: u.hideProfileFonts ?? undefined,
     appearance: backgroundUrl !== undefined || primaryColor !== undefined || accentColor !== undefined || font !== undefined || windowOpacity != null
       ? { backgroundUrl, primaryColor, accentColor, font, windowOpacity: windowOpacity ?? undefined }
       : undefined,
@@ -224,6 +227,7 @@ export function toNotificationDTO(n: PopulatedNotification): NotificationDTO {
     postId: n.post ? n.post.toString() : null,
     ...(n.comment ? { commentId: n.comment.toString() } : {}),
     ...(n.postComment ? { postComment: true } : {}),
+    ...(n.repostedComment ? { repostedComment: true } : {}),
     read: n.read,
     createdAt: n.createdAt.toISOString(),
   };

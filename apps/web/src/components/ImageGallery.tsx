@@ -1,21 +1,37 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { MouseEvent, PointerEvent, TouchEvent } from "react";
 import AssetImage from "./AssetImage";
 import { useDialogBackdrop } from "../hooks/useDialogBackdrop";
+import { useNearViewport } from "../hooks/useNearViewport";
+import type { FeedCardState } from "../lib/feedWindow";
+import type { ImageDimensionsByUrl } from "@commune/shared";
+import { galleryRatio, isGalleryCarousel } from "../lib/galleryGeometry";
 
-function GalleryImage({ src, alt, eager = false }: { src: string; alt: string; eager?: boolean }) {
+function GalleryImage({ src, alt, hidden, ratio, onSettled }: {
+  src: string; alt: string; hidden: boolean; ratio: number; onSettled?: (loaded: boolean) => void;
+}) {
   const [state, setState] = useState<"loading" | "loaded" | "error">("loading");
-  return <span className="gallery-image">
+  useLayoutEffect(() => {
+    if (state !== "loading") onSettled?.(state === "loaded");
+  }, [state, onSettled]);
+  return <span className={`gallery-image${state === "loaded" ? "" : " gallery-image--waiting"}`} style={{ aspectRatio: ratio }}>
     {state === "loading" && <span className="gallery-image__loading" role="status" aria-label="Загрузка изображения" />}
     {state === "error" && <span className="gallery-image__error">Не удалось загрузить изображение</span>}
-    <AssetImage src={src} alt={alt} draggable={false} loading={eager ? "eager" : "lazy"} decoding="async"
+    <AssetImage src={src} alt={alt} draggable={false} loading="eager" decoding="async"
+      preview="post" sizes="(max-width: 600px) calc(100vw - 70px), (max-width: 1100px) calc(100vw - 64px), 760px"
+      fetchPriority={hidden ? "low" : "auto"}
       onLoad={() => setState("loaded")} onError={() => setState("error")} />
   </span>;
 }
 
-export default function ImageGallery({ images, alt, mobileCarouselFrom = 3 }: { images: string[]; alt: string; mobileCarouselFrom?: number }) {
+export default function ImageGallery({ images, alt, dimensions, mobileCarouselFrom = 3, retained }: {
+  images: string[]; alt: string; dimensions?: ImageDimensionsByUrl; mobileCarouselFrom?: number; retained?: FeedCardState;
+}) {
   const [index, setIndex] = useState<number | null>(null);
-  const [slide, setSlide] = useState(0);
+  const [slide, setSlide] = useState(() => Math.max(0, images.indexOf(retained?.slideUrl ?? "")));
+  const [readySlide, setReadySlide] = useState<{ index: number; url: string }>();
+  const [failedSlide, setFailedSlide] = useState<number>();
+  const { ref: gallery, near } = useNearViewport<HTMLDivElement>("240px 0px");
   const [mobile, setMobile] = useState(() => window.matchMedia("(max-width: 600px)").matches);
   const [showArrows, setShowArrows] = useState(true);
   const [fullSize, setFullSize] = useState(false);
@@ -45,10 +61,35 @@ export default function ImageGallery({ images, alt, mobileCarouselFrom = 3 }: { 
   useEffect(() => {
     imageScroll.current?.scrollTo(0, 0);
   }, [index, fullSize]);
+  const requestedSlide = images.length ? slide % images.length : 0;
+  const requestedUrl = images[requestedSlide];
+  const settleSlide = useCallback((loaded: boolean) => {
+    if (loaded && requestedUrl) {
+      if (retained) retained.slideUrl = requestedSlide === 0 ? undefined : requestedUrl;
+      setReadySlide({ index: requestedSlide, url: requestedUrl });
+    }
+    else setFailedSlide(requestedSlide);
+  }, [requestedSlide, requestedUrl, retained]);
   if (!images.length) return null;
   const move = (offset: number) => setIndex((current) => current === null ? null : (current + offset + images.length) % images.length);
-  const activeSlide = slide % images.length;
-  const moveSlide = (offset: number) => setSlide((activeSlide + offset + images.length) % images.length);
+  const visibleSlide = readySlide && images[readySlide.index] === readySlide.url ? readySlide.index : requestedSlide;
+  const switching = visibleSlide !== requestedSlide;
+  const carousel = isGalleryCarousel(images.length, mobile, mobileCarouselFrom);
+  const ratio = galleryRatio(images[0]!, dimensions);
+  const slides = images.map((url, i) => {
+    const distance = Math.abs(i - requestedSlide);
+    // Keep the displayed image mounted while loading the requested image and its neighbors.
+    if (carousel && i !== visibleSlide && (!near || Math.min(distance, images.length - distance) > 1)) return null;
+    return <button type="button" className="image-gallery__item" key={`${url}-${i}`}
+      hidden={carousel && i !== visibleSlide} onClick={() => setIndex(i)}
+      aria-label={`Открыть изображение ${i + 1} из ${images.length}`}>
+      {near ? <GalleryImage src={url} alt={alt} ratio={ratio} hidden={carousel && i !== visibleSlide && i !== requestedSlide} onSettled={carousel && i === requestedSlide ? settleSlide : undefined} /> : <span className="gallery-image gallery-image--waiting" style={{ aspectRatio: ratio }} />}
+    </button>;
+  });
+  const moveSlide = (offset: number) => {
+    setFailedSlide(undefined);
+    setSlide(current => (current + offset + images.length) % images.length);
+  };
   const startSwipe = (event: TouchEvent) => {
     if (event.touches.length !== 1) { touch.current = null; return; }
     touch.current = { x: event.touches[0]!.clientX, y: event.touches[0]!.clientY };
@@ -96,13 +137,16 @@ export default function ImageGallery({ images, alt, mobileCarouselFrom = 3 }: { 
     if (Math.abs(dx) >= 45 && Math.abs(dx) > Math.abs(dy) * 1.2) action(dx < 0 ? 1 : -1);
   };
   return <>
-    {images.length >= (mobile ? mobileCarouselFrom : 5) ? <div className="image-gallery image-gallery--carousel" onPointerDown={mouseDown} onPointerMove={mouseMove} onPointerUp={(event) => mouseUp(event, moveSlide)} onPointerCancel={() => { mouseDrag.current = null; }} onDragStart={(event) => event.preventDefault()} onTouchStart={startSwipe} onTouchEnd={(event) => endSwipe(event, moveSlide)} onTouchCancel={() => { touch.current = null; }} onClickCapture={preventSwipeClick}>
-      {images.map((url, i) => <button type="button" className="image-gallery__item" key={`${url}-${i}`} hidden={i !== activeSlide} onClick={() => setIndex(i)} aria-label={`Открыть изображение ${i + 1} из ${images.length}`}><GalleryImage src={url} alt={alt} eager /></button>)}
-      <span className="image-gallery__count" aria-live="polite">{activeSlide + 1} / {images.length}</span>
+    {carousel ? <div ref={gallery} className="image-gallery image-gallery--carousel" onPointerDown={mouseDown} onPointerMove={mouseMove} onPointerUp={(event) => mouseUp(event, moveSlide)} onPointerCancel={() => { mouseDrag.current = null; }} onDragStart={(event) => event.preventDefault()} onTouchStart={startSwipe} onTouchEnd={(event) => endSwipe(event, moveSlide)} onTouchCancel={() => { touch.current = null; }} onClickCapture={preventSwipeClick}>
+      {slides}
+      {switching && (failedSlide === requestedSlide
+        ? <span className="image-gallery__feedback gallery-image__error" role="status">Не удалось загрузить изображение</span>
+        : <span className="image-gallery__feedback gallery-image__loading" role="status" aria-label="Загрузка изображения" />)}
+      <span className="image-gallery__count" aria-live="polite">{visibleSlide + 1} / {images.length}</span>
       <button type="button" className="image-gallery__zone image-gallery__zone--previous" aria-label="Предыдущее фото" onClick={() => moveSlide(-1)}><span className="image-gallery__arrow" aria-hidden="true">‹</span></button>
       <button type="button" className="image-gallery__zone image-gallery__zone--next" aria-label="Следующее фото" onClick={() => moveSlide(1)}><span className="image-gallery__arrow" aria-hidden="true">›</span></button>
-    </div> : <div className={`image-gallery image-gallery--${images.length}`}>
-      {images.map((url, i) => <button type="button" className="image-gallery__item" key={`${url}-${i}`} onClick={() => setIndex(i)} aria-label={`Открыть изображение ${i + 1} из ${images.length}`}><GalleryImage src={url} alt={alt} eager /></button>)}
+    </div> : <div ref={gallery} className={`image-gallery image-gallery--${images.length}`}>
+      {slides}
     </div>}
     <dialog ref={dialog} {...backdrop} className={`image-viewer${showArrows ? "" : " image-viewer--idle"}`} aria-label="Просмотр изображения" onClose={() => { clearTimeout(hideTimer.current); setIndex(null); setFullSize(false); }} onPointerMove={(event) => showTemporarily(event.pointerType === "touch")} onKeyDown={(event) => {
       showTemporarily(false);

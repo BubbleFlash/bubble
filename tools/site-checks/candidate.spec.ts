@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { DEFAULT_COMMUNITY_PERMISSIONS, rateLimitDefaults, type RateLimitSettingsDTO } from "@commune/shared";
-import type { AccountUser, ClientNetworkEvent, CommentDTO, CreateCommentInput, MetricsReport, NetworkReport, PostDTO } from "@commune/shared";
+import type { AccountUser, ClientNetworkEvent, CommentDTO, CreateCommentInput, MetricsReport, MusicUploadJob, NetworkReport, NotificationDTO, NotificationNewEvent, PostDTO, ReadNotificationsInput } from "@commune/shared";
 
 const createdAt = "2026-11-17T00:00:00Z";
 const viewer: AccountUser = {
@@ -109,7 +109,7 @@ test("open the games catalog from member navigation and publish a link as modera
     ({ helpText } = route.request().postDataJSON());
     return route.fulfill({ json: { helpText } });
   });
-  await page.route("**/api/uploads", (route) => route.fulfill({ status: 201, json: { url: logo } }));
+  await page.route((url) => url.pathname === "/api/uploads", (route) => route.fulfill({ status: 201, json: { url: logo } }));
   await page.route(`**${logo}*`, (route) => route.fulfill({ contentType: "image/gif", body: image }));
   await page.route("**/api/moderation/games", (route) => {
     const input = route.request().postDataJSON();
@@ -253,6 +253,334 @@ test("open the games catalog as a guest from navigation only", async ({ page }) 
   await expect(dialog.getByRole("button", { name: "О разделе игр" })).toBeFocused();
 });
 
+test("one chime across tabs for each realtime delivery", async ({ context }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  const tabs = await Promise.all([context.newPage(), context.newPage(), context.newPage()]);
+  const send: Array<(packet: string) => void> = [];
+  for (const [index, tab] of tabs.entries()) {
+    await installFixtures(tab, origin);
+    await tab.addInitScript(() => {
+      const start = AudioBufferSourceNode.prototype.start;
+      AudioBufferSourceNode.prototype.start = function (...args) {
+        start.apply(this, args);
+        document.documentElement.dataset.chimes = String(Number(document.documentElement.dataset.chimes ?? 0) + 1);
+      };
+    });
+    let deliver: ((packet: string) => void) | undefined;
+    await tab.routeWebSocket("**/socket.io/**", (socket) => {
+        socket.onMessage((data) => {
+          if (String(data).startsWith("40")) {
+            socket.send('40{"sid":"fixture"}');
+            deliver = packet => socket.send(packet);
+          }
+        });
+        socket.send('0{"sid":"fixture","upgrades":[],"pingInterval":60000,"pingTimeout":60000,"maxPayload":100000}');
+    });
+    await tab.goto(origin);
+    await expect(tab.getByRole("tablist")).toBeVisible();
+    if (index > 0) await tab.keyboard.press("Shift");
+    await expect.poll(() => Boolean(deliver)).toBe(true);
+    send.push(deliver!);
+  }
+  const counts = () => Promise.all(tabs.filter(tab => !tab.isClosed()).map(tab =>
+    tab.evaluate(() => Number(document.documentElement.dataset.chimes ?? 0))));
+  const total = async () => (await counts()).reduce((a, b) => a + b, 0);
+  const notification = '42' + JSON.stringify(["notification:new", { notification: {
+    id: "shared-like", createdAt, type: "like", actor: posts[0]!.author, postId: posts[0]!.id,
+  } }]);
+  send.forEach(deliver => deliver(notification));
+  await expect.poll(total).toBe(1);
+  const played = await counts();
+  expect(played[0]).toBe(0);
+  const winner = played.indexOf(1);
+  await tabs[winner]!.close();
+  const survivor = winner === 1 ? 2 : 1;
+  await tabs[survivor]!.waitForTimeout(1000);
+  send[survivor]!(notification);
+  const message = '42' + JSON.stringify(["message:new", { message: {
+    id: "shared-message", conversationId: "chat", senderId: "sender", createdAt,
+  } }]);
+  await tabs[survivor]!.waitForTimeout(1000);
+  expect(await total()).toBe(0);
+  send[0]!(message);
+  send[survivor]!(message);
+  await expect.poll(total).toBe(1);
+});
+
+test("post like follows rapid taps, reconciles failed writes and keeps the feed in place", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const received: string[] = [];
+  const release: Array<(status: number) => void> = [];
+  await page.route("**/api/posts/fixture-0/like", async route => {
+    const method = route.request().method();
+    received.push(method);
+    const status = await new Promise<number>(resolve => release.push(resolve));
+    await route.fulfill({ status, json: status === 200
+      ? { ...posts[0], likeCount: Number(method === "PUT"), likedByMe: method === "PUT" }
+      : { error: "Отказ" } });
+  });
+  await page.goto(origin);
+  const card = page.locator('[data-post-id="fixture-0"]');
+  const heart = card.locator(".post-actions button[aria-pressed]").first();
+  await heart.click();
+  await expect(heart).toHaveAttribute("aria-label", "Нравится · 1");
+  await expect.poll(() => received.length).toBe(1);
+  await heart.click();
+  await expect(heart).toHaveAttribute("aria-pressed", "false");
+  expect(received).toEqual(["PUT"]);
+  release[0]!(200);
+  await expect.poll(() => received.length).toBe(2);
+  await expect(heart).toHaveAttribute("aria-label", "Нравится · 0");
+  release[1]!(403);
+  await expect(card.getByRole("alert")).toBeVisible();
+  await expect(heart).toHaveAttribute("aria-label", "Нравится · 1");
+  await expect(heart).toHaveAttribute("aria-pressed", "true");
+  expect(received).toEqual(["PUT", "DELETE"]);
+});
+
+test("comment like updates before the response, queues rapid taps and avoids rereading the discussion", async ({ page }, info) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const post = { ...posts.at(-1)!, commentCount: 2, musicAttachments: [] };
+  const comment: CommentDTO = {
+    id: "like-target", postId: post.id, parentId: null, author: post.author, createdAt,
+    content: "Комментарий в глубине ленты", likeCount: 4, likedByMe: false, replyCount: 1,
+  };
+  const reply: CommentDTO = { ...comment, id: "reply", parentId: comment.id, content: "Ответ", likeCount: 2, replyCount: 0 };
+  let discussionReads = 0;
+  let recoveryReads = 0;
+  const received: string[] = [];
+  const release: Array<(status: number) => void> = [];
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items: [...posts.slice(0, -1), post], nextCursor: null } }));
+  await page.route(`**/api/posts/${post.id}/comments`, route => {
+    discussionReads++;
+    return route.fulfill({ json: [comment, reply] });
+  });
+  await page.route(url => url.pathname === `/api/posts/${post.id}/comments` && url.searchParams.get("comment") === comment.id, route => {
+    recoveryReads++;
+    return route.fulfill({ json: [{ ...comment, likeCount: 6 }, reply] });
+  });
+  await page.route(new RegExp(`/api/posts/${post.id}/comments/${comment.id}/like(?:\\?|$)`), async route => {
+    received.push(route.request().method());
+    const status = await new Promise<number>(resolve => release.push(resolve));
+    if (status === 204) return route.fulfill({ status });
+    await route.fulfill({ status, json: status === 200 ? { likedByMe: true, likeCount: 7 } : { error: "Отказ" } });
+  });
+  await page.goto(origin);
+  await expect(page.locator(".feed-window")).toBeAttached();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const card = page.locator(`[data-post-id="${post.id}"]`);
+  await card.getByRole("button", { name: "2 комментария" }).click();
+  const heart = card.locator(".inline-comment").filter({ hasText: comment.content }).getByRole("button", { name: /Нравится/ });
+  const replyHeart = card.locator(".inline-comment--reply .comment-like");
+  const press = () => info.project.use.hasTouch ? heart.tap() : heart.click();
+  await expect(heart).toHaveAttribute("aria-label", "Нравится · 4");
+  try {
+    await press();
+    await expect.poll(() => received.length).toBe(1);
+    await expect(heart).toHaveAttribute("aria-label", "Нравится · 5", { timeout: 1000 });
+    await expect(heart).toHaveAttribute("aria-pressed", "true");
+    const scroll = await page.evaluate(() => window.scrollY);
+    await press();
+    await expect(heart).toHaveAttribute("aria-pressed", "false");
+    expect(received).toEqual(["PUT"]);
+    release[0]!(200);
+    await expect.poll(() => received.length).toBe(2);
+    await expect(heart).toHaveAttribute("aria-pressed", "false");
+    expect(Math.abs(await page.evaluate(() => window.scrollY) - scroll)).toBeLessThanOrEqual(2);
+    release[1]!(403);
+    await expect(card.getByRole("alert")).toBeVisible();
+    await expect(heart).toHaveAttribute("aria-pressed", "true");
+    await expect(heart).toHaveAttribute("aria-label", "Нравится · 7");
+    await expect(replyHeart).toHaveAttribute("aria-label", "Нравится · 2");
+    expect(received).toEqual(["PUT", "DELETE"]);
+    expect(discussionReads).toBe(1);
+    expect(recoveryReads).toBe(0);
+    await press();
+    await expect(heart).toHaveAttribute("aria-pressed", "false");
+    await expect.poll(() => received.length).toBe(3);
+    release[2]!(503);
+    await expect.poll(() => recoveryReads).toBe(1);
+    await expect(heart).toHaveAttribute("aria-label", "Нравится · 6");
+    await expect(heart).toHaveAttribute("aria-pressed", "false");
+    expect(discussionReads).toBe(1);
+    await press();
+    await expect.poll(() => received.length).toBe(4);
+    await page.evaluate(() => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      window.scrollTo(0, 0);
+    });
+    await expect(card).toHaveCount(0);
+    const saved = page.waitForResponse(response => response.url().endsWith("/like?reaction=1") && response.status() === 204);
+    release[3]!(204);
+    await saved;
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await expect(heart).toHaveAttribute("aria-label", "Нравится · 7");
+    await expect(heart).toHaveAttribute("aria-pressed", "true");
+    expect(discussionReads).toBe(1);
+  } finally {
+    release.forEach(resolve => resolve(403));
+  }
+});
+
+test("a touch like shows its pressed color without leaving a hover highlight", async ({ page }, info) => {
+  test.skip(!info.project.use.hasTouch);
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/posts/fixture-0/like", route => route.fulfill({
+    json: { ...posts[0], likedByMe: true, likeCount: 1 },
+  }));
+  await page.goto(origin);
+  const button = page.locator('[data-post-id="fixture-0"] .post-actions button[aria-pressed]').first();
+  const idle = await button.evaluate(el => getComputedStyle(el).backgroundColor);
+  await button.tap();
+  await expect(button).toHaveAttribute("aria-pressed", "true");
+  await expect(button.locator("svg")).toHaveCSS("color", "rgb(177, 36, 64)");
+  await expect(button).toHaveCSS("background-color", idle);
+  await expect(button).toHaveCSS("background-image", "none");
+});
+
+test("feed gallery preserves its height while preparing the next slide", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const photos = Array.from({ length: 5 }, (_, index) => `/fixture-gallery/${index}.svg`);
+  const requested: string[] = [];
+  let releaseNext = () => {};
+  const nextPhoto = new Promise<void>(resolve => { releaseNext = resolve; });
+  await page.route("**/fixture-gallery/*.svg", async route => {
+    const path = new URL(route.request().url()).pathname;
+    requested.push(path);
+    if (path === photos[1]) await nextPhoto;
+    if (path === photos[2]) return route.fulfill({ status: 404 });
+    const height = path === photos[1] ? 480 : 180;
+    return route.fulfill({
+      contentType: "image/svg+xml",
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="480" height="${height}"><rect width="100%" height="100%" fill="teal"/></svg>`,
+    });
+  });
+  await page.route("**/api/posts?*", route => route.fulfill({
+    json: { items: [{ ...posts[0], imageUrls: photos }], nextCursor: null },
+  }));
+  await page.goto(origin);
+  const gallery = page.locator('[data-post-id="fixture-0"] .image-gallery--carousel');
+  const active = gallery.locator(".image-gallery__item:not([hidden]) img");
+  await expect.poll(() => active.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(480);
+  const size = await active.boundingBox();
+  expect(size!.height / size!.width).toBeCloseTo(180 / 480, 2);
+  await expect.poll(() => new Set(requested).size).toBe(3);
+  expect(new Set(requested)).toEqual(new Set([photos[0], photos[1], photos[4]]));
+  try {
+    await gallery.getByRole("button", { name: "Следующее фото" }).click();
+    await expect(gallery.getByRole("status", { name: "Загрузка изображения" })).toBeVisible();
+    await expect(active).toHaveAttribute("src", photos[0]!);
+    expect((await active.boundingBox())!.height).toBeCloseTo(size!.height, 0);
+    await gallery.getByRole("button", { name: "Предыдущее фото" }).click();
+    await expect(gallery.getByRole("status", { name: "Загрузка изображения" })).toBeHidden();
+    await gallery.getByRole("button", { name: "Следующее фото" }).click();
+  } finally {
+    releaseNext();
+  }
+  await expect.poll(() => active.evaluate((image: HTMLImageElement) => image.naturalHeight)).toBe(480);
+  await expect(gallery.locator(".image-gallery__count")).toHaveText("2 / 5");
+  await gallery.getByRole("button", { name: "Открыть изображение 2 из 5" }).click();
+  await expect(page.getByRole("dialog", { name: "Просмотр изображения" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Просмотр изображения" })).toBeHidden();
+  await gallery.getByRole("button", { name: "Следующее фото" }).click();
+  await expect(gallery.getByRole("status").filter({ hasText: "Не удалось загрузить изображение" })).toBeVisible();
+  await expect(active).toHaveAttribute("src", photos[1]!);
+  await gallery.getByRole("button", { name: "Следующее фото" }).click();
+  await expect(gallery.locator(".image-gallery__count")).toHaveText("4 / 5");
+});
+
+test("feed uses responsive photo and avatar URLs and the gallery opens the original", async ({ page }, info) => {
+  test.skip(!info.project.use.hasTouch);
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const avatarUrl = `/uploads/${"a".repeat(32)}-a3-512.webp`;
+  const photo = `/uploads/${"b".repeat(32)}-p3-1600.webp`;
+  const damaged = `/uploads/${"c".repeat(32)}-p1-1600.webp`;
+  const photos = [photo, damaged, ...Array.from({ length: 3 }, (_, i) => `/uploads/${(i + 1).toString(16).repeat(32)}.webp`)];
+  await page.route("**/api/posts?*", route => route.fulfill({
+    json: { items: [{ ...posts[0]!, author: { ...posts[0]!.author, avatarUrl }, imageUrls: photos }], nextCursor: null },
+  }));
+  await page.route(url => url.pathname.startsWith("/uploads/"), route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === damaged && url.searchParams.has("w")) {
+      return route.fulfill({ contentType: "image/webp", body: "invalid WebP" });
+    }
+    const width = Number(url.searchParams.get("w")) || 1600;
+    return route.fulfill({
+      contentType: "image/svg+xml",
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${width / 2}"><rect width="100%" height="100%" fill="teal"/></svg>`,
+    });
+  });
+  await page.goto(origin);
+  const card = page.locator('[data-post-id="fixture-0"]');
+  const avatar = card.locator("img.avatar");
+  const gallery = card.locator(".image-gallery--carousel");
+  await expect.poll(() => avatar.evaluate((img: HTMLImageElement) => img.currentSrc)).toContain(avatarUrl + "?w=96");
+  const displayed = gallery.locator(".image-gallery__item:not([hidden]) img");
+  await expect.poll(() => displayed.evaluate((img: HTMLImageElement) => img.currentSrc)).toContain(photo + "?w=640");
+  await gallery.getByRole("button", { name: "Открыть изображение 1 из 5" }).click();
+  const original = card.locator("dialog.image-viewer img");
+  await expect.poll(() => original.evaluate((img: HTMLImageElement) => img.currentSrc)).toContain(photo + "?direct=1");
+  await expect(original).not.toHaveAttribute("srcset", /.+/);
+  await page.keyboard.press("Escape");
+  await gallery.getByRole("button", { name: "Следующее фото" }).click();
+  await expect(gallery.locator(".image-gallery__count")).toHaveText("2 / 5");
+  await expect.poll(() => displayed.evaluate((img: HTMLImageElement) => img.currentSrc)).toBe(origin + damaged);
+  await gallery.getByRole("button", { name: "Следующее фото" }).click();
+  await expect(gallery.locator(".image-gallery__count")).toHaveText("3 / 5");
+  await expect.poll(() => displayed.evaluate((img: HTMLImageElement) => img.currentSrc)).toContain(photos[2]! + "?direct=1");
+});
+
+test("save and apply the viewer's profile font preference", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  let hideProfileFonts: boolean | undefined;
+  await page.route("**/api/auth/refresh", (route) => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, appearance: { font: "consolas" }, hideProfileFonts },
+  } }));
+  await page.route("**/api/users/me/appearance", (route) => {
+    ({ hideProfileFonts } = route.request().postDataJSON());
+    return route.fulfill({ json: { hideProfileFonts } });
+  });
+  await page.route("**/api/users/author", (route) => route.fulfill({ json: {
+    ...posts[0]!.author, createdAt, followerCount: 0, followingCount: 0,
+    profileAppearance: { font: "georgia", primaryColor: "#71368a" },
+  } }));
+
+  const shell = page.locator(".aero-home");
+  const profile = `${origin}/u/author`;
+  const settings = `${origin}/settings`;
+  const checkbox = page.getByRole("checkbox", { name: "Отключать авторские шрифты в чужих профилях" });
+  const save = page.getByRole("button", { name: "Сохранить настройки" });
+  await page.goto(profile);
+  await expect(shell).toHaveCSS("--aero-site-font", /Georgia/);
+
+  await page.goto(settings);
+  await expect(checkbox).not.toBeChecked();
+  await checkbox.check();
+  await save.click();
+  await expect.poll(() => hideProfileFonts).toBe(true);
+  await expect(save).toBeDisabled();
+
+  await page.goto(profile);
+  await expect(shell).toHaveCSS("--aero-chosen-primary", "#71368a");
+  await expect(shell).toHaveCSS("--aero-site-font", /Consolas/);
+  await page.goto(settings);
+  await expect(checkbox).toBeChecked();
+  await checkbox.uncheck();
+  await save.click();
+  await expect.poll(() => hideProfileFonts).toBe(false);
+  await expect(save).toBeDisabled();
+
+  await page.goto(profile);
+  await expect(shell).toHaveCSS("--aero-site-font", /Georgia/);
+});
+
 for (const platform of ["desktop", "Android", "iPhone", "iPadOS"] as const) {
   test(`edit and submit posts, comments and messages with the ${platform} keyboard`, async ({ page }) => {
     const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
@@ -360,7 +688,7 @@ test("publish a multiline comment and retry a pasted photo in a multiline reply"
   const photo = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
   const url = `/uploads/${"a".repeat(32)}.gif`;
   let attempts = 0;
-  await page.route("**/api/uploads", (route) => ++attempts === 1
+  await page.route(url => url.pathname === "/api/uploads", (route) => ++attempts === 1
     ? route.fulfill({ status: 503, json: { error: "Service unavailable" } })
     : route.fulfill({ status: 201, json: { url } }));
   await page.route(`**${url}*`, (route) => route.fulfill({ contentType: "image/gif", body: Buffer.from(photo, "base64") }));
@@ -392,7 +720,10 @@ test("publish a multiline comment and retry a pasted photo in a multiline reply"
     const data = new DataTransfer();
     const bytes = Uint8Array.from(atob(photo), (character) => character.charCodeAt(0));
     data.items.add(new File([bytes], "photo.gif", { type: "image/gif" }));
-    field.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    const paste = new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true });
+    // Firefox creates an empty DataTransfer for script-created clipboard events.
+    Object.defineProperty(paste, "clipboardData", { value: data });
+    field.dispatchEvent(paste);
   }, photo);
   const preview = page.getByRole("img", { name: "Предпросмотр вложения" });
   await expect(preview).toBeVisible();
@@ -414,6 +745,66 @@ test("publish a multiline comment and retry a pasted photo in a multiline reply"
     expect.objectContaining({ content: "Комментарий\nsecond line" }),
     expect.objectContaining({ content: "Ответ\nwith photo", parentId: comments[0]!.id, imageUrls: [url] }),
   ]);
+});
+
+test("comment attachment menu follows the configured theme on the feed and post page", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, appearance: { primaryColor: "#e19a63" } },
+  } }));
+  for (const path of ["/", "/posts/fixture-0"]) {
+    await page.goto(origin + path);
+    if (path === "/") await page.locator(".feed-post").first().getByRole("button", { name: "0 комментариев" }).click();
+    const toggle = page.getByRole("button", { name: "Вложения", exact: true });
+    await toggle.click();
+    const menu = page.locator(".comment-attachment-menu");
+    const photo = menu.getByRole("button", { name: "Фото" });
+    await expect(photo).toBeVisible();
+    await expect(menu.getByRole("button", { name: "Музыка" })).toBeVisible();
+    expect(await menu.evaluate(el => getComputedStyle(el).getPropertyValue("--aero-chosen-primary").trim())).toBe("#e19a63");
+    const themedBackground = await menu.evaluate(el => getComputedStyle(el).backgroundImage);
+    await page.locator(".aero-home").evaluate(el => el.style.setProperty("--aero-chosen-primary", "#349af4"));
+    await expect(menu).not.toHaveCSS("background-image", themedBackground);
+    const [anchor, popup] = await Promise.all([toggle.boundingBox(), menu.boundingBox()]);
+    expect(Math.abs(anchor!.y - (popup!.y + popup!.height) - 4)).toBeLessThan(2);
+    await page.keyboard.press("Escape");
+    await expect(menu).toHaveCount(0);
+  }
+});
+
+test("music picker scrollbar and active track follow the configured theme", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await installMusicFixture(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, appearance: { primaryColor: "#bc76a4" } },
+  } }));
+  const tracks = posts.map(post => post.musicAttachments[0]!);
+  await page.route(url => url.pathname === "/api/music/picker", route => route.fulfill({
+    json: { tracks, nextCursor: null },
+  }));
+  await page.goto(origin);
+  await page.getByRole("textbox", { name: "Написать запись" }).click();
+  await page.getByRole("button", { name: "Прикрепить музыку", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Выбрать музыку" });
+  const scroller = picker.getByLabel("Список музыки");
+  await expect(scroller).toBeVisible();
+  await picker.getByRole("button", { name: "Воспроизвести Тестовый трек", exact: true }).first().click();
+  const playing = picker.locator(".music-page__track--playing");
+  await expect(playing.getByRole("button", { name: "Пауза Тестовый трек" })).toBeVisible();
+
+  const scrollbarColors = (element: Element) => CSS.supports("selector(::-webkit-scrollbar)")
+    ? [getComputedStyle(element, "::-webkit-scrollbar-track").backgroundColor,
+       getComputedStyle(element, "::-webkit-scrollbar-thumb").backgroundImage]
+    : [getComputedStyle(element).scrollbarColor];
+  const scrollbarBefore = await scroller.evaluate(scrollbarColors);
+  expect(scrollbarBefore).not.toContain("auto");
+  const rowBefore = await playing.evaluate(element => getComputedStyle(element).backgroundImage);
+  await page.locator(".aero-home").evaluate(element => element.style.setProperty("--aero-chosen-primary", "#349af4"));
+  const scrollbarAfter = await scroller.evaluate(scrollbarColors);
+  scrollbarBefore.forEach((color, index) => expect(scrollbarAfter[index]).not.toBe(color));
+  await expect(playing).not.toHaveCSS("background-image", rowBefore);
 });
 
 test("grow post and comment drafts and restore their initial height", async ({ page }) => {
@@ -642,8 +1033,8 @@ test("scroll the feed, open comments and follow a post link", async ({ page }, i
   const started = performance.now();
   await page.goto(origin, { waitUntil: "domcontentloaded" });
   const cards = page.locator("article.feed-post");
-  await expect(cards).toHaveCount(posts.length);
-  const first = cards.first();
+  await expect(page.locator(".feed-window")).toHaveAttribute("data-feed-count", String(posts.length));
+  const first = cards.and(page.locator('[data-post-id="fixture-0"]'));
   await expect(first).toBeVisible();
   const avatar = first.locator(".avatar-presence");
   const indicator = avatar.getByRole("img", { name: "Онлайн" });
@@ -714,6 +1105,662 @@ test("scroll the feed, open comments and follow a post link", async ({ page }, i
   expect(runtimeErrors).toEqual([]);
 });
 
+test("scroll deep in the feed without restyling the entire desktop shell", async ({ page }, info) => {
+  test.skip(info.project.use.hasTouch);
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.addInitScript(() => {
+    const metrics = { textMeasurements: 0 };
+    Object.assign(window, { deepFeedMetrics: metrics });
+    const getRect = Element.prototype.getBoundingClientRect;
+    Element.prototype.getBoundingClientRect = function () {
+      if (this.classList.contains("post-body")) metrics.textMeasurements++;
+      return getRect.call(this);
+    };
+  });
+  const longFeed = Array.from({ length: 240 }, (_, index) => ({
+    ...posts[index % posts.length]!,
+    id: `long-fixture-${index}`,
+    author: {
+      ...posts[0]!.author,
+      avatarUrl: index % 2 ? "/bubble-logo.png" : null,
+      avatarFrame: { effect: "pulse", color: "#1177cc", intensity: 3 },
+    },
+    content: index === 239 ? "Строка записи\n".repeat(15) + "Конец длинной записи" : `Тестовая запись ${index}`,
+    musicAttachments: [],
+  }));
+  await page.route("**/api/posts?*", route => route.fulfill({
+    json: { items: longFeed, nextCursor: null },
+  }));
+  await page.goto(origin);
+  await expect(page.locator(".feed-window")).toHaveAttribute("data-feed-count", String(longFeed.length));
+  await expect.poll(() => page.locator("article.feed-post").count()).toBeLessThan(30);
+  const probe = await page.evaluate(async () => {
+    const metrics = (window as Window & { deepFeedMetrics: { textMeasurements: number } }).deepFeedMetrics;
+    const initialMeasurements = metrics.textMeasurements;
+    const shell = document.querySelector<HTMLElement>(".aero-window > .shell")!;
+    const tabs = document.querySelector<HTMLElement>(".feed-tabs")!;
+    const chrome = document.querySelector<HTMLElement>(".aero-window-chrome")!;
+    let writes = 0;
+    const observer = new MutationObserver(records => { writes += records.length; });
+    observer.observe(shell, { attributes: true, attributeFilter: ["style"] });
+    const samples = [];
+    try {
+      for (const fraction of [0.1, 0.75]) {
+        window.scrollTo(0, document.documentElement.scrollHeight * fraction);
+        const initialY = window.scrollY;
+        const intervals: number[] = [];
+        await new Promise<void>(resolve => {
+          let start = 0;
+          let previous = 0;
+          function step(now: number) {
+            if (previous) intervals.push(now - previous);
+            previous = now;
+            start ||= now;
+            window.scrollTo(0, initialY + (now - start) * 2);
+            if (now - start < 1000) requestAnimationFrame(step);
+            else resolve();
+          }
+          requestAnimationFrame(step);
+        });
+        intervals.sort((a, b) => a - b);
+        samples.push({ y: window.scrollY, frames: intervals.length, p95: intervals[Math.ceil(intervals.length * 0.95) - 1] });
+      }
+      return {
+        writes,
+        samples,
+        initialMeasurements,
+        textMeasurements: metrics.textMeasurements,
+        stuck: tabs.dataset.stuck,
+        aligned: Math.abs(tabs.getBoundingClientRect().top - chrome.getBoundingClientRect().bottom) < 2,
+      };
+    } finally {
+      observer.disconnect();
+    }
+  });
+  await info.attach("deep-feed-timings", { body: JSON.stringify(probe), contentType: "application/json" });
+  expect(probe.samples[1]!.y).toBeGreaterThan(probe.samples[0]!.y);
+  expect(probe.samples[1]!.frames).toBeGreaterThan(20);
+  expect(probe.writes).toBe(0);
+  expect(probe.textMeasurements).toBeLessThan(longFeed.length / 2);
+  expect(probe.textMeasurements).toBeGreaterThan(0);
+  expect(probe.stuck).toBe("true");
+  expect(probe.aligned).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const last = page.locator('[data-post-id="long-fixture-239"]');
+  await last.scrollIntoViewIfNeeded();
+  // Drive the real pointer in both directions. The hover surface must fade while
+  // the label, icon and hit target stay fully opaque.
+  const hoverSamples = [];
+  for (const control of [page.locator(".left-nav .side-link:not(.active)").first(),
+    last.locator(".post-like"), last.locator(".post-actions button").nth(1),
+    page.getByRole("button", { name: "Уведомления", exact: true }), page.locator(".header .nav-profile"),
+    page.locator(".aero-window-chrome .aero-window-close"),
+    page.getByRole("button", { name: "Выйти", exact: true }).first()]) {
+    await page.mouse.move(0, 0);
+    for (const entering of [true, false]) {
+      await control.evaluate((el, enter) => {
+        el.removeAttribute("data-hover-sample");
+        el.addEventListener(enter ? "pointerenter" : "pointerleave", () => {
+          const values: number[] = [];
+          const times: number[] = [];
+          function sample(t: number) {
+            times.push(t);
+            values.push(Number(getComputedStyle(el, "::before").opacity));
+            if (t - times[0]! < 240) requestAnimationFrame(sample);
+            else el.setAttribute("data-hover-sample", JSON.stringify({ values, times }));
+          }
+          requestAnimationFrame(sample);
+        }, { once: true });
+      }, entering);
+      if (entering) await control.hover();
+      else await page.mouse.move(0, 0);
+      await expect(control).toHaveAttribute("data-hover-sample", /values/);
+      const sample = JSON.parse((await control.getAttribute("data-hover-sample"))!);
+      hoverSamples.push(sample);
+      expect(sample.values.some((v: number) => v > 0 && v < 1)).toBe(true);
+      expect(sample.values.at(-1)).toBe(entering ? 1 : 0);
+      await expect(control).toHaveCSS("opacity", "1");
+    }
+  }
+  await info.attach("deep-hover", { body: JSON.stringify(hoverSamples), contentType: "application/json" });
+  await expect(last.locator(".avatar-presence")).toHaveAttribute("data-pulse-halo", "true");
+  await expect(page.locator("article.feed-post").first().locator(".avatar-presence")).not.toHaveAttribute("data-pulse-halo", "true");
+  expect(await page.locator(".feed-post [data-pulse-halo]").count()).toBeLessThan(20);
+  const halo = last.locator(".avatar-pulse");
+  expect(await halo.evaluate(el => getComputedStyle(el, "::before").animationName)).toBe("avatar-glow-pulse");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  expect(await halo.evaluate(el => getComputedStyle(el, "::before").animationName)).toBe("none");
+  expect(await last.locator(".post-like").evaluate(el => getComputedStyle(el, "::before").transitionDuration)).toBe("0s");
+  await last.getByRole("button", { name: "Читать далее…" }).click();
+  await expect(last.getByText("Конец длинной записи", { exact: false })).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(page.locator("article.feed-post").first().locator(".avatar-presence")).toHaveAttribute("data-pulse-halo", "true");
+  await expect(page.getByRole("tablist", { name: "Лента" })).not.toHaveAttribute("data-stuck", "true");
+});
+
+test("type a comment at both ends of a long desktop feed", async ({ page }, info) => {
+  test.skip(info.project.use.hasTouch);
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const items = Array.from({ length: 240 }, (_, i) => ({ ...posts[0], id: `typing-${i}`, musicAttachments: [] }));
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.route("**/api/posts/typing-*/comments*", route => route.fulfill({ json: [] }));
+  await page.goto(origin);
+  for (const index of [0, 239]) {
+    if (index) await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const card = page.locator(`[data-post-id="typing-${index}"]`);
+    await card.getByRole("button", { name: "0 комментариев" }).click();
+    const field = card.getByRole("textbox", { name: "Написать комментарий" });
+    await field.click();
+    const measurements = await field.evaluateHandle(el => {
+      const frames: number[] = [];
+      let writes = 0;
+      const observer = new MutationObserver(records => { writes += records.length; });
+      observer.observe(el, { attributes: true, attributeFilter: ["style"] });
+      el.addEventListener("keydown", event => {
+        const start = event.timeStamp;
+        requestAnimationFrame(() => frames.push(performance.now() - start));
+      });
+      return () => { observer.disconnect(); return { frames, writes }; };
+    });
+    const text = "Typing a comment with a real keyboard";
+    await field.pressSequentially(text);
+    await expect(field).toHaveValue(text);
+    await field.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    const sample = await measurements.evaluate(read => read());
+    await info.attach(`typing-${index}`, { body: JSON.stringify(sample), contentType: "application/json" });
+    expect(sample.writes).toBe(0);
+    expect(sample.frames).toHaveLength(text.length);
+    await measurements.dispose();
+  }
+});
+
+test("windowed feed keeps an unmeasured legacy photo stable and anchors a stopped reader", async ({ page }, info) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const photo = "/anchor-test/portrait.svg";
+  const release = Promise.withResolvers<void>();
+  const items = Array.from({ length: 60 }, (_, index) => ({
+    ...posts[0]!, id: `anchor-${index}`, content: `Запись ${index}`, musicAttachments: [],
+    imageUrls: index === 8 ? [photo] : [],
+  }));
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.route("**/anchor-test/portrait.svg", async route => {
+    await release.promise;
+    await route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="700"><rect width="100%" height="100%" fill="teal"/></svg>' });
+  });
+  await page.goto(origin);
+  const row = page.locator('[data-feed-row="anchor-9"]');
+  await expect(page.locator(".feed-window")).toBeAttached();
+  await page.evaluate(() => window.scrollTo(0, 1300));
+  await expect(row).toBeAttached();
+  await row.evaluate(element => window.scrollBy(0, element.getBoundingClientRect().top + 8));
+  const portrait = page.locator(`[src$="${photo}"]`);
+  await expect(portrait).toBeAttached();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const samples = row.evaluate(element => new Promise<{ y: number; height: number; scroll: number }[]>(resolve => {
+    const data: { y: number; height: number; scroll: number }[] = [];
+    function sample() {
+      data.push({ y: element.getBoundingClientRect().top, height: element.previousElementSibling!.getBoundingClientRect().height, scroll: window.scrollY });
+      if (data.length < 45) requestAnimationFrame(sample);
+      else resolve(data);
+    }
+    requestAnimationFrame(sample);
+  }));
+  await page.waitForTimeout(100);
+  release.resolve();
+  await expect(portrait).toHaveJSProperty("complete", true);
+  const frames = await samples;
+  await info.attach("stationary-anchor", { body: JSON.stringify({ anchor: "anchor-9", frames }), contentType: "application/json" });
+  expect(Math.max(...frames.map(frame => frame.height)) - Math.min(...frames.map(frame => frame.height))).toBeLessThan(0.5);
+  expect(Math.max(...frames.map(frame => Math.abs(frame.y - frames[0]!.y)))).toBeLessThanOrEqual(2);
+  const legacy = page.locator('[data-feed-row="anchor-8"]');
+  const gallery = legacy.locator(".image-gallery");
+  const reserved = (await gallery.boundingBox())!.height;
+  const y = (await row.boundingBox())!.y;
+  await legacy.locator(".post").evaluate(element => { (element as HTMLElement).style.paddingBottom = "152px"; });
+  await expect.poll(async () => (await legacy.boundingBox())!.height).toBeGreaterThan(frames[0]!.height + 100);
+  expect(Math.abs((await row.boundingBox())!.y - y)).toBeLessThanOrEqual(2);
+  const following = page.locator('[data-feed-row="anchor-10"]');
+  await row.evaluate(element => {
+    const tabs = document.querySelector(".feed-tabs")!.getBoundingClientRect();
+    window.scrollBy(0, element.getBoundingClientRect().top - tabs.bottom + 55);
+  });
+  await expect(following).toBeAttached();
+  const beforeReverse = (await following.boundingBox())!.y;
+  const rowBefore = (await row.boundingBox())!.height;
+  await row.evaluate(element => {
+    window.scrollBy(0, -12);
+    element.querySelector<HTMLElement>(".post")!.style.paddingBottom = "92px";
+  });
+  await expect.poll(async () => (await row.boundingBox())!.height - rowBefore).toBeGreaterThan(60);
+  expect(Math.abs((await following.boundingBox())!.y - beforeReverse - 12)).toBeLessThanOrEqual(2);
+  const position = await page.evaluate(() => window.scrollY);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(legacy).toHaveCount(0);
+  await page.evaluate(y => window.scrollTo(0, y), position);
+  await expect.poll(async () => (await gallery.boundingBox())?.height ?? 0).toBeCloseTo(reserved, 0);
+});
+
+test("windowed feed reserves photo dimensions and keeps media behind sticky controls", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const photo = `/uploads/${"a".repeat(32)}-p0-300-700.png`;
+  const oldPhoto = `/uploads/${"b".repeat(32)}.png`;
+  const release = Promise.withResolvers<void>();
+  const items = Array.from({ length: 60 }, (_, index) => ({
+    ...posts[0]!, id: `reserved-${index}`, content: `Запись ${index}`, musicAttachments: [],
+    imageUrls: index === 0 ? [photo] : index === 4 ? [oldPhoto] : [],
+    imageDimensions: index === 4 ? { [oldPhoto]: { width: 300, height: 700 } } : undefined,
+  }));
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.route(url => url.pathname === photo || url.pathname === oldPhoto, async route => {
+    await release.promise;
+    await route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="700"><rect width="100%" height="100%" fill="teal"/></svg>' });
+  });
+  await page.goto(origin);
+  const row = page.locator('[data-feed-row="reserved-0"]');
+  const gallery = row.locator(".image-gallery");
+  await expect(gallery).toBeVisible();
+  await expect.poll(async () => (await gallery.boundingBox())!.height).toBeCloseTo(540, 0);
+  await gallery.evaluate(element => window.scrollBy(0, element.getBoundingClientRect().top + 20));
+  const picture = gallery.locator("img");
+  await expect(picture).toBeAttached();
+  const before = (await row.boundingBox())!.height;
+  release.resolve();
+  await expect(picture).toHaveJSProperty("naturalHeight", 700);
+  await expect(row.locator(".gallery-image--waiting")).toHaveCount(0);
+  expect((await row.boundingBox())!.height).toBeCloseTo(before, 0);
+  await expect.poll(() => gallery.evaluate(element => {
+    const tabs = document.querySelector(".feed-tabs")!.getBoundingClientRect();
+    const { left, width, top, bottom } = element.getBoundingClientRect();
+    const y = (tabs.top + tabs.bottom) / 2;
+    return top < y && y < bottom && Boolean(document.elementFromPoint(left + width / 2, y)?.closest(".feed-tabs"));
+  })).toBe(true);
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(row).toHaveCount(0);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect.poll(async () => (await gallery.boundingBox())!.height).toBeCloseTo(540, 0);
+  expect((await row.boundingBox())!.height).toBeCloseTo(before, 0);
+  const later = page.locator('[data-feed-row="reserved-4"] .image-gallery');
+  await page.evaluate(() => window.scrollTo(0, 750));
+  await expect.poll(async () => (await later.boundingBox())?.height ?? 0).toBeCloseTo(540, 0);
+  if (page.viewportSize()!.width <= 1100) {
+    await expect(later).toBeAttached();
+    await later.evaluate(element => {
+      const dock = document.querySelector(".bottom-nav")!.getBoundingClientRect();
+      const { top, height } = element.getBoundingClientRect();
+      window.scrollBy(0, top + height / 2 - dock.top);
+    });
+    await expect.poll(() => later.evaluate(element => {
+      const dock = document.querySelector(".bottom-nav")!.getBoundingClientRect();
+      const { left, width, top, bottom } = element.getBoundingClientRect();
+      const y = (dock.top + dock.bottom) / 2;
+      return top < y && y < bottom && Boolean(document.elementFromPoint(left + width / 2, y)?.closest(".bottom-nav"));
+    })).toBe(true);
+  }
+});
+
+test("windowed feed keeps the anchor during continuous scroll and reversal", async ({ page, context, browserName }, info) => {
+  test.skip(browserName !== "chromium", "CDP scroll gestures");
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const items = Array.from({ length: 60 }, (_, index) => {
+    const height = [120, 330, 700][index % 3];
+    const image = index % 2 ? `/uploads/${index.toString(16).padStart(32, "0")}-p0-300-${height}.png` : `/anchor-test/${index}-${height}.svg`;
+    return { ...posts[0]!, id: `continuous-${index}`, content: `Запись ${index}`, musicAttachments: [], imageUrls: [image] };
+  });
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.route(/\/(?:anchor-test|uploads)\//, async route => {
+    // Let cold images finish at different points in an active gesture.
+    const height = Number(/-(\d+)\./.exec(new URL(route.request().url()).pathname)?.[1]);
+    await new Promise(resolve => setTimeout(resolve, height));
+    await route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="${height}"><rect width="100%" height="100%" fill="teal"/></svg>` });
+  });
+  await page.goto(origin);
+  await expect(page.locator(".feed-window")).toBeAttached();
+  await page.evaluate(() => window.scrollTo(0, 1000));
+  const viewport = page.viewportSize()!;
+  const cdp = await context.newCDPSession(page);
+  await page.evaluate(() => {
+    const scrollTo = Element.prototype.scrollTo;
+    const samples: { anchor?: string; scroll: number; correction: number; residual: number; mounted: number }[] = [];
+    let anchor: HTMLElement | null = null;
+    let previousY = 0;
+    let previousScroll = window.scrollY;
+    let correction = 0;
+    let frame = 0;
+    Element.prototype.scrollTo = function (...args: [ScrollToOptions]) {
+      const before = window.scrollY;
+      scrollTo.apply(this, args);
+      if (this === document.scrollingElement) correction += window.scrollY - before;
+    };
+    const observe = () => {
+      const scroll = window.scrollY;
+      const residual = anchor?.isConnected ? anchor.getBoundingClientRect().top - previousY + (scroll - previousScroll) - correction : 0;
+      const rows = [...document.querySelectorAll<HTMLElement>(".feed-window-row")];
+      samples.push({ anchor: anchor?.dataset.feedRow, scroll, correction, residual, mounted: rows.length });
+      anchor = rows.find(row => {
+        const { top, bottom } = row.getBoundingClientRect();
+        return top <= 0 && bottom > 0;
+      }) ?? null;
+      previousY = anchor?.getBoundingClientRect().top ?? 0;
+      previousScroll = scroll;
+      correction = 0;
+      frame = requestAnimationFrame(observe);
+    };
+    frame = requestAnimationFrame(observe);
+    Object.assign(window, { stopFeedProbe: () => {
+      cancelAnimationFrame(frame);
+      Element.prototype.scrollTo = scrollTo;
+      return samples;
+    } });
+  });
+  for (const [distance, speed] of [[-850, 500], [850, 500], [-500, 240], [500, 240]]) {
+    await cdp.send("Input.synthesizeScrollGesture", { x: viewport.width / 2, y: viewport.height / 2, yDistance: distance, speed, gestureSourceType: "mouse", preventFling: true });
+    await page.waitForTimeout(100);
+  }
+  const samples = await page.evaluate(() => (window as unknown as { stopFeedProbe: () => { anchor?: string; scroll: number; correction: number; residual: number; mounted: number }[] }).stopFeedProbe());
+  await info.attach("continuous-anchors", { body: JSON.stringify(samples), contentType: "application/json" });
+  expect(samples.filter(sample => sample.anchor).length).toBeGreaterThan(30);
+  expect(Math.max(...samples.map(sample => sample.scroll)) - Math.min(...samples.map(sample => sample.scroll))).toBeGreaterThan(400);
+  expect(Math.max(...samples.map(sample => Math.abs(sample.residual)))).toBeLessThanOrEqual(2);
+});
+
+test("windowed feed keeps focus, drafts, slides and history across deep scroll", async ({ page }, info) => {
+  test.setTimeout(70_000);
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.addInitScript(() => {
+    const Original = window.ResizeObserver;
+    const metrics = { targets: 0 };
+    Object.assign(window, { feedObserverMetrics: metrics });
+    window.ResizeObserver = class extends Original {
+      private tracked = new Set<Element>();
+      observe(target: Element, options?: ResizeObserverOptions) {
+        if (target.matches(".feed-window, .feed-window-row__content") && !this.tracked.has(target)) {
+          this.tracked.add(target);
+          metrics.targets++;
+        }
+        super.observe(target, options);
+      }
+      unobserve(target: Element) {
+        if (this.tracked.delete(target)) metrics.targets--;
+        super.unobserve(target);
+      }
+      disconnect() {
+        metrics.targets -= this.tracked.size;
+        this.tracked.clear();
+        super.disconnect();
+      }
+    };
+  });
+  const pictures = Array.from({ length: 5 }, (_, index) => `/window-photos/${index}.svg`);
+  const items = Array.from({ length: 240 }, (_, index) => ({
+    ...posts[0]!, id: `window-${index}`, musicAttachments: [],
+    content: index === 0 ? "Длинный текст\n".repeat(17) + "Последняя строка" : `Запись ${index}`,
+    imageUrls: index === 0 ? pictures : [],
+  }));
+  let commentsReads = 0;
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.route("**/api/posts/window-0/comments*", route => {
+    commentsReads++;
+    return route.fulfill({ json: [] });
+  });
+  await page.route("**/api/posts/window-239", route => route.fulfill({ json: items[239] }));
+  await page.route("**/api/users/author", route => route.fulfill({ json: { ...posts[0]!.author, createdAt, bio: "" } }));
+  await page.route("**/api/users/author/posts*", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/window-photos/*.svg", route => {
+    const portrait = route.request().url().endsWith("/1.svg");
+    return route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="320" height="${portrait ? 350 : 180}"><rect width="100%" height="100%" fill="teal"/></svg>` });
+  });
+  await page.goto(origin);
+  const first = page.locator('[data-post-id="window-0"]');
+  const tail = page.locator('[data-post-id="window-239"]');
+  const cards = page.locator(".feed-window article.feed-post");
+  const end = () => page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  const top = () => page.evaluate(() => window.scrollTo(0, 0));
+  await first.getByRole("button", { name: "Читать далее…" }).click();
+  const gallery = first.locator(".image-gallery--carousel");
+  await gallery.getByRole("button", { name: "Следующее фото" }).click();
+  await expect(gallery.locator(".image-gallery__count")).toHaveText("2 / 5");
+  await first.getByRole("button", { name: "0 комментариев" }).click();
+  const field = first.getByRole("textbox", { name: "Написать комментарий" });
+  await field.fill("Черновик переживает прокрутку");
+  await expect(field).toBeFocused();
+  await end();
+  await expect(tail).toBeAttached();
+  await info.attach("tail-geometry-before", { body: JSON.stringify(await tail.evaluate(row => ({
+    top: row.getBoundingClientRect().top, bottom: row.getBoundingClientRect().bottom,
+    viewport: window.innerHeight, offset: window.scrollY, scrollHeight: document.documentElement.scrollHeight,
+  }))), contentType: "application/json" });
+  await expect(tail).toBeInViewport();
+  await expect(field).toBeFocused();
+  await expect.poll(() => cards.count()).toBeLessThan(32);
+  await field.blur();
+  await expect(first).toHaveCount(0);
+  await top();
+  await expect(first.getByText("Последняя строка", { exact: false })).toBeVisible();
+  await expect(gallery.locator(".image-gallery__count")).toHaveText("2 / 5");
+  await expect(field).toHaveValue("Черновик переживает прокрутку");
+  expect(commentsReads).toBe(1);
+
+  await end();
+  await tail.scrollIntoViewIfNeeded();
+  const position = () => tail.evaluate(row => row.getBoundingClientRect().top);
+  const before = await position();
+  await tail.getByRole("link", { name: /^Открыть публикацию/ }).click();
+  await expect(page).toHaveURL(/\/posts\/window-239$/);
+  await expect.poll(() => page.evaluate(() =>
+    (window as Window & { feedObserverMetrics: { targets: number } }).feedObserverMetrics.targets,
+  )).toBe(0);
+  await page.getByRole("link", { name: /Вернуться к ленте/ }).click();
+  await expect(page).toHaveURL(origin + "/");
+  await expect.poll(async () => (await tail.count()) ? Math.abs(await position() - before) : 1000).toBeLessThan(28);
+  const beforeProfile = await position();
+  await tail.getByRole("link", { name: /^Открыть профиль/ }).click();
+  await expect(page).toHaveURL(/\/u\/author$/);
+  await page.goBack();
+  await expect.poll(async () => (await tail.count()) ? Math.abs(await position() - beforeProfile) : 1000).toBeLessThan(28);
+  await info.attach("windowed-feed-mounted", { body: String(await cards.count()), contentType: "text/plain" });
+});
+
+test("post text clamps native lines and retains controls across remount", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const items = Array.from({ length: 60 }, (_, index) => ({
+    ...posts[0]!, id: `cut-${index}`, musicAttachments: [],
+    content: index === 0
+      ? "Первая строка 👩‍💻 https://example.test/visible\n" + "Длинная строка для обрезки\n".repeat(12) + "Последняя строка https://example.test/hidden"
+      : index === 1 ? "Короткий текст 👩‍💻" : "Переносы сохранены. ".repeat(20),
+  }));
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.goto(origin);
+  const first = page.locator('[data-post-id="cut-0"]');
+  const short = page.locator('[data-post-id="cut-1"]');
+  const body = first.locator("p.post-body");
+  const expand = first.getByRole("button", { name: "Читать далее…" });
+  await expect(expand).toBeVisible();
+  expect(await expand.evaluate(el => el.previousElementSibling?.matches("p.post-body"))).toBe(true);
+  await expect(short.getByRole("button", { name: "Читать далее…" })).toHaveCount(0);
+  await expect(body.getByRole("link", { name: "https://example.test/visible" })).toHaveAttribute("tabindex", "0");
+  const hidden = body.getByRole("link", { name: "https://example.test/hidden" });
+  await expect(hidden).toHaveAttribute("tabindex", "-1");
+  const collapsedHeight = (await body.boundingBox())!.height;
+  await expand.click();
+  const collapse = first.getByRole("button", { name: "Свернуть" });
+  await expect(collapse).toHaveAttribute("aria-expanded", "true");
+  await expect(hidden).not.toHaveAttribute("tabindex");
+  expect((await body.boundingBox())!.height).toBeGreaterThan(collapsedHeight);
+  await collapse.blur();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(first).toHaveCount(0);
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await expect(collapse).toBeVisible();
+  await collapse.click();
+  await expect(expand).toBeVisible();
+  await expect.poll(async () => (await body.boundingBox())!.height).toBe(collapsedHeight);
+  await expect(body).toContainText("Первая строка 👩‍💻");
+
+  const wrapping = page.locator('[data-post-id="cut-2"]');
+  const wrapBody = wrapping.locator("p.post-body");
+  const wrapButton = wrapping.getByRole("button", { name: "Читать далее…" });
+  await wrapBody.evaluate(el => { el.style.width = "1000px"; });
+  await expect(wrapButton).toHaveCount(0);
+  await wrapBody.evaluate(el => { el.style.width = "100px"; });
+  await expect(wrapButton).toBeVisible();
+});
+test("windowed feed covers the viewport during a fast touch scroll", async ({ page, context, browserName }, info) => {
+  test.skip(browserName !== "chromium" || !info.project.use.hasTouch);
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const items = Array.from({ length: 240 }, (_, index) => ({
+    ...posts[0]!, id: `touch-${index}`, musicAttachments: [],
+    content: "Тестовая запись для быстрого свайпа. ".repeat(index % 10 + 1),
+  }));
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.goto(origin);
+  await expect(page.locator(".feed-window")).toHaveAttribute("data-feed-count", "240");
+  await page.evaluate(() => window.scrollTo(0, 800));
+  const cdp = await context.newCDPSession(page);
+  try {
+    const start = await page.evaluate(() => window.scrollY);
+    const samples = page.evaluate(async () => {
+      const positions: Array<{ y: number; covered: boolean }> = [];
+      const start = performance.now();
+      while (performance.now() - start < 1100) {
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const viewportMiddle = innerHeight / 2;
+        const rows = [...document.querySelectorAll(".feed-window-row")];
+        positions.push({ y: scrollY, covered: rows.some(row => {
+          const box = row.getBoundingClientRect();
+          return box.top <= viewportMiddle && box.bottom >= viewportMiddle;
+        }) });
+      }
+      return positions;
+    });
+    const touch = (type: "touchStart" | "touchMove" | "touchEnd", y?: number) =>
+      cdp.send("Input.dispatchTouchEvent", { type, touchPoints: y === undefined ? [] : [{ x: 45, y }] });
+    await touch("touchStart", 710);
+    for (const y of [660, 600, 520, 430, 330, 230, 125]) await touch("touchMove", y);
+    await touch("touchEnd");
+    const positions = await samples;
+    await info.attach("touch-coverage", { body: JSON.stringify(positions), contentType: "application/json" });
+    expect(await page.evaluate(() => scrollY) - start).toBeGreaterThan(500);
+    expect(positions.filter((point, index) => !point.covered && index > 0 && !positions[index - 1]!.covered)).toEqual([]);
+  } finally {
+    await cdp.detach();
+  }
+});
+
+test("windowed feed keeps the global audio player across row eviction", async ({ page, browserName }) => {
+  test.skip(browserName === "firefox", "The WAV fixture uses Chromium playback");
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await installMusicFixture(page, origin);
+  const items = Array.from({ length: 240 }, (_, index) => ({
+    ...posts[0]!, id: `audio-window-${index}`,
+    content: `Запись ${index}`, musicAttachments: index === 0 ? posts[0]!.musicAttachments : [],
+  }));
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.goto(origin);
+  const source = page.locator('[data-post-id="audio-window-0"]');
+  const trigger = source.getByRole("button", { name: /^Воспроизвести Тестовый трек/ });
+  await trigger.click();
+  const player = page.getByRole("region", { name: "Музыкальный плеер" });
+  await expect(player).toBeVisible();
+  await page.evaluate(() => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    window.scrollTo(0, document.documentElement.scrollHeight);
+  });
+  await expect(source).toHaveCount(0);
+  const expand = player.getByRole("button", { name: "Развернуть плеер" });
+  if (await expand.isVisible()) await expand.click();
+  await expect(player.getByRole("button", { name: "Пауза", exact: true })).toBeVisible();
+  await expect.poll(() => player.getByRole("slider", { name: "Позиция воспроизведения" }).inputValue().then(Number)).toBeGreaterThan(0);
+});
+
+test("windowed feed retains an engaged video iframe offscreen", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const items = Array.from({ length: 240 }, (_, index) => ({
+    ...posts[0]!, id: `video-window-${index}`, content: index ? `Запись ${index}` : "https://youtu.be/abcdefghijk",
+    musicAttachments: [],
+  }));
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+  let videos = 0;
+  const release = Promise.withResolvers<void>();
+  await page.route("https://www.youtube-nocookie.com/embed/**", route => {
+    videos++;
+    return release.promise.then(() => route.fulfill({ contentType: "text/html", body: '<button type="button">Play fixture</button>' }));
+  });
+  await page.goto(origin);
+  const frame = page.frameLocator('iframe[title="Видео YouTube"]');
+  const slot = page.locator('[data-feed-row="video-window-0"] .link-preview--video');
+  await expect(slot).toBeVisible();
+  const reserved = (await slot.boundingBox())!.height;
+  expect(reserved).toBeGreaterThanOrEqual(202);
+  release.resolve();
+  await frame.getByRole("button", { name: "Play fixture" }).click();
+  expect((await slot.boundingBox())!.height).toBeCloseTo(reserved, 1);
+  await expect.poll(() => page.evaluate(() => document.activeElement?.tagName)).toBe("IFRAME");
+  await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+  await page.locator('[data-post-id="video-window-0"] .post-like').focus();
+  await page.evaluate(() => {
+    (document.activeElement as HTMLElement | null)?.blur();
+    window.scrollTo(0, document.documentElement.scrollHeight);
+  });
+  await expect(page.locator('[data-post-id="video-window-239"]')).toBeInViewport();
+  await expect(frame.getByRole("button", { name: "Play fixture" })).toBeAttached();
+  expect(videos).toBe(1);
+});
+
+test("windowed feed keeps attachment slots through gallery changes and preview errors", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const pictures = Array.from({ length: 5 }, (_, index) => `/uploads/${String(index + 1).repeat(32)}-p0-300-${index === 0 ? 700 : 120}.png`);
+  const items = [
+    { ...posts[0]!, id: "carousel-geometry", imageUrls: pictures, content: "https://example.test/article", musicAttachments: [] },
+    { ...posts[0]!, id: "video-error", imageUrls: [], content: "https://youtu.be/abcdefghijk", musicAttachments: [] },
+  ];
+  await page.route("**/api/posts?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+  const release = Promise.withResolvers<void>();
+  await page.route("**/api/link-preview", async route => {
+    await release.promise;
+    await route.fulfill({ json: { preview: { title: "Заголовок ".repeat(20), description: "Длинное описание ".repeat(30),
+      site: "example.test", image: "/unavailable-preview.png" } } });
+  });
+  await page.route("**/unavailable-preview.png", route => route.fulfill({ status: 404 }));
+  await page.route("**/uploads/*-p0-300-*.png", route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="120"/>',
+  }));
+  const releaseVideo = Promise.withResolvers<void>();
+  await page.route("https://www.youtube-nocookie.com/embed/**", async route => {
+    await releaseVideo.promise;
+    await route.fulfill({ status: 503, body: "Video unavailable", contentType: "text/html" });
+  });
+  await page.goto(origin);
+  const site = page.locator(".link-preview--site");
+  await expect(site).toBeAttached();
+  const siteHeight = (await site.boundingBox())!.height;
+  release.resolve();
+  await expect(site.locator("img")).toBeAttached();
+  expect((await site.boundingBox())!.height).toBeCloseTo(siteHeight, 1);
+  const gallery = page.locator(".image-gallery--carousel");
+  const galleryHeight = (await gallery.boundingBox())!.height;
+  await gallery.getByRole("button", { name: "Следующее фото" }).click();
+  await expect(gallery.locator(".image-gallery__count")).toHaveText("2 / 5");
+  expect((await gallery.boundingBox())!.height).toBeCloseTo(galleryHeight, 1);
+  const video = page.locator(".link-preview--video");
+  await video.scrollIntoViewIfNeeded();
+  const videoHeight = (await video.boundingBox())!.height;
+  releaseVideo.resolve();
+  await expect(video.frameLocator("iframe").getByText("Video unavailable")).toBeVisible();
+  await expect(video.getByRole("link", { name: "Открыть на YouTube" })).toHaveAttribute("href", /youtu\.be/);
+  expect((await video.boundingBox())!.height).toBeCloseTo(videoHeight, 1);
+});
+
 test("resize a post draft from its bottom corner on a touch device", async ({ page }) => {
   test.skip(page.viewportSize()!.width > 1100, "Touch viewport only");
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
@@ -745,15 +1792,289 @@ test("resize a post draft from its bottom corner on a touch device", async ({ pa
   await expect.poll(async () => (await field.boundingBox())!.height).toBeCloseTo(start + 68, 1);
 });
 
+async function mockNotificationSocket(page: Page) {
+  let send: ((event: NotificationNewEvent) => void) | undefined;
+  await page.routeWebSocket("**/socket.io/?**", (socket) => {
+    socket.onMessage((message) => {
+      if (String(message).startsWith("40")) {
+        socket.send('40{"sid":"fixture"}');
+        send = (event) => socket.send(`42${JSON.stringify(["notification:new", event])}`);
+      }
+    });
+    socket.send('0{"sid":"fixture","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}');
+  });
+  return async (event: NotificationNewEvent) => {
+    await expect.poll(() => Boolean(send)).toBe(true);
+    send!(event);
+  };
+}
+
+test("notification toast and header action reconcile unread rows and badges", async ({ page }) => {
+  test.skip(page.viewportSize()!.width <= 767, "Toasts are desktop only");
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const item: NotificationDTO = {
+    id: "event", type: "like", actor: posts[0]!.author, postId: "fixture-0", read: false, createdAt,
+  };
+  const rows = [item, { ...item, id: "another-event", type: "repost" as const }];
+  const writes: ReadNotificationsInput[] = [];
+  await page.route("**/api/notifications?**", (route) => {
+    const type = new URL(route.request().url()).searchParams.get("type");
+    return route.fulfill({ json: { items: rows.filter((row) => !type || row.type === type), nextCursor: null } });
+  });
+  await page.route("**/api/notifications/unread-count", (route) => route.fulfill({ json: { count: rows.filter((row) => !row.read).length } }));
+  await page.route("**/api/notifications/read", (route) => {
+    const body: ReadNotificationsInput = route.request().postDataJSON();
+    writes.push(body);
+    for (const row of rows) {
+      if (body.all || body.items?.some(({ id, createdAt }) => row.id === id && row.createdAt === createdAt)) row.read = true;
+    }
+    return route.fulfill({ status: 204 });
+  });
+  const notify = await mockNotificationSocket(page);
+  await page.goto(origin);
+  const bell = page.getByRole("button", { name: "Уведомления", exact: true });
+  await expect(bell.locator(".badge")).toHaveText("2");
+  await expect(page.locator(".feed-post").first()).toBeVisible();
+  await notify({ notification: item, sound: false });
+  await page.locator(".notification-toast").click({ timeout: 2500 });
+  await expect(page).toHaveURL(/\/posts\/fixture-0$/);
+  await expect(bell.locator(".badge")).toHaveText("1");
+  expect(writes).toEqual([{ items: [{ id: item.id, createdAt }] }]);
+  await bell.click();
+  const popup = page.getByRole("region", { name: "Последние уведомления" });
+  await expect(popup.locator(".notification.unread")).toHaveCount(1);
+  await popup.getByLabel("Категория").selectOption("like");
+  await expect(popup.locator(".notification")).toHaveCount(1);
+  await expect(popup.locator(".notification.unread")).toHaveCount(0);
+  await popup.getByRole("button", { name: "Прочитать все" }).click();
+  await expect(bell.locator(".badge")).toHaveCount(0);
+  await expect(popup).toBeVisible();
+  await popup.getByLabel("Категория").selectOption("");
+  await expect(popup.locator(".notification")).toHaveCount(2);
+  await expect(popup.locator(".notification.unread")).toHaveCount(0);
+  await popup.getByRole("link", { name: "Открыть страницу уведомлений" }).click();
+  await expect(page.locator(".notification")).toHaveCount(2);
+  await expect(page.locator(".notification.unread")).toHaveCount(0);
+  await page.getByRole("button", { name: "Прочитать все" }).click();
+  await expect.poll(() => writes).toEqual([{ items: [{ id: item.id, createdAt }] }, { all: true }, { all: true }]);
+});
+
+test("notification lists and badge agree after a late response and a new event after reading", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const item: NotificationDTO = {
+    id: "first", type: "like", actor: posts[0]!.author, postId: "fixture-0", read: false, createdAt,
+  };
+  const rows = [item];
+  const notify = await mockNotificationSocket(page);
+  let listReads = 0;
+  let releaseFirstRead!: () => void;
+  const firstRead = new Promise<void>((resolve) => { releaseFirstRead = resolve; });
+  await page.route("**/api/notifications?**", async (route) => {
+    const items = rows.map((row) => ({ ...row }));
+    if (++listReads === 1) await firstRead;
+    await route.fulfill({ json: { items, nextCursor: null } });
+  });
+  await page.route("**/api/notifications/unread-count", (route) =>
+    route.fulfill({ json: { count: rows.filter((row) => !row.read).length } }));
+  await page.route("**/api/notifications/read", (route) => {
+    const body: ReadNotificationsInput = route.request().postDataJSON();
+    for (const row of rows) {
+      if (body.items?.some(({ id, createdAt }) => row.id === id && row.createdAt === createdAt)) row.read = true;
+    }
+    return route.fulfill({ status: 204 });
+  });
+
+  await page.goto(`${origin}/notifications`);
+  const bell = page.getByRole("button", { name: "Уведомления", exact: true });
+  const badge = bell.locator(".badge");
+  const unread = page.locator("main .notification.unread");
+  const nav = page.viewportSize()!.width <= 1100 ? page.getByRole("navigation", { name: "Вкладки" }) : page.locator(".left-nav");
+  await expect(badge).toHaveText("1");
+  await expect.poll(() => listReads).toBe(1);
+  const duringFetch = { ...item, id: "during-fetch", createdAt: "2026-11-17T00:00:01Z" };
+  rows.unshift(duringFetch);
+  try {
+    await notify({ notification: duringFetch, sound: false });
+    await expect(badge).toHaveText("2");
+  } finally {
+    releaseFirstRead();
+  }
+  await expect(unread).toHaveCount(2);
+
+  await nav.getByRole("link", { name: "Лента", exact: true }).click();
+  await expect(badge).toHaveCount(0);
+  const afterRead = { ...item, id: "after-read", type: "repost" as const, read: false, createdAt: "2026-11-17T00:00:02Z" };
+  rows.unshift(afterRead);
+  await notify({ notification: afterRead, sound: false });
+  await expect(badge).toHaveText("1");
+  await nav.getByRole("link", { name: /^Уведомления/ }).click();
+  await expect(page.locator("main .notification")).toHaveCount(3);
+  await expect(unread).toHaveCount(1);
+  await expect(unread).toContainText("поделился вашей записью");
+  await bell.click();
+  const popupUnread = page.locator(".notification-popup .notification.unread");
+  await expect(popupUnread).toHaveCount(1);
+  await expect(popupUnread).toContainText("поделился вашей записью");
+});
+
+for (const exit of ["notification row", "header notification", "toast", "browser Back"] as const) {
+  test(`notification page keeps items unread until leaving via ${exit}`, async ({ page }) => {
+    test.skip(exit === "toast" && page.viewportSize()!.width <= 767, "Toasts are desktop only");
+    const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+    await installFixtures(page, origin);
+    const rows: NotificationDTO[] = ["first", "second", "unloaded"].map((id) => ({
+      id, type: "like", actor: posts[0]!.author, postId: "fixture-0", read: false, createdAt,
+    }));
+    const notify = exit === "toast" ? await mockNotificationSocket(page) : undefined;
+    const writes: ReadNotificationsInput[] = [];
+    await page.route("**/api/notifications?**", (route) => route.fulfill({ json: { items: rows.slice(0, 2), nextCursor: null } }));
+    await page.route("**/api/notifications/unread-count", (route) =>
+      route.fulfill({ json: { count: rows.filter((row) => !row.read).length } }));
+    await page.route("**/api/notifications/read", (route) => {
+      const body: ReadNotificationsInput = route.request().postDataJSON();
+      writes.push(body);
+      for (const row of rows) {
+        if (body.items?.some((item) => item.id === row.id && item.createdAt === row.createdAt)) row.read = true;
+      }
+      return route.fulfill({ status: 204 });
+    });
+
+    await page.goto(origin);
+    const bell = page.getByRole("button", { name: "Уведомления", exact: true });
+    const popup = page.getByRole("region", { name: "Последние уведомления" });
+    await expect(bell.locator(".badge")).toHaveText("3");
+    await bell.click();
+    await expect(popup.locator(".notification.unread")).toHaveCount(2);
+    const mobile = page.viewportSize()!.width <= 1100;
+    const nav = mobile ? page.getByRole("navigation", { name: "Вкладки" }) : page.locator(".left-nav");
+    if (exit !== "browser Back") {
+      await popup.getByRole("link", { name: "Открыть страницу уведомлений" }).click();
+    } else {
+      await nav.getByRole("link", { name: /^Уведомления/ }).click();
+    }
+    await expect(page).toHaveURL(/\/notifications$/);
+    await expect(popup).toBeHidden();
+    await expect(page.locator("main .notification.unread")).toHaveCount(2);
+    await bell.click();
+    await expect(popup.locator(".notification.unread")).toHaveCount(2);
+    await bell.click();
+    await expect(popup).toBeHidden();
+    await expect(bell.locator(".badge")).toHaveText("3");
+    expect(writes).toEqual([]);
+
+    if (exit === "notification row") {
+      await page.locator("main .notification-target").first().click();
+    } else if (exit === "header notification") {
+      await bell.click();
+      await popup.locator(".notification-target").first().click();
+    } else if (exit === "toast") {
+      await notify!({ notification: rows[0], sound: false });
+      await page.locator(".notification-toast").click({ timeout: 2500 });
+    } else {
+      await page.goBack();
+      await expect(page).toHaveURL(origin + "/");
+      await expect(bell.locator(".badge")).toHaveText("1");
+      expect(writes).toEqual([{ items: [{ id: "first", createdAt }, { id: "second", createdAt }] }]);
+      return;
+    }
+
+    await expect(page).toHaveURL(/\/posts\/fixture-0$/);
+    await expect(bell.locator(".badge")).toHaveText("2");
+    expect(writes).toEqual([{ items: [{ id: "first", createdAt }] }]);
+    await nav.getByRole("link", { name: /^Уведомления/ }).click();
+    await expect(page.locator("main .notification.unread")).toHaveCount(1);
+    await page.goBack();
+    await expect(page).toHaveURL(/\/posts\/fixture-0$/);
+    await expect(bell.locator(".badge")).toHaveText("1");
+    expect(writes).toEqual([{ items: [{ id: "first", createdAt }] }, { items: [{ id: "second", createdAt }] }]);
+  });
+}
+
+test("notification navigation resets scroll and preserves comment links and community return", async ({ page }) => {
+  const mobile = page.viewportSize()!.width <= 1100;
+  if (mobile) {
+    // Exercise Bubble's Firefox Android scroll container even in a desktop browser.
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Android 15; Mobile; rv:149.0) Gecko/149.0 Firefox/149.0" });
+    });
+  }
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const items: NotificationDTO[] = Array.from({ length: 30 }, (_, index) => ({
+    id: `event-${index}`, type: "repost", actor: posts[0]!.author, postId: "fixture-0", commentId: "comment-19",
+    read: true, createdAt,
+  }));
+  const comments: CommentDTO[] = Array.from({ length: 20 }, (_, index) => ({
+    id: `comment-${index}`, postId: "fixture-0", author: viewer, content: `Комментарий ${index}`,
+    parentId: null, likeCount: 0, likedByMe: false, replyCount: 0, createdAt,
+  }));
+  await page.route("**/api/notifications?**", (route) => route.fulfill({ json: { items, nextCursor: null } }));
+  await page.route("**/api/users/author", (route) => route.fulfill({ json: { ...viewer, ...posts[0]!.author } }));
+  await page.route("**/api/users/author/posts", (route) => route.fulfill({ json: { items: posts, nextCursor: null } }));
+  await page.route("**/api/posts/fixture-0/comments?**", (route) => route.fulfill({ json: comments }));
+  await page.goto(origin);
+  const scroller = page.locator(mobile ? "[data-aero-contained-scroll] > .aero-window" : "html");
+  const scrollTop = () => scroller.evaluate((element) => element.scrollTop);
+  const scroll = () => scroller.evaluate((element) => element.scrollTo({ top: 600, behavior: "instant" }));
+  await expect(page.locator(".feed-post").first()).toBeVisible();
+  await scroll();
+  await expect.poll(scrollTop).toBeGreaterThan(400);
+  const nav = mobile ? page.getByRole("navigation", { name: "Вкладки" }) : page.locator(".left-nav");
+  await nav.getByRole("link", { name: "Уведомления", exact: true }).click();
+  await expect(page.locator(".notification")).toHaveCount(30);
+  await expect.poll(scrollTop).toBe(0);
+  await scroll();
+  await expect.poll(scrollTop).toBeGreaterThan(400);
+  await page.locator(".notification-actor").nth(12).click();
+  await expect(page).toHaveURL(/\/u\/author$/);
+  await expect(page.locator(".profile")).toBeVisible();
+  await expect.poll(scrollTop).toBe(0);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/notifications$/);
+  await page.getByRole("link", { name: /поделился вашим комментарием/ }).nth(12).click();
+  await expect(page).toHaveURL(/\?comment=comment-19#comment-comment-19$/);
+  await expect(page.locator(".repost-linked-comment")).toBeVisible();
+  await expect.poll(scrollTop).toBeGreaterThan(0);
+
+  const group = { id: "group", slug: "group", name: "Тестовое сообщество", createdAt, description: "",
+    memberCount: 1, joinedByMe: true, myRole: "owner", permissions: DEFAULT_COMMUNITY_PERMISSIONS,
+    actions: { publish: true, editAppearance: true, manageMembers: true } };
+  await page.route("**/api/communities/group", (route) => route.fulfill({ json: group }));
+  await page.route("**/api/communities/group/team", (route) => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/communities/group/posts", (route) => route.fulfill({ json: { items: posts, nextCursor: null } }));
+  await page.route("**/api/posts/fixture-4", (route) => route.fulfill({ json: posts[4] }));
+  await page.goto(`${origin}/c/group`);
+  const card = page.locator('[data-post-id="fixture-4"]');
+  const postLink = card.locator(".feed-post-time");
+  await postLink.scrollIntoViewIfNeeded();
+  await expect.poll(scrollTop).toBeGreaterThan(0);
+  const cardTop = () => card.evaluate((element) => Math.round(element.getBoundingClientRect().top));
+  const savedTop = await cardTop();
+  await postLink.click();
+  await expect(page).toHaveURL(/\/posts\/fixture-4$/);
+  await page.getByRole("link", { name: /Вернуться в сообщество/ }).click();
+  await expect(page).toHaveURL(/\/c\/group$/);
+  await expect.poll(async () => Math.abs(await cardTop() - savedTop)).toBeLessThanOrEqual(5);
+});
+
 test("notification actor and event have independent links and type icons", async ({ page, browserName }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
-  await page.route("**/api/notifications?**", (route) => route.fulfill({ json: { items: [{ id: "event", type: "comment", actor: { id: "author", username: "author", displayName: "Автор" }, postId: "fixture-0", read: false, createdAt }], nextCursor: null } }));
+  const actor = { id: "author", username: "author", displayName: "Автор" };
+  const items: NotificationDTO[] = [
+    { id: "event", type: "comment", actor, postId: "fixture-0", read: false, createdAt },
+    { id: "public-repost", type: "repost", actor, postId: "fixture-0", repostedComment: true, read: true, createdAt },
+  ];
+  await page.route("**/api/notifications?**", (route) => route.fulfill({ json: { items, nextCursor: null } }));
   await page.goto(`${origin}/notifications`);
   const row = page.locator(".notification").first();
   await expect(row.getByRole("link", { name: "Автор", exact: true })).toHaveAttribute("href", "/u/author");
   await expect(row.locator(".notification-target")).toHaveAttribute("href", "/posts/fixture-0");
   await expect(row.locator(".notification-type--comment")).toBeVisible();
+  const repostLink = page.getByRole("link", { name: "Автор поделился вашим комментарием" });
+  await expect(repostLink).toHaveAttribute("href", "/posts/fixture-0");
 
   const viewport = page.viewportSize()!;
   if (viewport.width <= 1100) {
@@ -790,6 +2111,9 @@ test("notification actor and event have independent links and type icons", async
     await expect(page.getByLabel("Основная навигация").getByRole("link", { name: "Уведомления", exact: true })).toHaveAttribute("href", "/notifications");
   }
 
+  if (viewport.width <= 1100) await page.keyboard.press("Escape");
+  await repostLink.click();
+  await expect(page).toHaveURL(/\/posts\/fixture-0$/);
   await page.goto(`${origin}/settings?tab=notifications`);
   const settingsTab = page.getByRole("tab", { name: "Уведомления", exact: true });
   await expect(settingsTab).toHaveAttribute("aria-selected", "true");
@@ -819,6 +2143,83 @@ test("post action menu stays above the next card", async ({ page }) => {
   await expect(card.getByRole("button", { name: "Действия с записью" })).toBeVisible();
 });
 
+for (const tab of ["Подписки", "Все записи"]) {
+  test(`returning from a notification restores the ${tab} feed and scroll position`, async ({ page, browserName }) => {
+    const contained = page.viewportSize()!.width <= 1100 && browserName === "firefox";
+    if (contained) {
+      await page.addInitScript(() => {
+        Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Android 15; Mobile; rv:149.0) Gecko/149.0 Firefox/149.0" });
+      });
+    }
+    const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+    await installFixtures(page, origin);
+    await page.route("**/api/posts?*", (route) => {
+      const { searchParams } = new URL(route.request().url());
+      const offset = searchParams.get("feed") === "all" ? 24 : 0;
+      const next = searchParams.has("cursor");
+      const feedPosts = posts.slice(offset + (next ? 12 : 0), offset + (next ? 24 : 12))
+        .map((post) => ({ ...post, content: post.content.split(" https:")[0], musicAttachments: [] }));
+      return route.fulfill({ json: { items: feedPosts, nextCursor: next ? null : "next" } });
+    });
+    const item: NotificationDTO = {
+      id: "event", type: "like", actor: posts[0]!.author, postId: "fixture-0", read: true, createdAt,
+    };
+    await page.route("**/api/notifications?**", (route) => route.fulfill({ json: { items: [item], nextCursor: null } }));
+    await page.goto(origin);
+    const feedTab = page.getByRole("tab", { name: tab });
+    if (tab === "Все записи") await feedTab.click();
+    const scroller = page.locator(contained ? "[data-aero-contained-scroll] > .aero-window" : "html");
+    const scrollTop = () => scroller.evaluate((element) => element.scrollTop);
+    const cards = page.locator("article.feed-post");
+    await expect(cards.first()).toBeVisible();
+    const feedWindow = page.locator(".feed-window");
+    const windowed = await feedWindow.count() > 0;
+    const expectBothPages = async () => {
+      if (windowed) {
+        await expect(feedWindow).toHaveAttribute("data-feed-count", "24");
+      } else {
+        await expect(cards).toHaveCount(24);
+      }
+    };
+    await scroller.evaluate((element) => element.scrollTo({ top: element.scrollHeight, behavior: "instant" }));
+    await expectBothPages();
+    const card = page.locator(`[data-post-id="fixture-${tab === "Все записи" ? 39 : 15}"]`);
+    await card.scrollIntoViewIfNeeded();
+    // Let the window measure newly mounted rows and save the visit before sampling the anchor.
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const before = await scrollTop();
+    expect(before).toBeGreaterThan(1000);
+    const anchor = await cards.evaluateAll((elements) => {
+      const top = document.querySelector(".aero-window-chrome")!.getBoundingClientRect().bottom;
+      const firstVisible = elements.find((element) => element.getBoundingClientRect().bottom > top)!;
+      return { id: firstVisible.getAttribute("data-post-id"), top: firstVisible.getBoundingClientRect().top };
+    });
+    await page.getByRole("button", { name: "Уведомления", exact: true }).click();
+    expect(await scrollTop(), "opening the notification menu keeps the feed in place").toBe(before);
+    await page.locator(".notification-popup .notification-target").click();
+    await expect(page).toHaveURL(/\/posts\/fixture-0$/);
+    if (tab === "Все записи") await expect(page.locator("main .post-head")).toHaveCount(1);
+    await page.goBack();
+    const restoredCard = page.locator(`[data-post-id="${anchor.id}"]`);
+    const expectRestoredFeed = async (control: string) => {
+      await expect(feedTab).toHaveAttribute("aria-selected", "true");
+      await expectBothPages();
+      // Offscreen cards can use estimated heights, so compare the content position.
+      await expect.poll(async () => {
+        const bounds = await restoredCard.boundingBox();
+        return bounds ? Math.abs(bounds.y - anchor.top) : Infinity;
+      }, { message: control }).toBeLessThanOrEqual(2);
+      await expect.poll(scrollTop).toBeGreaterThan(1000);
+    };
+    await expectRestoredFeed("Browser Back restores the visible card");
+    await page.goForward();
+    await expect(page).toHaveURL(/\/posts\/fixture-0$/);
+    await page.getByRole("link", { name: "← Вернуться к ленте" }).click();
+    await expect(page).toHaveURL(origin + "/");
+    await expectRestoredFeed("Return link restores the visible card");
+  });
+}
+
 test("feed navigation jumps to the top and refreshes only the first page", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -833,11 +2234,11 @@ test("feed navigation jumps to the top and refreshes only the first page", async
   });
   await page.goto(origin);
   const tab = page.getByRole("tab", { name: "Все записи" });
-  const cards = page.locator("article.feed-post");
+  const feedWindow = page.locator(".feed-window");
   await tab.click();
-  await expect(cards).toHaveCount(12);
+  await expect(feedWindow).toHaveAttribute("data-feed-count", "12");
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-  await expect(cards).toHaveCount(24);
+  await expect(feedWindow).toHaveAttribute("data-feed-count", "24");
 
   const feedLink = page.getByRole("link", { name: "Лента", exact: true }).filter({ visible: true });
   const requestCount = requests.length;
@@ -847,7 +2248,7 @@ test("feed navigation jumps to the top and refreshes only the first page", async
     return window.scrollY;
   })).toBe(0);
   await expect.poll(() => requests.slice(requestCount)).toEqual(["all:first"]);
-  await expect(cards).toHaveCount(12);
+  await expect(feedWindow).toHaveAttribute("data-feed-count", "12");
   await expect(tab).toHaveAttribute("aria-selected", "true");
 
   expect(await tab.evaluate((button: HTMLButtonElement) => {
@@ -856,10 +2257,37 @@ test("feed navigation jumps to the top and refreshes only the first page", async
     return window.scrollY;
   })).toBe(0);
   await expect.poll(() => requests.slice(requestCount)).toEqual(["all:first", "all:first"]);
+
+  const following = page.getByRole("tab", { name: "Подписки" });
+  await following.click();
+  await expect(feedWindow).toHaveAttribute("data-feed-count", "12");
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect(feedWindow).toHaveAttribute("data-feed-count", "24");
+  await Promise.all([
+    page.waitForResponse((response) => response.url().endsWith("/api/posts?feed=all") && response.ok()),
+    tab.click(),
+  ]);
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  await page.evaluate(() => {
+    const now = Date.now;
+    Date.now = () => now() + 61_000;
+  });
+  const warmSwitchRequests = requests.length;
+  const firstRenderCount = await following.evaluate((button: HTMLButtonElement) => new Promise<number>((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (button.getAttribute("aria-selected") !== "true") return;
+      observer.disconnect();
+      resolve(Number(document.querySelector(".feed-window")?.getAttribute("data-feed-count")));
+    });
+    observer.observe(document.getElementById("main")!, { attributes: true, childList: true, subtree: true });
+    button.click();
+  }));
+  expect(firstRenderCount).toBe(12);
+  await expect.poll(() => requests.slice(warmSwitchRequests)).toEqual(["following:first"]);
 });
 
-test("Firefox keeps the Aero title bar stable while the feed scrolls", async ({ page, browserName }, info) => {
-  test.skip(browserName !== "firefox");
+test("the Aero title bar stays stable while the feed scrolls", async ({ page, browserName }, info) => {
+  test.skip(browserName !== "firefox" && info.project.use.hasTouch);
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
   await page.goto(origin);
@@ -896,7 +2324,7 @@ test("Firefox keeps the Aero title bar stable while the feed scrolls", async ({ 
     const changed = scrolled.filter((channel, index) => Math.abs(channel - atTop[index]!) > 12);
     expect(changed.length / atTop.length, `title bar after scrolling ${delta}px`).toBeLessThan(0.01);
   }
-  await info.attach("firefox-scrolled-header", { body: await page.screenshot(), contentType: "image/png" });
+  await info.attach("scrolled-header", { body: await page.screenshot(), contentType: "image/png" });
 });
 
 for (const failure of ["offline", "rate-limited", "unavailable"] as const) {
@@ -987,7 +2415,7 @@ test("ordinary API failure stays on the page without reloading", async ({ page }
   expect(navigations).toBe(1);
 });
 
-async function installMusicFixture(page: Page, origin: string) {
+function fixtureWav() {
   // The real audio element plays a fixture signal with no network or media dependencies.
   const frameCount = 8000 * 30;
   const wav = Buffer.alloc(44 + frameCount, 128);
@@ -995,23 +2423,199 @@ async function installMusicFixture(page: Page, origin: string) {
   wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
   wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(8000, 28);
   wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write("data", 36); wav.writeUInt32LE(frameCount, 40);
-  await page.route(/\/api\/music\/track-[012]\/play$/, (route) => route.fulfill({ json: { url: `${origin}/fixture.wav` } }));
+  return wav;
+}
+
+test("music upload preserves multiple jobs through reload and updates each card", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/server-fundraiser", route => route.fulfill({
+    json: { title: "Оплата серверов на месяц", current: 4364, target: 2700, updatedAt: createdAt },
+  }));
+  const jobs = new Map<string, MusicUploadJob>();
+  const tickets = new Map<string, MusicUploadJob>();
+  const signed = Promise.withResolvers<void>();
+  const put = Promise.withResolvers<void>();
+  const confirm = Promise.withResolvers<void>();
+  await page.addInitScript(() => {
+    const send = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function (body) {
+      send.call(this, body);
+      if (body instanceof File) this.upload.dispatchEvent(new ProgressEvent("progress", { lengthComputable: true, loaded: 37, total: 100 }));
+    };
+  });
+  await page.route("**/api/music/uploads/sign", async route => {
+    await signed.promise;
+    const id = "0123456789abcdef0123456" + tickets.size;
+    const { title, artist } = route.request().postDataJSON();
+    tickets.set(id, { id, title, artist, stage: "queued" });
+    return route.fulfill({ json: { uploadId: id, url: origin + "/fixture-upload" } });
+  });
+  await page.route("**/fixture-upload", async route => {
+    await put.promise;
+    return route.fulfill({ status: 200, body: "" });
+  });
+  await page.route("**/api/music/uploads/complete", async route => {
+    const { background, uploadId } = route.request().postDataJSON();
+    expect(background).toBe(true);
+    await confirm.promise;
+    jobs.set(uploadId, tickets.get(uploadId)!);
+    return route.fulfill({ status: 202, json: { processing: true } });
+  });
+  await page.route("**/api/music/uploads", route => route.fulfill({ json: [...jobs.values()] }));
+  const track = { ...posts[0]!.musicAttachments[0], title: "Song", artist: "Artist" };
+  let published = false;
+  await page.route(url => url.pathname === "/api/music/picker", route => route.fulfill({
+    json: { tracks: published ? [track] : [], nextCursor: null },
+  }));
+  await page.goto(origin + "/music");
+  const dialog = page.getByRole("dialog");
+  const start = async (title: string) => {
+    await page.getByRole("button", { name: "Загрузить музыку", exact: true }).click();
+    await dialog.getByLabel("Аудиофайл").setInputFiles({ name: `Artist - ${title}.wav`, mimeType: "audio/wav", buffer: fixtureWav() });
+    await dialog.getByRole("button", { name: "Загрузить", exact: true }).click();
+  };
+  await start("Song");
+  const transferBar = dialog.getByRole("progressbar", { name: "Общий прогресс загрузки" });
+  await expect(dialog.getByText("Подготовка загрузки…")).toBeVisible();
+  await expect(transferBar).toHaveAttribute("aria-valuenow", "0");
+  signed.resolve();
+  await expect(dialog.getByText("Передача файла — 37%")).toBeVisible();
+  await expect(transferBar).toHaveAttribute("aria-valuenow", "11");
+  await expect(transferBar.locator("span")).toHaveAttribute("style", "width: 11%;");
+  const fundraiserBar = page.locator(".right-rail .server-fundraiser [role=progressbar]");
+  await expect(fundraiserBar).toHaveAttribute("aria-valuenow", "2700");
+  const barStyle = (element: Element) => [getComputedStyle(element).background, getComputedStyle(element).borderRadius,
+    getComputedStyle(element.firstElementChild!).background];
+  expect(await transferBar.evaluate(barStyle)).toEqual(await fundraiserBar.evaluate(barStyle));
+  put.resolve();
+  await expect(dialog.getByText("Сервер проверяет приём файла…")).toBeVisible();
+  await expect(transferBar).toHaveAttribute("aria-valuenow", "30");
+  confirm.resolve();
+  await expect(dialog).toBeHidden();
+  const first = page.getByRole("article", { name: "Artist — Song", exact: true });
+  await expect(first.getByRole("status")).toHaveText("Ожидает обработки");
+  const processingBar = first.getByRole("progressbar", { name: "Общий прогресс загрузки" });
+  await expect(processingBar).toHaveAttribute("aria-valuenow", "40");
+  await expect(first.getByRole("button")).toHaveCount(0);
+  await start("Second");
+  await expect(dialog).toBeHidden();
+  const second = page.getByRole("article", { name: "Artist — Second" });
+  await expect(second.getByRole("status")).toHaveText("Ожидает обработки");
+  const [firstJob, secondJob] = [...jobs.values()];
+  jobs.set(firstJob!.id, { ...firstJob!, stage: "converting", processedSeconds: 17 });
+  await page.reload();
+  await expect(first.getByText("Обработано 0:17 аудио")).toBeVisible();
+  await expect(processingBar).toHaveAttribute("aria-valuenow", "60");
+  await expect(second.getByRole("status")).toHaveText("Ожидает обработки");
+  jobs.set(firstJob!.id, { ...firstJob!, stage: "converting", progressPercent: 42, processedSeconds: 17 });
+  await expect(first.getByText("Конвертация в MP3 — 42%")).toBeVisible();
+  await expect(processingBar).toHaveAttribute("aria-valuenow", "66");
+  jobs.set(firstJob!.id, { ...firstJob!, stage: "validating", progressPercent: 28 });
+  await expect(first.getByText("Проверка готового MP3 — 28%")).toBeVisible();
+  await expect(processingBar).toHaveAttribute("aria-valuenow", "79");
+  jobs.set(firstJob!.id, { ...firstJob!, stage: "saving" });
+  await expect(first.getByText("Сохранение в библиотеку")).toBeVisible();
+  await expect(processingBar).toHaveAttribute("aria-valuenow", "90");
+  jobs.set(firstJob!.id, { ...firstJob!, stage: "retrying", retryReason: "tools_unavailable" });
+  jobs.set(secondJob!.id, { ...secondJob!, stage: "delayed" });
+  await expect(first.getByRole("status")).toContainText("Обработка аудио на сервере временно недоступна");
+  await expect(processingBar).toHaveAttribute("aria-valuenow", "40");
+  await expect(second.getByRole("status")).toContainText("Обработка задерживается");
+  published = true;
+  jobs.delete(firstJob!.id);
+  jobs.set(secondJob!.id, { ...secondJob!, stage: "failed" });
+  await expect(first).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Скачать Song" })).toBeVisible();
+  await expect(second.getByRole("status")).toContainText("Не удалось подготовить MP3");
+  await second.getByRole("button", { name: "Повторить загрузку" }).click();
+  await expect(dialog.locator('input[value="Second"]')).toBeVisible();
+});
+
+async function installMusicFixture(page: Page, origin: string, mp3?: Buffer) {
+  const bytes = mp3 ?? fixtureWav();
+  const name = mp3 ? "fixture.mp3" : "fixture.wav";
+  const contentType = mp3 ? "audio/mpeg" : "audio/wav";
+  await page.route(/\/api\/music\/track-[012]\/play$/, (route) => route.fulfill({ json: { url: `${origin}/${name}` } }));
   await page.route(/\/api\/music\/track-[012]\/library$/, (route) => route.fulfill({ json: { added: false } }));
-  await page.route("**/fixture.wav", (route) => {
+  await page.route(url => url.pathname === `/${name}`, (route) => {
+    if (new URL(route.request().url()).searchParams.has("download")) {
+      return route.fulfill({ contentType, body: bytes, headers: { "Content-Disposition": 'attachment; filename="Artist - Song.mp3"' } });
+    }
     const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? "");
     const headers = { "Accept-Ranges": "bytes" };
-    if (!range) return route.fulfill({ contentType: "audio/wav", headers, body: wav });
+    if (!range) return route.fulfill({ contentType, headers, body: bytes });
     const start = Number(range[1]);
-    const end = range[2] ? Math.min(Number(range[2]), wav.length - 1) : wav.length - 1;
-    if (start > end) return route.fulfill({ status: 416, headers: { ...headers, "Content-Range": `bytes */${wav.length}` } });
+    const end = range[2] ? Math.min(Number(range[2]), bytes.length - 1) : bytes.length - 1;
+    if (start > end) return route.fulfill({ status: 416, headers: { ...headers, "Content-Range": `bytes */${bytes.length}` } });
     return route.fulfill({
       status: 206,
-      contentType: "audio/wav",
-      headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${wav.length}` },
-      body: wav.subarray(start, end + 1),
+      contentType,
+      headers: { ...headers, "Content-Range": `bytes ${start}-${end}/${bytes.length}` },
+      body: bytes.subarray(start, end + 1),
     });
   });
 }
+
+test("music library plays, seeks and downloads MP3 bytes", async ({ page }) => {
+  const fixture = process.env.BUBBLE_CHECK_MP3_FIXTURE;
+  test.skip(!fixture, "Set BUBBLE_CHECK_MP3_FIXTURE to a local MP3 longer than 30 seconds");
+  const bytes = await readFile(fixture!);
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await installMusicFixture(page, origin, bytes);
+  await page.route("**/api/music/uploads", route => route.fulfill({ json: [] }));
+  const track = { ...posts[0]!.musicAttachments[0], title: "Song", artist: "Artist", duration: 90 };
+  await page.route(url => url.pathname === "/api/music/picker", route => route.fulfill({ json: { tracks: [track], nextCursor: null } }));
+  await page.route("**/api/music/track-0/download", route => route.fulfill({ json: { url: `${origin}/fixture.mp3?download=1` } }));
+  await page.goto(origin + "/music");
+  await page.getByRole("button", { name: "Воспроизвести Song", exact: true }).click();
+  const player = page.getByRole("region", { name: "Музыкальный плеер" });
+  await expect(player.getByRole("button", { name: "Пауза", exact: true })).toBeVisible();
+  const expand = player.getByRole("button", { name: "Развернуть плеер" });
+  if (await expand.isVisible()) await expand.click();
+  const position = player.getByRole("slider", { name: "Позиция воспроизведения" });
+  await expect.poll(() => position.inputValue().then(Number)).toBeGreaterThan(0);
+  const slider = (await position.boundingBox())!;
+  await position.click({ position: { x: slider.width / 3, y: slider.height / 2 } });
+  await expect.poll(() => position.inputValue().then(Number)).toBeGreaterThan(20);
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Скачать Song", exact: true }).click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("Artist - Song.mp3");
+  const downloaded = await readFile(await file.path());
+  expect(downloaded.equals(bytes)).toBe(true);
+});
+
+test("outline the floating music title without filling the glass", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await installMusicFixture(page, origin);
+  await page.route("**/api/auth/refresh", (route) => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, appearance: { primaryColor: "#000000", windowOpacity: 60 } },
+  } }));
+  await page.goto(origin);
+  await page.locator("article.feed-post").first().getByRole("button", { name: /^Воспроизвести Тестовый трек/ }).click();
+  const player = page.getByRole("region", { name: "Музыкальный плеер" });
+  const title = player.locator(".music-player__title");
+  const expand = player.getByRole("button", { name: "Развернуть плеер" });
+  if (page.viewportSize()!.width <= 1100) await expand.click();
+
+  const checkTitle = async () => {
+    await expect(title).toBeVisible();
+    const bar = player.locator(".music-player__extras");
+    const text = title.locator("span");
+    await expect(bar).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    await expect(bar).toHaveCSS("background-image", "none");
+    await expect(text).toHaveCSS("-webkit-text-stroke-width", "1.6px");
+    await expect(text).not.toHaveCSS("text-shadow", "none");
+  };
+  await checkTitle();
+  if (page.viewportSize()!.width > 1100) {
+    await player.getByRole("button", { name: "Свернуть плеер" }).click();
+    await checkTitle();
+  }
+});
 
 test("keep the accented mini-player attached to the mobile navigation", async ({ page }) => {
   const viewport = page.viewportSize()!;

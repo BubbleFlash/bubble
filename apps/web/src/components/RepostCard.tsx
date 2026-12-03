@@ -40,7 +40,7 @@ export default function RepostCard({
       {preview.content && <PostText text={preview.content} />}
       {preview.kind === "post" && (
         <>
-          {preview.imageUrls.length > 0 && <PostImages images={preview.imageUrls} adult={preview.adult} alt={`Изображение пользователя ${displayNameOf(author)}`} />}
+          {preview.imageUrls.length > 0 && <PostImages images={preview.imageUrls} adult={preview.adult} dimensions={preview.imageDimensions} alt={`Изображение пользователя ${displayNameOf(author)}`} />}
           {preview.musicAttachments.length > 0 && (
             guest
               ? preview.musicAttachments.map((track) => <p className="muted" key={track.id}>{track.unavailable ? "Трек недоступен" : `${track.artist} — ${track.title}`}</p>)
