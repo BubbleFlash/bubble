@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { CardsSkeleton } from "../components/Skeleton";
 import Icon from "../components/Icon";
+import FeedPinButton from "../components/FeedPinButton";
 import { useInsights } from "../hooks/useBilling";
 import { useAuth } from "../store/auth";
 
@@ -80,7 +81,7 @@ export default function InsightsPage() {
         <strong>Популярные записи</strong>
         {topPosts.length === 0 && <p className="muted">Опубликуйте запись, чтобы увидеть её статистику.</p>}
         {topPosts.map((p) => (
-          <Link key={p.id} to={`/posts/${p.id}`} className="top-post">
+          <div className="feed-pin-preview" key={p.id}><Link to={`/posts/${p.id}`} className="top-post">
             <span>{p.content || "(запись с изображением)"}</span>
             <span className="muted">
               <span className="metric">
@@ -93,7 +94,7 @@ export default function InsightsPage() {
                 <Icon name="comment" size={16} /> {nf.format(p.comments)}
               </span>
             </span>
-          </Link>
+          </Link>{user?.role === "admin" && <FeedPinButton postId={p.id} />}</div>
         ))}
       </section>
     </>

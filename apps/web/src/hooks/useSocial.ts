@@ -19,6 +19,7 @@ import { api, withQuery } from "../lib/api";
 import { useAuth } from "../store/auth";
 import { readAcrossTabs, sharedStaleTime } from "../lib/tabQueries";
 import { isRealtimeConnected } from "../lib/realtime";
+import { invalidateNotificationQueries } from "../lib/notifications";
 
 export function useProfile(username: string, enabled = Boolean(username), live = false) {
   const { user } = useAuth();
@@ -257,8 +258,8 @@ export function useReadNotifications() {
     },
     onSettled: async () => {
       await Promise.all([
-        qc.invalidateQueries({ queryKey: ["notifications", user?.id] }),
-        qc.invalidateQueries({ queryKey: ["unread-count"] }),
+        invalidateNotificationQueries(qc, { queryKey: ["notifications", user?.id] }),
+        invalidateNotificationQueries(qc, { queryKey: ["unread-count"] }),
       ]);
     },
   });
@@ -271,8 +272,8 @@ export function useReadAllNotifications() {
     mutationFn: () => api<void>("/notifications/read", { method: "POST", body: { all: true } }),
     onSettled: async () => {
       await Promise.all([
-        qc.invalidateQueries({ queryKey: ["notifications", user?.id] }),
-        qc.invalidateQueries({ queryKey: ["unread-count"] }),
+        invalidateNotificationQueries(qc, { queryKey: ["notifications", user?.id] }),
+        invalidateNotificationQueries(qc, { queryKey: ["unread-count"] }),
       ]);
     },
   });

@@ -1,12 +1,13 @@
-import { Navigate, Route, Routes, matchPath, useLocation } from "react-router-dom";
-import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Navigate, Route, Routes, matchPath, useLocation, useNavigationType } from "react-router-dom";
+import { createFeedSession, FeedSessionContext } from "./lib/feedWindow";
+import { Suspense, lazy, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { NotificationDTO } from "@commune/shared";
 import { useAuth } from "./store/auth";
 import { useMusicPlayer } from "./store/music";
 import AeroTitlebar from "./components/AeroTitlebar";
 import Header, { AUTH_PATHS } from "./components/Header";
-import FeedPage from "./pages/FeedPage";
+import FeedPage, { type FeedVisit } from "./pages/FeedPage";
 import VerifyBanner from "./components/VerifyBanner";
 import PwaBanner from "./components/PwaBanner";
 import LeftNav from "./components/LeftNav";
@@ -20,7 +21,10 @@ import { appearanceStyle } from "./lib/appearance";
 import { prefetchLikelyRoutes } from "./lib/prefetch";
 import MusicPlayer from "./components/MusicPlayer";
 import BackToTop from "./components/BackToTop";
+import Snowfall from "./components/Snowfall";
+import GameCatalogDialog from "./components/GameCatalogDialog";
 import { useStickyTabs } from "./hooks/useStickyTabs";
+import { scrollToTop } from "./lib/scrollToTop";
 
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 const PostPage = lazy(() => import("./pages/PostPage"));
@@ -110,19 +114,25 @@ function Protected({ children }: { children: ReactNode }) {
 }
 
 /** "/" shows the feed to members and the public Explore page to everyone else. */
-function Home() {
+function Home({ feedVisits }: { feedVisits?: Map<string, FeedVisit> }) {
   const { user, loading } = useAuth();
+  const { key } = useLocation();
   if (loading) return <PageSkeleton />;
-  return user ? <FeedPage /> : <SiteInfoPage />;
+  return user ? <FeedPage key={`${user.id}/${key}`} visits={feedVisits} /> : <SiteInfoPage />;
 }
 
-function AppRoutes({ onNotificationItems, onNavigateToNotification, onWallpaperPreview, onOpacityPreview }: {
+function AppRoutes({ onNotificationItems, onWallpaperPreview, onOpacityPreview }: {
   onNotificationItems: (items: NotificationDTO[]) => void;
-  onNavigateToNotification: () => void;
   onWallpaperPreview?: (path?: string | null) => void;
   onOpacityPreview?: (value?: number) => void;
 }) {
   const { pathname } = useLocation();
+  const { user } = useAuth();
+  const userId = user?.id;
+  // The unwindowed comparison build needs the regular DOM scroll positions.
+  const feedVisits = useMemo(() => userId && import.meta.env.VITE_FEED_WINDOW === "0" ? new Map<string, FeedVisit>() : undefined, [userId]);
+  const feedSession = useContext(FeedSessionContext);
+  const feedHistory = feedVisits ?? feedSession?.history;
   const { track } = useMusicPlayer();
   return (
     <ErrorBoundary routeKey={pathname} preservePlayback={Boolean(track)}>
@@ -137,10 +147,10 @@ function AppRoutes({ onNotificationItems, onNavigateToNotification, onWallpaperP
         <Route path="/reset-password" element={<SiteInfoPage />} />
         <Route path="/verify-email" element={<SiteInfoPage />} />
         <Route path="/confirm-email-change" element={<SiteInfoPage />} />
-        <Route path="/" element={<Home />} />
+        <Route path="/" element={<Home feedVisits={feedVisits} />} />
         <Route
           path="/posts/:id"
-          element={<PostPage />}
+          element={<PostPage feedReturnKey={Array.from(feedHistory?.keys() ?? []).at(-1)} />}
         />
         <Route
           path="/u/:username/music"
@@ -161,7 +171,7 @@ function AppRoutes({ onNotificationItems, onNavigateToNotification, onWallpaperP
           path="/notifications"
           element={
             <Protected>
-              <NotificationsPage onItems={onNotificationItems} onNavigateToItem={onNavigateToNotification} />
+              <NotificationsPage onItems={onNotificationItems} />
             </Protected>
           }
         />
@@ -251,18 +261,49 @@ function AppRoutes({ onNotificationItems, onNavigateToNotification, onWallpaperP
 
 export default function App() {
   useStickyTabs();
-  const { pathname } = useLocation();
+  const location = useLocation();
+  const { pathname } = location;
+  const navigationType = useNavigationType();
+  const previousLocation = useRef(location);
+  useLayoutEffect(() => {
+    const previous = previousLocation.current;
+    previousLocation.current = location;
+    const { pathname, hash, search, state } = location;
+    if (previous === location || navigationType === "POP" || hash || state?.restoreCommunityScroll) return;
+    if (pathname === "/" && typeof state?.feedHistoryKey === "string") return;
+    if (matchPath("/posts/:id", pathname)) {
+      if (new URLSearchParams(search).get("comment")) return;
+    } else if (pathname === previous.pathname && search !== previous.search) {
+      return;
+    }
+    scrollToTop();
+  }, [location, navigationType]);
   const { user } = useAuth();
+  const feedSession = useMemo(createFeedSession, [user?.id]);
+  const currentFeedSession = useRef(feedSession);
+  const feedSessionMounted = useRef(false);
+  useEffect(() => {
+    currentFeedSession.current = feedSession;
+    feedSessionMounted.current = true;
+    return () => {
+      feedSessionMounted.current = false;
+      // Development StrictMode immediately re-runs this effect for the same session.
+      queueMicrotask(() => {
+        if (!feedSessionMounted.current || currentFeedSession.current !== feedSession) feedSession.dispose();
+      });
+    };
+  }, [feedSession]);
   const onNotificationsPage = Boolean(matchPath("/notifications", pathname));
+  const openedNotification = navigationType !== "POP" && location.state?.fromNotification === true;
   const notificationVisit = useRef<string>();
   const { remember, finish } = useNotificationReadSession();
   const userId = user?.id;
   useLayoutEffect(() => {
     const previousUser = notificationVisit.current;
     if (previousUser && previousUser !== userId) finish([]);
-    else if (previousUser && !onNotificationsPage) finish();
+    else if (previousUser && !onNotificationsPage) finish(openedNotification ? [] : undefined);
     notificationVisit.current = onNotificationsPage ? userId : undefined;
-  }, [onNotificationsPage, userId, finish]);
+  }, [onNotificationsPage, openedNotification, userId, finish]);
   useEffect(() => {
     if (!onNotificationsPage || !userId) return;
     const leave = () => finish();
@@ -275,6 +316,7 @@ export default function App() {
   const [wallpaperPreview, setWallpaperPreview] = useState<string | null>();
   const [opacityPreview, setOpacityPreview] = useState<number>();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [gamesTrigger, setGamesTrigger] = useState<HTMLButtonElement | null>(null);
   const homeRef = useRef<HTMLDivElement>(null);
   const chromeRef = useRef<HTMLDivElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
@@ -284,7 +326,7 @@ export default function App() {
   const { data: profile, isError: profileError } = useProfile(profileName ?? "", visitingProfile);
   const profileTheme = visitingProfile && !profileError ? profile?.profileAppearance : undefined;
   const appearance = profileTheme ?? user?.appearance;
-  const fontFamily = useStoredFont(appearance?.font);
+  const fontFamily = useStoredFont(user?.hideProfileFonts ? user.appearance?.font : appearance?.font);
   const preview = pathname === "/settings" ? wallpaperPreview : undefined;
   const localWallpaper = preview?.startsWith("blob:") ? preview : undefined;
   const backgroundUrl = preview === undefined ? appearance?.backgroundUrl : preview;
@@ -337,25 +379,38 @@ export default function App() {
     const chrome = chromeRef.current;
     const content = home?.querySelector<HTMLElement>(".aero-window > .shell");
     if (!chrome || !content) return;
+    const narrow = window.matchMedia("(max-width: 1100px)");
     let frame = 0;
     const update = () => {
       frame = 0;
       const overlap = chrome.getBoundingClientRect().bottom - content.getBoundingClientRect().top;
       content.style.clipPath = overlap > 0 ? `inset(${Math.ceil(overlap)}px -100vmax -100vmax -100vmax)` : "";
     };
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+    const schedule = () => { if (narrow.matches && !frame) frame = requestAnimationFrame(update); };
     const observer = new ResizeObserver(schedule);
-    observer.observe(chrome);
-    observer.observe(content);
-    window.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
-    update();
-    return () => {
+    const stop = () => {
       observer.disconnect();
       window.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);
       if (frame) cancelAnimationFrame(frame);
-      content.style.clipPath = "";
+      frame = 0;
+      content.style.removeProperty("clip-path");
+    };
+    const sync = () => {
+      stop();
+      // Desktop already has a fixed wallpaper mask above the scrolling shell.
+      if (!narrow.matches) return;
+      observer.observe(chrome);
+      observer.observe(content);
+      window.addEventListener("scroll", schedule, { passive: true });
+      window.addEventListener("resize", schedule);
+      update();
+    };
+    sync();
+    narrow.addEventListener("change", sync);
+    return () => {
+      narrow.removeEventListener("change", sync);
+      stop();
     };
   }, [projectLanding, pathname]);
   useLayoutEffect(() => {
@@ -418,6 +473,7 @@ export default function App() {
       data-custom-opacity={(pathname === "/settings" && opacityPreview !== undefined) || user?.appearance?.windowOpacity !== undefined || undefined}
       style={appearanceStyle({ ...appearance, backgroundUrl, windowOpacity: pathname === "/settings" ? opacityPreview ?? user?.appearance?.windowOpacity : user?.appearance?.windowOpacity }, fontFamily, localWallpaper)}
     >
+      <Snowfall />
       <div className="aero-fixed-frame" aria-hidden="true" />
       <div className="aero-window">
         {skip}
@@ -427,17 +483,19 @@ export default function App() {
           <Header
             menuOpen={mobileMenuOpen}
             setMenuOpen={setMobileMenuOpen}
-            onNavigateToNotification={() => finish([])}
+            onOpenGames={setGamesTrigger}
             minimal={projectLanding}
           />
           {!projectLanding && <VerifyBanner />}
         </div>
         <PwaBanner />
         <div className={`shell${user && !projectLanding ? " has-left" : ""}${wide ? " wide" : ""}${guestLanding ? " guest-landing-shell" : ""}`}>
-          {user && !projectLanding && <LeftNav />}
+          {user && !projectLanding && <LeftNav onOpenGames={setGamesTrigger} />}
           <main id="main" tabIndex={-1} className="container">
             {user && !projectLanding && <ModerationNotices key={user.id} />}
-            <AppRoutes onWallpaperPreview={setWallpaperPreview} onOpacityPreview={setOpacityPreview} onNotificationItems={remember} onNavigateToNotification={() => finish([])} />
+            <FeedSessionContext.Provider value={feedSession}>
+              <AppRoutes onWallpaperPreview={setWallpaperPreview} onOpacityPreview={setOpacityPreview} onNotificationItems={remember} />
+            </FeedSessionContext.Provider>
           </main>
           {!wide && !guestLanding && <RightRail />}
         </div>
@@ -447,6 +505,10 @@ export default function App() {
           <BottomNav navRef={navRef} menuOpen={mobileMenuOpen} onToggleMenu={() => setMobileMenuOpen((open) => !open)} />
         </div>}
       </div>
+      {gamesTrigger && <GameCatalogDialog onClose={() => {
+        setGamesTrigger(null);
+        gamesTrigger.focus();
+      }} />}
     </div>
   );
 }

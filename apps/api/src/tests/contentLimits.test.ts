@@ -2,17 +2,22 @@ import { describe, expect, it } from "vitest";
 import { createPostSchema, createRepostSchema, updateCommunityPostSchema, createCommentSchema, sendMessageSchema, editMessageSchema } from "@commune/shared";
 import { Comment } from "../models/Comment.js";
 import { Message } from "../models/Message.js";
+import { Post } from "../models/Post.js";
 import { Types } from "mongoose";
 
 describe("content length limits", () => {
-  it("accepts 2000 characters in personal and community posts and reposts", () => {
-    for (const length of [2000, 2001]) {
-      const content = "a".repeat(length);
-      const valid = length === 2000;
-      expect(createPostSchema.safeParse({ content }).success).toBe(valid);
-      expect(createPostSchema.safeParse({ content, community: "test" }).success).toBe(valid);
-      expect(updateCommunityPostSchema.safeParse({ content }).success).toBe(valid);
-      expect(createRepostSchema.safeParse({ content, source: { post: new Types.ObjectId().toString() } }).success).toBe(valid);
+  it("limits personal posts and reposts to 10000 and community posts to 20000 characters", () => {
+    const author = new Types.ObjectId();
+    const source = { post: author.toString() };
+    for (const length of [10_000, 10_001, 20_000, 20_001]) {
+      const content = "я".repeat(length);
+      expect(createPostSchema.safeParse({ content }).success).toBe(length <= 10_000);
+      expect(createPostSchema.safeParse({ content, community: null }).success).toBe(length <= 10_000);
+      expect(createRepostSchema.safeParse({ content, source }).success).toBe(length <= 10_000);
+      expect(createPostSchema.safeParse({ content, community: "test" }).success).toBe(length <= 20_000);
+      expect(createRepostSchema.safeParse({ content, source, community: "test" }).success).toBe(length <= 20_000);
+      expect(updateCommunityPostSchema.safeParse({ content }).success).toBe(length <= 20_000);
+      expect(new Post({ author, community: new Types.ObjectId(), content }).validateSync() === undefined).toBe(length <= 20_000);
     }
   });
 

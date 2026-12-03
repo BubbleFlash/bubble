@@ -5,13 +5,16 @@ import {
   PutObjectCommand,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import type { ReadStream } from "node:fs";
+import { Readable } from "node:stream";
 import { env } from "../config/env.js";
 import { s3Client, s3PresignClient } from "./s3Client.js";
 
 export async function uploadObject(
   key: string,
-  body: Buffer,
+  body: Buffer | ReadStream,
   contentType: string,
+  size?: number,
 ): Promise<void> {
   await s3Client.send(
     new PutObjectCommand({
@@ -19,16 +22,18 @@ export async function uploadObject(
       Key: key,
       Body: body,
       ContentType: contentType,
+      ContentLength: size,
     }),
   );
 }
 
-export async function getObject(key: string, ifNoneMatch?: string) {
+export async function getObject(key: string, ifNoneMatch?: string, ifMatch?: string) {
   return s3Client.send(
     new GetObjectCommand({
       Bucket: env.S3_BUCKET,
       Key: key,
       ...(ifNoneMatch ? { IfNoneMatch: ifNoneMatch } : {}),
+      ...(ifMatch ? { IfMatch: ifMatch } : {}),
     }),
   );
 }
@@ -40,6 +45,25 @@ export async function getObjectMetadata(key: string) {
       Key: key,
     }),
   );
+}
+
+export async function readObjectPrefix(key: string, limit: number): Promise<Buffer | undefined> {
+  const { Body, ContentLength } = await s3Client.send(new GetObjectCommand({
+    Bucket: env.S3_BUCKET, Key: key, Range: `bytes=0-${limit - 1}`,
+  }), { abortSignal: AbortSignal.timeout(15_000) });
+  if (!(Body instanceof Readable)) return;
+  if (ContentLength !== undefined && ContentLength > limit) {
+    Body.destroy();
+    return;
+  }
+  const chunks: Buffer[] = [];
+  let length = 0;
+  for await (const chunk of Body) {
+    length += chunk.length;
+    if (length > limit) break;
+    chunks.push(chunk);
+  }
+  return length <= limit ? Buffer.concat(chunks, length) : undefined;
 }
 
 export async function deleteObject(key: string): Promise<void> {

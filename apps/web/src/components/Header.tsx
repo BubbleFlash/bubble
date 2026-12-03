@@ -22,10 +22,10 @@ import { openFeed } from "../lib/feedNavigation";
 /** Pages where the navbar is hidden so sign-in flows stay focused. */
 export const AUTH_PATHS = ["/login", "/register", "/forgot-password", "/reset-password", "/confirm-email-change"];
 
-export default function Header({ menuOpen: open, setMenuOpen: setOpen, onNavigateToNotification, minimal = false }: {
+export default function Header({ menuOpen: open, setMenuOpen: setOpen, onOpenGames, minimal = false }: {
   menuOpen: boolean;
   setMenuOpen: Dispatch<SetStateAction<boolean>>;
-  onNavigateToNotification: () => void;
+  onOpenGames: (trigger: HTMLButtonElement) => void;
   minimal?: boolean;
 }) {
   const { user, logout } = useAuth();
@@ -77,6 +77,15 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onNavigat
       {extra}
     </NavLink>
   );
+  const gamesInDrawer = (
+    <button type="button" className="nav-link games-menu-button" aria-haspopup="dialog" onClick={(event) => {
+      const toggle = document.querySelector<HTMLButtonElement>(user ? ".bottom-menu-toggle" : ".header [aria-controls='mobile-menu']");
+      setOpen(false);
+      onOpenGames(toggle ?? event.currentTarget);
+    }}>
+      <NavigationIcon name="games" size={20} /> Игры
+    </button>
+  );
 
   return (
     <>
@@ -84,7 +93,7 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onNavigat
         <Link to="/" className="brand" aria-label="На главную Bubble">
           <picture className="header-logo">
             <source media="(max-width: 1100px)" srcSet="/bubble-header-mobile.png" />
-            <img src="/bubble-header-desktop.png" width="576" height="211" alt="" />
+            <img src="/bubble-header-beta.webp" width="384" height="174" alt="" />
           </picture>
         </Link>
 
@@ -98,9 +107,10 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onNavigat
 
         <div className="header-actions">
           {(user?.role === "admin" || user?.role === "moderator") && <ReportMenu key={user.id} />}
-          {user && <NotificationMenu key={user.id} count={count} onNavigateToItem={onNavigateToNotification} />}
+          {user && <NotificationMenu key={user.id} count={count} />}
           <nav className="header-right nav-desktop" aria-label="Основная навигация">
             {!user && navigationFor("guest", "header").map((entry) => <NavLink key={entry.id} to={entry.to("")} className={navClass}>{entry.label}</NavLink>)}
+            {!user && <button type="button" className="nav-link games-menu-button" aria-haspopup="dialog" onClick={(event) => onOpenGames(event.currentTarget)}><NavigationIcon name="games" size={20} /> Игры</button>}
             {user && (
               <>
                 <Link to={`/u/${user.username}`} className="nav-link nav-profile">
@@ -153,8 +163,9 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onNavigat
             <>
               <nav className="drawer-links" aria-label="Меню">
                 {navigationFor("member", "drawer").map((entry) => <span key={entry.id}>{item(entry.to(user.username), entry.icon, entry.label, entry.id === "messages" && msgCount > 0 ? <span className="pill">{msgCount}</span> : entry.id === "notifications" && count > 0 ? <span className="pill">{countLabel}</span> : undefined, entry.end)}</span>)}
+                {gamesInDrawer}
                 {user.role === "admin" && item("/admin", "shield", "Админка")}
-                {user.role === "moderator" && item("/moderation", "shield", "Модерация")}
+                {(user.role === "moderator" || user.role === "juniorModerator") && item("/moderation", "shield", "Модерация")}
                 {item("/about", "info", "О проекте")}
                 {item("/rules", "info", "Правила сообщества")}
               </nav>
@@ -168,6 +179,7 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onNavigat
             <>
               <nav className="drawer-links" aria-label="Меню">
                 {navigationFor("guest", "drawer").map((entry) => <span key={entry.id}>{item(entry.to(""), entry.icon, entry.guestLabel ?? entry.label, undefined, entry.end)}</span>)}
+                {gamesInDrawer}
                 {item("/about", "info", "О проекте")}
                 {item("/rules", "info", "Правила сообщества")}
               </nav>

@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { RowsSkeleton } from "../components/Skeleton";
 import type { FormEvent } from "react";
 import { pluralRu } from "../lib/plural";
 import { Link, useNavigate } from "react-router-dom";
 import { createCommunitySchema } from "@commune/shared";
-import { useCommunities, useCreateCommunity } from "../hooks/useCommunities";
+import { useCommunityDirectory, useCreateCommunity } from "../hooks/useCommunities";
+import { useLoadMoreOnVisible } from "../hooks/useInfiniteScroll";
 import Avatar from "../components/Avatar";
 
 export default function CommunitiesPage() {
@@ -15,7 +16,7 @@ export default function CommunitiesPage() {
   const [form, setForm] = useState({ slug: "", name: "", description: "" });
   const [error, setError] = useState<string | null>(null);
 
-  const list = useCommunities({ q: q.trim() || undefined, mine: tab === "subscriptions", owned: tab === "owned" });
+  const search = q.trim();
   const create = useCreateCommunity();
 
   const submit = (e: FormEvent) => {
@@ -102,14 +103,30 @@ export default function CommunitiesPage() {
         ))}
       </div>
 
+      <CommunityResults key={`${tab}:${search}`} tab={tab} search={search} />
+    </>
+  );
+}
+
+function CommunityResults({ tab, search }: { tab: "all" | "subscriptions" | "owned"; search: string }) {
+  const list = useCommunityDirectory(search, tab);
+  const groups = useMemo(() => Array.from(new Map(
+    list.data?.pages.flatMap((page) => page.items.map((group) => [group.id, group] as const)),
+  ).values()), [list.data]);
+  const loadMore = () => void list.fetchNextPage({ cancelRefetch: false });
+  const sentinel = useLoadMoreOnVisible(loadMore, list.hasNextPage && !list.isFetching && !list.isError);
+
+  return (
+    <>
       {list.isLoading && <RowsSkeleton count={5} avatar={40} card />}
-      {list.isError && <p className="error center">{list.error.message}</p>}
-      {list.isSuccess && list.data.length === 0 && (
+      {list.isError && <p className="error center" role="alert">{list.error.message}</p>}
+      {list.isLoadingError && <button type="button" className="btn btn-ghost block" onClick={() => void list.refetch()}>Повторить загрузку</button>}
+      {list.isSuccess && groups.length === 0 && (
         <p className="muted center">
           {tab === "subscriptions" ? "Вы пока не вступили ни в одну группу." : tab === "owned" ? "У вас пока нет групп." : "Группы не найдены."}
         </p>
       )}
-      {list.data?.map((c) => (
+      {groups.map((c) => (
         <Link key={c.id} to={`/c/${c.slug}`} className="card person community-result">
           <Avatar username={c.slug} displayName={c.name} url={c.avatarUrl} size={40} preview />
           <div className="community-name">
@@ -120,6 +137,12 @@ export default function CommunitiesPage() {
           </div>
         </Link>
       ))}
+      {list.hasNextPage && <div ref={sentinel} aria-hidden="true" />}
+      {list.hasNextPage && (
+        <button type="button" className="btn btn-ghost block" disabled={list.isFetching} onClick={loadMore}>
+          {list.isFetchingNextPage ? "Загрузка…" : list.isFetchNextPageError ? "Повторить загрузку" : "Показать ещё"}
+        </button>
+      )}
     </>
   );
 }

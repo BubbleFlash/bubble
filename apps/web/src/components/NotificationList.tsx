@@ -1,9 +1,9 @@
-import { useId, useLayoutEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
+import { useId, useLayoutEffect, useMemo, useState, type MouseEvent } from "react";
 import { Link } from "react-router-dom";
 import { displayNameOf, notificationTypes, type NotificationDTO, type NotificationType } from "@commune/shared";
-import { useNotificationPreferences, useNotifications } from "../hooks/useSocial";
+import { useNotificationPreferences, useNotifications, useReadAllNotifications } from "../hooks/useSocial";
 import { useLoadMoreOnVisible } from "../hooks/useInfiniteScroll";
-import { notificationLabels, notificationTarget, notificationText } from "../lib/notifications";
+import { notificationLabels, notificationLinkState, notificationTarget, notificationText } from "../lib/notifications";
 import { timeAgo } from "./PostCard";
 import { RowsSkeleton } from "./Skeleton";
 import Avatar from "./Avatar";
@@ -11,15 +11,15 @@ import Icon from "./Icon";
 
 const typeIcons = { follow: "users", like: "heart", comment: "comment", repost: "repost" } as const;
 
-export default function NotificationList({ compact, onItems, onSelect, filterAction }: {
+export default function NotificationList({ compact, onItems, onSelect }: {
   compact?: boolean;
   onItems: (items: NotificationDTO[]) => void;
   onSelect?: (item: NotificationDTO, event: MouseEvent<HTMLAnchorElement>) => void;
-  filterAction?: ReactNode;
 }) {
   const filterId = useId();
   const [type, setType] = useState<NotificationType>();
   const list = useNotifications(type, compact);
+  const markAll = useReadAllNotifications();
   const { data: preferences } = useNotificationPreferences();
   const items = useMemo(() => {
     const byId = new Map<string, NotificationDTO>();
@@ -49,9 +49,12 @@ export default function NotificationList({ compact, onItems, onSelect, filterAct
             <option key={value} value={value}>{notificationLabels[value]}</option>
           ))}
         </select>
-        {filterAction}
+        <button type="button" className="btn notification-filter__action" disabled={markAll.isPending} onClick={() => markAll.mutate()}>
+          {markAll.isPending ? "Отмечаем…" : "Прочитать все"}
+        </button>
       </div>
       <div className={compact ? "notification-list notification-list-compact" : "notification-list"}>
+        {markAll.isError && <p className="error" role="alert">{markAll.error.message}</p>}
         {list.isLoading && <RowsSkeleton count={compact ? 3 : 5} avatar={36} card />}
         {list.isError && <p className="error center">{list.error.message}</p>}
         {list.isSuccess && !list.hasNextPage && items.length === 0 && (
@@ -67,10 +70,10 @@ export default function NotificationList({ compact, onItems, onSelect, filterAct
             className={`card notification${item.read ? "" : " unread"}`}
             aria-description={item.read ? "Прочитано" : "Не прочитано"}
           >
-            <Link className="notification-target" to={notificationTarget(item)} aria-label={`${displayNameOf(item.actor)} ${notificationText(item)}`} onClick={(event) => onSelect?.(item, event)} />
+            <Link className="notification-target" to={notificationTarget(item)} state={notificationLinkState} aria-label={`${displayNameOf(item.actor)} ${notificationText(item)}`} onClick={(event) => onSelect?.(item, event)} />
             <span className="row">
               <span className="notification-avatar"><Avatar username={item.actor.username} displayName={item.actor.displayName} url={item.actor.avatarUrl} frame={item.actor.avatarFrame} size={24} trackOnline /><span className={`notification-type notification-type--${item.type}`} title={notificationLabels[item.type]}><Icon name={typeIcons[item.type]} size={12} /></span></span>
-              <span><Link className="notification-actor" to={`/u/${encodeURIComponent(item.actor.username)}`} onClick={(event) => onSelect?.(item, event)}><strong>{displayNameOf(item.actor)}</strong></Link> {notificationText(item)}</span>
+              <span><Link className="notification-actor" to={`/u/${encodeURIComponent(item.actor.username)}`} state={notificationLinkState} onClick={(event) => onSelect?.(item, event)}><strong>{displayNameOf(item.actor)}</strong></Link> {notificationText(item)}</span>
             </span>
             <time className="muted small" dateTime={item.createdAt}>{timeAgo(item.createdAt)}</time>
           </div>

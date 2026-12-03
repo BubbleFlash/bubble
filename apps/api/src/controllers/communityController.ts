@@ -95,8 +95,8 @@ export async function create(req: Request, res: Response) {
 
 /** Most popular communities, optionally filtered by text, membership or posting access. */
 export async function list(req: Request, res: Response) {
-  const { q, mine, owned, publishable } = res.locals.query as {
-    q?: string; mine?: "1"; owned?: "1"; publishable?: "1";
+  const { q, mine, owned, publishable, paged, cursor } = res.locals.query as {
+    q?: string; mine?: "1"; owned?: "1"; publishable?: "1"; paged?: "1"; cursor?: string;
   };
 
   const memberships = await Membership.find({ user: req.userId }).select("community").lean();
@@ -111,6 +111,13 @@ export async function list(req: Request, res: Response) {
     const pattern = { $regex: escapeRegex(q), $options: "i" };
     conditions.push({ $or: [{ slug: pattern }, { name: pattern }] });
   }
+  if (cursor) {
+    const [count, id] = cursor.split(":");
+    const memberCount = Number(count);
+    conditions.push({
+      $or: [{ memberCount: { $lt: memberCount } }, { memberCount, _id: { $lt: new Types.ObjectId(id!) } }],
+    });
+  }
   if (conditions.length === 1) Object.assign(filter, conditions[0]);
   if (conditions.length > 1) filter.$and = conditions;
 
@@ -119,7 +126,13 @@ export async function list(req: Request, res: Response) {
     row, communityRole(row, req.userId!, membershipIds.get(String(row._id))),
   );
   if (!publishable) {
-    res.json((await rows.limit(LIST_LIMIT).lean()).map(present));
+    const results = await rows.limit(LIST_LIMIT + (paged ? 1 : 0)).lean();
+    const items = results.slice(0, LIST_LIMIT).map(present);
+    if (paged) {
+      const last = items.at(-1);
+      const nextCursor = results.length > LIST_LIMIT && last ? `${last.memberCount}:${last.id}` : null;
+      res.json({ items, nextCursor } satisfies Page<ReturnType<typeof present>>);
+    } else res.json(items);
     return;
   }
 

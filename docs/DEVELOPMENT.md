@@ -1,44 +1,44 @@
-# Development setup
+# Локальная разработка
 
-## Quick start on your computer
+Работай из корня репозитория с `package.json`. Для воспроизводимости используй Node.js 20, как в workflow, npm и lockfile. В ветке Node 20 нужен выпуск 20.19.0 или новее, чтобы запустить ESLint из lockfile. В Windows PowerShell можно использовать `npm.cmd`, если запуск `npm.ps1` запрещён настройкой оболочки.
 
-See the [README](../README.md#getting-started). In short: `docker compose up -d mongo`, copy `.env.example` to
-`.env`, `npm install`, `npm run dev`.
+Для обработки новых музыкальных загрузок при запуске API вне Docker установи FFmpeg с libmp3lame и FFprobe. Добавь их в PATH или задай `MUSIC_FFMPEG_DIR` с путём к каталогу обоих бинарников в локальном `.env`. После изменения перезапусти API. В Docker-образе API инструменты устанавливаются при сборке. Обработчик запускается вместе с постоянным процессом API. Если инструменты недоступны, библиотека сообщит о временном сбое, воркер сохранит исходник и автоматически повторит обработку.
 
-## Dev container / GitHub Codespaces
+## Быстрый запуск
 
-`.devcontainer/` gives every contributor the same Node 20 + MongoDB setup with the editor extensions already
-installed.
+1. Проверь порты 5173 (web), 4000 (API), 4100 (realtime), 27017 (MongoDB). Для работы с данными используй свою локальную БД. Если её ещё нет, подними MongoDB командой `docker compose up -d mongo`.
+2. При отсутствии локального `.env` скопируй `.env.example` в `.env`. Убедись, что `MONGODB_URI`
+   указывает на локальную БД. Для полного запуска с realtime задай `CLIENT_ORIGIN=http://localhost:5173`,
+   `API_URL=http://localhost:4000`, `REALTIME_URL=http://localhost:4100` и общий для двух серверных
+   процессов `REALTIME_SECRET` длиной от 32 символов. API и realtime используют один локальный
+   `JWT_ACCESS_SECRET`. Для Vite передай `VITE_REALTIME_URL=http://localhost:4100` через переменную
+   процесса или `apps/web/.env.local`. Иначе браузер не включает realtime в dev. Для API dev-клиент
+   по умолчанию использует `http://localhost:4000/api`, переопределение — `VITE_API_URL`.
+3. Выполни `npm ci`, затем `npm run dev`. Это запускает web, API и realtime. Открой `http://localhost:5173`.
+   При выборе `127.0.0.1` вместо `localhost` согласованно измени URL и origin, чтобы сохранить cookie и CORS.
+   Для проверки одного приложения можно использовать `npm run dev -w @commune/<workspace>`.
+4. Для маршрутов с объектным хранилищем подними `docker compose up -d minio`, создай локальный бакет и проверь параметры `S3_*` по [.env.example](../.env.example) и [UPLOADS.md](UPLOADS.md). Для входа по Google, исходящей почты и платежей нужны параметры соответствующей интеграции. Для повседневной разработки используй тестовые проекты и данные.
 
-- **VS Code on your computer:** install the *Dev Containers* extension, open the folder and choose
-  *Reopen in Container*.
-- **GitHub Codespaces:** on the repository page choose **Code → Codespaces → Create codespace on main**.
+API и realtime читают корневой `.env` при запуске через workspace (`apps/api/src/config/env.ts`, `apps/realtime/src/index.ts`). Переменные процесса имеют приоритет. Для Vite параметры `VITE_*` передавай через окружение процесса или env-файлы workspace `apps/web`, если нужны значения, отличные от локальных defaults. Меняй настройки отдельного процесса или его локального файла только при понимании приоритета. `.devcontainer/` даёт альтернативу с Mongo и пробросом портов. При удалённой работе проверь фактический origin и доступность API/realtime из браузера.
 
-After it starts, run `npm run dev`. The web app is on port 5173 and the API on 4000.
+<a id="github-cli-bubble"></a>
 
-Known limit: in a Codespace opened **in the browser**, the web app is served from an `app.github.dev` address, while
-the API address and the allowed origin default to `localhost`. Open the Codespace from VS Code on your computer (it
-forwards the ports to your own `localhost`), or set `VITE_API_URL` and `CLIENT_ORIGIN` to the forwarded addresses.
+## Чтение задач Bubble через GitHub CLI на Windows
 
-## Предпросмотр писем Bubble
+Если доступ нужно настроить заново, владелец запускает в обычном PowerShell `gh auth login --hostname github.com --web --scopes read:project --skip-ssh-key`. После подтверждения в браузере дождись завершения команды в PowerShell. GitHub CLI сохраняет авторизацию для пользователя, выполнившего вход. Дополнительное разрешение `read:project` нужно для чтения доски. [Документация GitHub CLI](https://cli.github.com/manual/gh_auth_login).
 
-Из корня репозитория выполните `npm run preview:mail -w @commune/api` и откройте `dist/mail-preview/index.html` в браузере. В каталоге девять вариантов с HTML и текстовой версией. Команда использует шаблоны API и вымышленные данные, поэтому ей не нужны MongoDB, Resend или действительные ссылки.
+Для проверки доступа используй существующую задачу, например №236. Последняя команда нужна, если работа зависит от доски.
 
-Для проверки доставки на тестовом окружении укажите `RESEND_API_KEY` и `EMAIL_FROM` с подтверждённым в Resend адресом Bubble. Ссылки в реальных письмах берутся из `CLIENT_ORIGIN`. На локальном API без ключа письма выводятся в журнал. Адреса для служебных писем задаются через `CONTACT_EMAIL` и `ALERT_EMAIL`.
-
-Для проверки смены данных и удаления задайте `BUBBLE_ACCOUNT_TEST_MONGO_PORT` с портом локальной базы и выполните `npm run test -w @commune/api -- src/tests/accountLifecycle.integration.test.ts`.
-
-## Browser (end-to-end) tests
-
-Playwright drives a real browser against a real API and a separate `commune_e2e` database.
-
-```bash
-docker compose up -d mongo      # the tests need MongoDB
-npx playwright install chromium # once
-npm run e2e                     # or: npx playwright test
-npx playwright test --ui        # watch it step by step
+```powershell
+gh issue view 236 --repo BubbleFlash/bubble --json number,title,state,url
+gh project view 1 --owner BubbleFlash --format json --jq '{number,title,url}'
 ```
 
-The tests live in `e2e/`. Keep them few and stable: one test that proves a visitor can join, post, sign out and sign
-back in catches more breakage than twenty small ones. In CI they run in the **E2E** workflow and attach a report
-(screenshots and a trace) when something fails.
+На Windows песочница Codex может запускать `gh` под отдельной системной учёткой. Это можно проверить командой `whoami`. В Bubble проверка от 26.11.2026 вернула `401` в песочнице, а обе команды выше выполнились вне песочницы под учётной записью владельца. Если это повторится и правила сессии разрешают, запроси штатное согласование только для нужной команды чтения вне песочницы. При успешном чтении повторный вход владельца не требуется. [Правила песочницы и согласований Codex](https://learn.chatgpt.com/docs/agent-approvals-security).
+
+Если `401` возвращается и вне песочницы под учётной записью владельца, сообщи фактическую ошибку и передай восстановление входа владельцу. При диагностике проверяй только наличие `GH_TOKEN` и `GITHUB_TOKEN`, поскольку они имеют приоритет над сохранённой авторизацией. Сохраняй токены в штатном хранилище учётных данных. [Переменные окружения GitHub CLI](https://cli.github.com/manual/gh_help_environment).
+
+## Почта и проверки
+
+- `npm run preview:mail -w @commune/api` создаёт HTML и текстовый предпросмотр в `dist/mail-preview/` с вымышленными данными. Без ключа Resend локальный API выводит письмо в журнал. Проверяй подтверждение адреса по ссылке из локального журнала и не включай её в отчёт. Ссылки строятся из `CLIENT_ORIGIN`.
+- Запуски, MongoDB-переменные и ограничения покрытий перечислены в [TESTING.md](TESTING.md). Настройки диагностики и изолированных нагрузочных прогонов — в [PERFORMANCE.md](PERFORMANCE.md).

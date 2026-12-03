@@ -1,13 +1,14 @@
 import { contentModerationFields } from "./moderationFields.js";
 import { Schema, model } from "mongoose";
-import { postVisibilitySchema } from "@commune/shared";
+import { COMMUNITY_POST_LENGTH, postVisibilitySchema } from "@commune/shared";
 import { repostSource } from "./repostSource.js";
 
 const postSchema = new Schema(
   {
     ...contentModerationFields,
+    moderationReviewPending: Boolean,
     author: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
-    content: { type: String, trim: true, maxlength: 2000, default: "" },
+    content: { type: String, trim: true, maxlength: COMMUNITY_POST_LENGTH, default: "" },
     imageUrl: { type: String, default: null, index: true, sparse: true },
     imageUrls: { type: [String], default: [] },
     musicTrackIds: { type: [{ type: Schema.Types.ObjectId, ref: "MusicTrack" }], default: [] },

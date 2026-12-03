@@ -1,4 +1,5 @@
 import type { Request, RequestHandler } from "express";
+import { canAccessModeration } from "@commune/shared";
 import { env } from "../config/env.js";
 import { User } from "../models/User.js";
 import { accountRestriction, publishingRestriction, restrictionError } from "../services/restrictions.js";
@@ -57,7 +58,7 @@ export const requireAuth: RequestHandler = async (req, _res, next) => {
     req.emailVerified = user.emailVerified;
     const publishing = publishingRestriction(user);
     req.publishingRestriction = publishing ? { reason: publishing.reason ?? "", until: publishing.until } : undefined;
-    req.userRole = user.role === "admin" || user.role === "moderator" ? user.role : "user";
+    req.userRole = canAccessModeration(user.role) ? user.role : "user";
     next();
   } catch (error) {
     next(error);
@@ -83,6 +84,10 @@ export const requireAdmin: RequestHandler = (req, _res, next) => {
 export const requireModerator: RequestHandler = (req, _res, next) => {
   if (req.userRole !== "admin" && req.userRole !== "moderator") return next(forbidden("Moderators only"));
   next();
+};
+
+export const requireModerationAccess: RequestHandler = (req, _res, next) => {
+  next(canAccessModeration(req.userRole) ? undefined : forbidden("Moderators only"));
 };
 
 export const requirePlus: RequestHandler = async (req, _res, next) => {
