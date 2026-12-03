@@ -286,6 +286,7 @@ function Thread({ id }: { id: string }) {
   };
   const [editing, setEditing] = useState<{ id: string; text: string }>();
   const [muteMenuOpen, setMuteMenuOpen] = useState(false);
+  const muteMenuRef = useRef<HTMLDivElement>(null);
   const [messageMenu, setMessageMenu] = useState<{ id: string; text: string; x: number; y: number }>();
   const longPress = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number }>();
   const longPressOpened = useRef(false);
@@ -296,6 +297,16 @@ function Thread({ id }: { id: string }) {
 
   // Live: join this conversation's room for typing and online status.
   useEffect(() => joinConversation(id), [id]);
+  useEffect(() => {
+    if (!muteMenuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (muteMenuRef.current && !muteMenuRef.current.contains(event.target as Node)) {
+        setMuteMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [muteMenuOpen]);
   const latest = thread.data?.pages[0];
   const typing = useRealtime((s) => s.typing[id] === true);
 
@@ -379,21 +390,52 @@ function Thread({ id }: { id: string }) {
           onClick={() => setMuteMenuOpen(!muteMenuOpen)}
           title="Отключить уведомления"
         >
-          🔔
+          {latest?.conversation?.mutedUntil ? (
+            <Icon name="volume-off" size={18} style={{ color: '#888' }} />
+          ) : (
+            <Icon name="volume-on" size={18} />
+          )}
         </button>
       </div>
       {muteMenuOpen && (
-        <div style={{ position: 'absolute', right: '10px', top: '50px', background: '#fff', border: '1px solid #ccc', borderRadius: '4px', padding: '5px', zIndex: 100, display: 'flex', flexDirection: 'column', gap: '5px' }}>
-          <button onClick={() => { setMute(new Date(Date.now() + 60 * 60 * 1000).toISOString()); setMuteMenuOpen(false); }}>На час</button>
-          <button onClick={() => {
+        <div
+          ref={muteMenuRef}
+          className="chat-attachments__menu"
+          style={{
+            position: 'absolute',
+            right: '10px',
+            top: '50px',
+            zIndex: 100,
+            minWidth: '280px',
+            background: '#e8f4fd',
+            border: '1px solid #8bbbd7',
+            borderRadius: '6px',
+            padding: '8px',
+            boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '4px'
+          }}
+        >
+          <button type="button" onClick={() => { setMute(new Date(Date.now() + 60 * 60 * 1000).toISOString()); setMuteMenuOpen(false); }}>
+            <Icon name="volume-off" size={18} /> Выключить на 1 час
+          </button>
+          <button type="button" onClick={() => {
             const tomorrow = new Date(); tomorrow.setHours(24, 0, 0, 0);
             setMute(tomorrow.toISOString()); setMuteMenuOpen(false);
-          }}>До завтра</button>
-          <button onClick={() => { setMute('9999-12-31T23:59:59.000Z'); setMuteMenuOpen(false); }}>Бессрочно</button>
-          <button onClick={() => { setMute(null); setMuteMenuOpen(false); }}>Включить</button>
+          }}>
+            <Icon name="volume-off" size={18} /> Выключить на 1 день
+          </button>
+          <button type="button" onClick={() => { setMute('9999-12-31T23:59:59.000Z'); setMuteMenuOpen(false); }}>
+            <Icon name="volume-off" size={18} /> Выключить навсегда
+          </button>
+          {latest?.conversation?.mutedUntil && (
+            <button type="button" onClick={() => { setMute(null); setMuteMenuOpen(false); }}>
+              <Icon name="volume-on" size={18} /> Включить уведомления
+            </button>
+          )}
         </div>
       )}
-
       <div className="chat-messages" ref={listRef} onScroll={onScroll}>
         {thread.hasNextPage && (
           <button
@@ -590,7 +632,7 @@ export default function MessagesPage() {
                   : "Нет сообщений"}
               </span>
             </span>
-            {c.mutedUntil && <span style={{ marginLeft: 'auto', color: '#888' }}>🔕</span>}
+            {c.mutedUntil && <Icon name="volume-off" size={16} style={{ marginLeft: 'auto', color: '#888' }} />}
             {c.unread > 0 && <span className="pill">{c.unread}</span>}
           </Link>
         ))}
