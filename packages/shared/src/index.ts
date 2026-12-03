@@ -58,10 +58,34 @@ export const changeEmailSchema = z.object({
 export const confirmEmailChangeSchema = verifyEmailSchema;
 export const deleteAccountSchema = z.object({ confirmation: z.literal("УДАЛИТЬ") });
 
-/** Path of a file stored by the upload endpoint, e.g. /uploads/3f2a...c9.png */
+/** Canonical image path. New uploads can carry a manifest of their responsive variants. */
 export const uploadUrlSchema = z
   .string()
-  .regex(/^\/uploads\/[a-f0-9]{32}\.(png|jpg|gif|webp)$/, "Invalid image reference");
+  .regex(/^\/uploads\/[a-f0-9]{32}(?:-(?:p[0-3]-[1-9]\d{0,4}-[1-9]\d{0,4}|[pa][123]-[1-9]\d{0,4}))?\.(png|jpg|gif|webp)$/, "Invalid image reference");
+
+export const imagePreviewWidths = { post: [640, 1280], avatar: [96, 192] } as const;
+export type ImagePreviewKind = keyof typeof imagePreviewWidths;
+
+export function imagePreviews(url: string) {
+  const manifest = /^\/uploads\/[a-f0-9]{32}-(?:(p)([0-3])-([1-9]\d{0,4})-([1-9]\d{0,4})|([pa])([123])-([1-9]\d{0,4}))\.(?:png|jpg|gif|webp)$/.exec(url);
+  if (!manifest) return undefined;
+  const [, post, postMask, postWidth, postHeight, legacyRole, legacyMask, legacyWidth] = manifest;
+  const kind = (post ?? legacyRole) === "p" ? "post" : "avatar";
+  return {
+    kind, originalWidth: Number(postWidth ?? legacyWidth),
+    originalHeight: postHeight ? Number(postHeight) : undefined,
+    widths: imagePreviewWidths[kind].filter((_, index) => Number(postMask ?? legacyMask) & (1 << index)),
+  };
+}
+
+export type ImageDimensions = { width: number; height: number };
+export type ImageDimensionsByUrl = Record<string, ImageDimensions>;
+
+export function imageDimensions(url: string, stored?: ImageDimensionsByUrl): ImageDimensions | undefined {
+  const manifest = imagePreviews(url);
+  if (manifest?.originalHeight) return { width: manifest.originalWidth, height: manifest.originalHeight };
+  return stored?.[url];
+}
 
 /** Largest image the API accepts. Stays under the 4.5 MB request limit of Vercel functions. */
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -524,6 +548,7 @@ export interface PostDTO {
   adult?: boolean;
   imageUrl: string | null;
   imageUrls?: string[];
+  imageDimensions?: ImageDimensionsByUrl;
   musicAttachments: MusicAttachmentDTO[];
   author: AuthorDTO;
   likeCount: number;
@@ -556,6 +581,7 @@ export type RepostPreviewDTO =
       hideAuthor?: boolean;
       adult?: boolean;
       imageUrls: string[];
+      imageDimensions?: ImageDimensionsByUrl;
       musicAttachments: MusicAttachmentDTO[];
       community?: { slug: string; name: string; avatarUrl?: string | null };
       repost?: RepostPreviewDTO;
@@ -671,10 +697,13 @@ export interface CommentDTO {
   likedByMe: boolean;
   content: string;
   imageUrls?: string[];
+  imageDimensions?: ImageDimensionsByUrl;
   musicAttachments?: MusicAttachmentDTO[];
   author: AuthorDTO;
   createdAt: string;
 }
+
+export type CommentReactionDTO = Pick<CommentDTO, "likeCount" | "likedByMe">;
 
 export interface AuthResponse {
   user: AccountUser;
@@ -735,6 +764,7 @@ export interface NotificationDTO {
   postId: string | null;
   commentId?: string;
   postComment?: boolean;
+  repostedComment?: boolean;
   read: boolean;
   createdAt: string;
 }
@@ -775,6 +805,7 @@ export const musicUploadSignSchema = z.object({
 });
 
 export const musicUploadCompleteSchema = z.object({
+  background: z.boolean().optional(),
   uploadId: z.string().regex(/^[a-f0-9]{24}$/i, "Invalid upload ID"),
   duration: z.number().finite().positive().max(604800).optional(),
 });
@@ -815,6 +846,18 @@ export const musicLibraryStatusSchema = z.object({
 
 export type MusicUploadSignInput = z.infer<typeof musicUploadSignSchema>;
 export type MusicUploadCompleteInput = z.infer<typeof musicUploadCompleteSchema>;
+export type MusicUploadResult = { trackId: string } | { processing: true };
+export const musicUploadStages = ["queued", "downloading", "inspecting", "converting", "validating", "saving", "retrying", "delayed", "failed"] as const;
+export type MusicUploadStage = (typeof musicUploadStages)[number];
+export interface MusicUploadJob {
+  retryReason?: "tools_unavailable" | "processing_error";
+  id: string;
+  title: string;
+  artist: string;
+  stage: MusicUploadStage;
+  processedSeconds?: number;
+  progressPercent?: number;
+}
 export type MusicListQuery = z.infer<typeof musicListQuerySchema>;
 
 export interface MusicUploadTicket {
@@ -982,3 +1025,38 @@ export interface PushStatus {
   publicKey: string | null;
   preferences: PushPreferences;
 }
+
+function webUrl(protocols: string[], message: string) {
+  return z.string().trim().max(2048).transform((value, ctx) => {
+    if (/^https?:\/\//i.test(value) && URL.canParse(value)) {
+      const url = new URL(value);
+      if (protocols.includes(url.protocol) && !url.username && !url.password && url.href.length <= 2048) {
+        return url.href;
+      }
+    }
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+    return z.NEVER;
+  });
+}
+
+export const gameLinkSchema = z.object({
+  name: z.string().trim().min(1, "Введите название игры.").max(100),
+  url: webUrl(["https:", "http:"], "Укажите ссылку на игру с http:// или https://."),
+  logoUrl: z.union([
+    uploadUrlSchema,
+    webUrl(["https:"], "Укажите HTTPS-ссылку на изображение."),
+  ], { error: "Укажите HTTPS-ссылку или загрузите изображение." }).nullish(),
+}).strict();
+
+export type GameLinkInput = z.infer<typeof gameLinkSchema>;
+export type GameLink = Omit<GameLinkInput, "logoUrl"> & { id: string; logoUrl: string | null };
+
+export const GAME_CATALOG_HELP_MAX_LENGTH = 5000;
+export const gameCatalogHelpSchema = z.object({
+  helpText: z.string().trim()
+    .min(1, "Введите текст справки.")
+    .max(GAME_CATALOG_HELP_MAX_LENGTH, "Текст справки должен быть не длиннее 5000 символов."),
+}).strict();
+
+export type GameCatalogHelp = z.infer<typeof gameCatalogHelpSchema>;
+export type GameCatalogResponse = GameCatalogHelp & { items: GameLink[] };

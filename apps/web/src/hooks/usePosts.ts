@@ -71,19 +71,19 @@ function findPostInFeeds(qc: QueryClient, id: string): PostDTO | undefined {
 
 export function usePost(id: string) {
   const qc = useQueryClient();
-  return useQuery({
+  return useQuery<PostDTO>({
     queryKey: ["post", id],
     // Opening a post you just saw in a feed shows it at once; the fresh copy loads behind it.
     placeholderData: () => findPostInFeeds(qc, id),
-    queryFn: () => api<PostDTO>(`/posts/${id}`),
+    queryFn: ({ signal }) => api<PostDTO>(`/posts/${id}`, { signal }),
   });
 }
 
-export function useComments(id: string, linkedCommentId?: string, enabled = true) {
+export function useComments(id: string, linkedCommentId?: string, enabled = true, remountable = false) {
   return useInfiniteQuery({
     queryKey: linkedCommentId ? ["comments", id, linkedCommentId] : ["comments", id],
     enabled,
-    refetchOnMount: "always",
+    refetchOnMount: remountable ? false : "always",
     refetchOnWindowFocus: true,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }): Promise<CommentDTO[]> =>
@@ -111,31 +111,6 @@ export function useCreatePost() {
         warnings: notices?.warnings ?? [],
         publishing: { reason, until },
       }));
-    },
-  });
-}
-
-export function useSetPostLike() {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ id, liked }: { id: string; liked: boolean }) =>
-      api<PostDTO>(`/posts/${id}/like`, { method: liked ? "PUT" : "DELETE" }),
-    onSuccess: (post) => {
-      const update = (row: PostDTO) => row.id === post.id
-        ? { ...row, likeCount: post.likeCount, likedByMe: post.likedByMe }
-        : row;
-      qc.setQueriesData<PostDTO>({ queryKey: ["post"] }, (row) => row && update(row));
-      qc.setQueryData(["post", post.id], post);
-      for (const key of [["feed"], ["search", "posts"], ["public", "posts"]]) {
-        qc.setQueriesData<InfiniteData<Page<PostDTO>>>({ queryKey: key }, (rows) => rows && ({
-          ...rows,
-          pages: rows.pages.map((page) => ({ ...page, items: page.items.map(update) })),
-        }));
-      }
-      if (post.likePostId) {
-        void qc.invalidateQueries({ queryKey: ["post", post.likePostId] });
-        for (const key of [["feed"], ["search", "posts"], ["public", "posts"]]) void qc.invalidateQueries({ queryKey: key });
-      }
     },
   });
 }
@@ -190,15 +165,6 @@ export function useAddComment(postId: string) {
       void qc.invalidateQueries({ queryKey: ["post", postId] });
       void qc.invalidateQueries({ queryKey: ["feed"] });
     },
-  });
-}
-
-export function useSetCommentLike(postId: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: ({ id, liked }: { id: string; liked: boolean }) =>
-      api<void>(`/posts/${postId}/comments/${id}/like`, { method: liked ? "PUT" : "DELETE" }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["comments", postId] }),
   });
 }
 

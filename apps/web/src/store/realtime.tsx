@@ -4,7 +4,7 @@ import type { MessageDTO, NotificationDTO, Page } from "@commune/shared";
 import NotificationToasts from "../components/NotificationToasts";
 import { refreshMessageQueries, updateLatestThreadPage, type ThreadPage } from "../hooks/useMessages";
 import { isRealtimeConnected, realtimeEnabled, startRealtime, stopRealtime } from "../lib/realtime";
-import { hideNotificationToasts, notificationVersion } from "../lib/notifications";
+import { hideNotificationToasts, invalidateNotificationQueries, notificationVersion } from "../lib/notifications";
 import { isViewingConversation, playSound } from "../lib/sound";
 import { useAuth } from "./auth";
 import { useUnreadCount } from "../hooks/useSocial";
@@ -68,6 +68,9 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     if (!realtimeEnabled || !userId) return;
     const toastTimers = timers.current;
     const hideToasts = window.matchMedia(hideNotificationToasts);
+    const refreshNotifications = (queryKey: QueryKey, exact = false) => invalidateNotificationQueries(qc, {
+      queryKey, exact, refetchType: document.visibilityState === "visible" ? "active" : "none",
+    });
 
     startRealtime({
       onMessage: ({ message }) => {
@@ -89,7 +92,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         if (message.senderId !== userId) {
           void invalidate(["unread-messages"]);
           // A chime for someone else's message, unless you are already reading that conversation.
-          if (!isViewingConversation(message.conversationId)) playSound("message");
+          if (!isViewingConversation(message.conversationId)) void playSound("message", { userId, eventId: `message/${message.id}` });
         }
       },
       onRead: ({ conversationId, readerId }) => {
@@ -124,24 +127,27 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
             void invalidate(["public", "posts"]);
           }
           const visible = document.visibilityState === "visible";
-          if (event.sound !== false) playSound(item.type);
           const version = notificationVersion(item);
+          if (event.sound !== false) void playSound(item.type, { userId, eventId: `notification/${version}` });
           if (visible && !hideToasts.matches && !toastTimers.has(version)) {
             setToasts((current) => [...current, { userId, item }]);
             toastTimers.set(version, window.setTimeout(() => dismissToast(version), 2700));
           }
           for (const [key, data] of qc.getQueriesData<InfiniteData<Page<NotificationDTO>>>({ queryKey: ["notifications", userId] })) {
             const filter = key[2];
-            if ((filter && filter !== item.type) || !data?.pages.length) continue;
-            if (qc.getQueryState(key)?.fetchStatus === "fetching") {
-              void invalidate(key, true);
+            if (filter && filter !== item.type) continue;
+            const state = qc.getQueryState(key);
+            if (state?.fetchStatus === "fetching") {
+              void refreshNotifications(key, true);
               continue;
             }
+            // An event updates one row, so it cannot make an invalidated list fresh.
+            if (!state || state.isInvalidated || !data?.pages.length) continue;
             const existing = data.pages.flatMap((page) => page.items).find((row) => row.id === item.id);
             if (existing && existing.createdAt >= item.createdAt) continue;
             const lastInHead = data.pages[0]?.items.at(-1);
             if (lastInHead && lastInHead.createdAt > item.createdAt) {
-              void invalidate(key, true);
+              void refreshNotifications(key, true);
               continue;
             }
             const pages = data.pages.map((page, index) => {
@@ -152,12 +158,12 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
               }
               return { ...page, items };
             });
-            qc.setQueryData(key, { ...data, pages });
+            qc.setQueryData(key, { ...data, pages }, { updatedAt: state.dataUpdatedAt });
           }
         } else {
-          void invalidate(["notifications", userId]);
+          void refreshNotifications(["notifications", userId]);
         }
-        void invalidate(["unread-count"]);
+        void refreshNotifications(["unread-count"]);
         // An event without a card may still represent a hidden follow notification.
         if (!event?.readStateChanged && (!event?.notification || event.notification.type === "follow")) {
           for (const key of ["relationships", "friends-access", "friends-list", "profile", "profile-music"]) void invalidate([key]);

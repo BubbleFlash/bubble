@@ -41,6 +41,8 @@ import {
   createRepostSchema,
   createReportSchema,
   forgotPasswordSchema,
+  gameLinkSchema,
+  gameCatalogHelpSchema,
   changePasswordSchema,
   changeEmailSchema,
   confirmEmailChangeSchema,
@@ -73,6 +75,7 @@ import * as news from "../controllers/newsController.js";
 import * as serverFundraiser from "../controllers/serverFundraiserController.js";
 import * as developmentWidget from "../controllers/developmentWidgetController.js";
 import * as siteContent from "../controllers/siteContentController.js";
+import * as gameCatalog from "../controllers/gameCatalogController.js";
 import * as feedbackExport from "../controllers/feedbackExportController.js";
 import * as billing from "../controllers/billingController.js";
 import * as insights from "../controllers/insightsController.js";
@@ -276,6 +279,8 @@ router.post(
 );
 
 router.get("/music/picker", requireAuth, validate(musicPickerQuerySchema, "query"), asyncHandler(music.picker));
+router.get("/music/uploads", requireAuth, asyncHandler(music.uploads));
+router.get("/music/uploads/:id", requireAuth, validate(musicTrackIdSchema, "params"), asyncHandler(music.uploadStatus));
 router.post("/music/library/status", requireAuth, validate(musicLibraryStatusSchema), asyncHandler(music.libraryStatuses));
 router.patch("/music/:id", requireAuth, validate(musicTrackIdSchema, "params"), validate(musicRenameSchema), requireActive, asyncHandler(music.rename));
 router.get(
@@ -551,6 +556,10 @@ router.post("/moderation/users/:id/warnings/:warningId/lift", ...staff, asyncHan
 router.post("/moderation/users/:id/measures", ...moderationAccess, asyncHandler(moderation.applyMeasure));
 router.patch("/moderation/users/:id/role", ...staff, asyncHandler(moderation.changeRole));
 router.get("/moderation/history", ...staff, asyncHandler(moderation.history));
+router.post("/moderation/games", ...staff, validate(gameLinkSchema), asyncHandler(gameCatalog.add));
+router.put("/moderation/games/help", ...staff, validate(gameCatalogHelpSchema), asyncHandler(gameCatalog.updateHelp));
+router.patch("/moderation/games/:id", ...staff, validate(gameLinkSchema), asyncHandler(gameCatalog.edit));
+router.delete("/moderation/games/:id", ...staff, asyncHandler(gameCatalog.remove));
 router.get("/admin/errors", ...adminOnly, asyncHandler(monitor.listErrors));
 router.get("/admin/feedback-export/groups", ...adminOnly, asyncHandler(feedbackExport.listFeedbackCommunities));
 router.get("/admin/feedback-export/:communityId", ...adminOnly, asyncHandler(feedbackExport.lastFeedbackExport));
@@ -579,6 +588,7 @@ router.get("/server-fundraiser", publicLimiter, asyncHandler(serverFundraiser.ge
 router.get("/development-widget", publicLimiter, asyncHandler(developmentWidget.latest));
 router.get("/site-updates", publicLimiter, asyncHandler(developmentWidget.updates));
 router.get("/site-content", publicLimiter, asyncHandler(siteContent.getContent));
+router.get("/games", publicLimiter, asyncHandler(gameCatalog.list));
 router.get("/site-team", publicLimiter, asyncHandler(siteContent.team));
 router.get("/online-count", publicLimiter, asyncHandler(async (_req, res) => {
   const { onlineCount } = await import("../services/realtime.js");

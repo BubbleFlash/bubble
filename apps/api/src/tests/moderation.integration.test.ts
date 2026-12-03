@@ -8,6 +8,7 @@ vi.mock("../services/storageService.js", () => storage);
 
 import { createApp } from "../app.js";
 import { User } from "../models/User.js";
+import { GameCatalog } from "../models/GameCatalog.js";
 import { Post } from "../models/Post.js";
 import { Community } from "../models/Community.js";
 import { Report } from "../models/Report.js";
@@ -46,6 +47,94 @@ integration("moderation on isolated MongoDB", () => {
   afterAll(async () => {
     if (ownsDatabase && mongoose.connection.readyState === 1 && mongoose.connection.name === dbName) await mongoose.connection.dropDatabase();
     await mongoose.disconnect();
+  });
+
+  it("publishes game links for guests and restricts additions to staff", async () => {
+    const path = "/moderation/games";
+    const game = { name: "Новая игра", url: "https://games.example.test/play" };
+    const initial = await app.get("/api/games");
+    expect(initial.status).toBe(200);
+    expect(initial.body.items.map((item: { url: string }) => item.url)).toEqual([
+      "https://ghosty-web.com.ru/",
+      "https://neucorochen.github.io/bubbletianbubblegame/",
+    ]);
+    expect((await app.post("/api" + path).send(game)).status).toBe(401);
+    expect((await post("user", path, game)).status).toBe(403);
+    expect((await post("moderator", path, { ...game, url: "javascript:alert(1)" })).status).toBe(400);
+    expect((await post("moderator", path, { ...game, logoUrl: "http://games.example.test/logo.png" })).status).toBe(400);
+    expect((await post("admin", path, { ...game, url: "https://ghosty-web.com.ru" })).status).toBe(409);
+
+    const other = { name: "Игра с логотипом", url: "https://games.example.test/other", logoUrl: "https://games.example.test/logo.png" };
+    const results = await Promise.all([
+      post("moderator", path, game),
+      post("admin", path, other),
+      post("admin", path, game),
+    ]);
+    expect(results.map(({ status }) => status).sort()).toEqual([201, 201, 409]);
+
+    const saved = await app.get("/api/games");
+    expect(saved.body.items.slice(2)).toHaveLength(2);
+    expect(saved.body.items.slice(2)).toEqual(expect.arrayContaining([
+      expect.objectContaining({ ...game, logoUrl: null }),
+      expect.objectContaining(other),
+    ]));
+  });
+
+  it("edits and deletes starter and legacy games and keeps uploaded logos referenced", async () => {
+    const legacy = { name: "Старая игра", url: "https://games.example.test/legacy" };
+    await GameCatalog.replaceOne({ _id: "games" }, { _id: "games", items: [legacy] }, { upsert: true });
+    const initial = (await app.get("/api/games")).body.items;
+    const starter = initial[0];
+    const old = initial[2];
+    expect(old).toMatchObject({ ...legacy, id: expect.any(String) });
+    const base = "/api/moderation/games/";
+    const newName = { name: "Гости обновлены", url: starter.url };
+    expect((await app.patch(base + starter.id).set(auth("user")).send(newName)).status).toBe(403);
+    expect((await app.delete(base + old.id).set(auth("user"))).status).toBe(403);
+    const retained = await app.patch(base + starter.id).set(auth("moderator")).send(newName);
+    expect(retained.body).toMatchObject({ ...newName, id: starter.id, logoUrl: starter.logoUrl });
+    expect((await app.patch(base + old.id).set(auth("admin")).send({ ...legacy, url: starter.url })).status).toBe(409);
+
+    const image = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+    storage.uploadObject.mockResolvedValueOnce(undefined);
+    const upload = await app.post("/api/uploads").set(auth("admin")).attach("file", image, "logo.gif");
+    expect(upload.status).toBe(201);
+    const logo: string = upload.body.url;
+    expect(storage.uploadObject).toHaveBeenCalledWith(logo.slice(1), image, "image/gif");
+    const updated = await app.patch(base + old.id).set(auth("admin")).send({ ...legacy, logoUrl: logo });
+    expect(updated.body).toMatchObject({ id: old.id, logoUrl: logo });
+    const { deleteUploadIfUnused } = await import("../services/uploadService.js");
+    await deleteUploadIfUnused(logo);
+    expect(storage.deleteObject).not.toHaveBeenCalled();
+
+    expect((await app.delete(base + starter.id).set(auth("moderator"))).status).toBe(204);
+    expect((await app.delete(base + starter.id).set(auth("moderator"))).status).toBe(404);
+    const publicGames = (await app.get("/api/games")).body.items;
+    expect(publicGames.map(({ id }: { id: string }) => id)).toEqual([initial[1].id, old.id]);
+    expect(publicGames[1].logoUrl).toBe(logo);
+  });
+
+  it("publishes catalog help and lets both staff roles edit it without overwriting games", async () => {
+    await GameCatalog.deleteOne({ _id: "games" });
+    const path = "/api/moderation/games/help";
+    const initial = (await app.get("/api/games")).body;
+    expect(initial.helpText).toContain("каждая игра проходит модерацию");
+    const helpText = "Сначала напишите модераторам.\n\nСсылка и название обязательны.";
+    expect((await app.put(path).send({ helpText })).status).toBe(401);
+    expect((await app.put(path).set(auth("user")).send({ helpText })).status).toBe(403);
+    expect((await app.put(path).set(auth("moderator")).send({ helpText: " " })).status).toBe(400);
+    expect((await app.put(path).set(auth("admin")).send({ helpText: "а".repeat(5001) })).status).toBe(400);
+    const [updated, game] = await Promise.all([
+      app.put(path).set(auth("moderator")).send({ helpText }),
+      post("admin", "/moderation/games", { name: "Новая игра", url: "https://games.example.test/help-race" }),
+    ]);
+    expect(updated.status).toBe(200);
+    expect(game.status).toBe(201);
+    const saved = (await app.get("/api/games")).body;
+    expect(saved.helpText).toBe(helpText);
+    expect(saved.items).toEqual([...initial.items, game.body]);
+    expect((await app.put(path).set(auth("admin")).send({ helpText: "Текст администратора" })).status).toBe(200);
+    expect((await app.get("/api/games")).body).toEqual({ items: saved.items, helpText: "Текст администратора" });
   });
 
   it("enforces roles, warnings, timed restrictions and old sessions", async () => {
