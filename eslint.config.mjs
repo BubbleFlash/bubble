@@ -12,6 +12,7 @@ export default [
       "**/dist/**",
       "**/build/**",
       "**/coverage/**",
+      "test-results/**",
       "**/.vite/**",
       "test-results/**",
       "apps/api/uploads/**",

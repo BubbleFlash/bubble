@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigationType } from "react-router-dom";
 import Composer from "../components/Composer";
 import PostList from "../components/PostList";
@@ -7,6 +7,7 @@ import type { FeedType } from "../hooks/usePosts";
 import { useQueryClient } from "@tanstack/react-query";
 import { getPageScroller, scrollToTop } from "../lib/scrollToTop";
 import { refreshFeed } from "../lib/feedNavigation";
+import { FeedSessionContext, type FeedAnchor } from "../lib/feedWindow";
 
 const TABS: Array<{ id: FeedType; label: string; empty: string }> = [
   {
@@ -24,16 +25,22 @@ export interface FeedVisit {
   anchor?: { postId: string; top: number };
 }
 
-export default function FeedPage({ visits }: { visits: Map<string, FeedVisit> }) {
+export default function FeedPage({ visits }: { visits?: Map<string, FeedVisit> }) {
+  const session = useContext(FeedSessionContext);
   const location = useLocation();
   const { key } = location;
   const navigationType = useNavigationType();
-  const [returnVisit] = useState(() => {
-    const returnKey = location.state?.restoreFeedVisit;
-    return typeof returnKey === "string" ? visits.get(returnKey) : undefined;
+  const returnKey = typeof location.state?.feedHistoryKey === "string" ? location.state.feedHistoryKey : undefined;
+  const [returnVisit] = useState(() => returnKey ? visits?.get(returnKey) : undefined);
+  const [back] = useState(() => {
+    const source = navigationType === "POP" ? key : returnKey;
+    return source ? session?.history.get(source) : undefined;
   });
   const [tab, setTab] = useState<FeedType>(() =>
-    (navigationType === "POP" ? visits.get(key)?.tab : undefined) ?? returnVisit?.tab ?? "following");
+    back?.tab ?? (navigationType === "POP" ? visits?.get(key)?.tab : undefined) ?? returnVisit?.tab ?? "following");
+  const [restore, setRestore] = useState(back?.anchor ?? null);
+  const [revision, setRevision] = useState(0);
+  const remember = useCallback((anchor: FeedAnchor | null) => session?.remember(key, tab, anchor), [session, key, tab]);
   const feed = useFeed(tab);
   const queryClient = useQueryClient();
   const active = TABS.find((t) => t.id === tab)!;
@@ -41,7 +48,8 @@ export default function FeedPage({ visits }: { visits: Map<string, FeedVisit> })
   const switchingTab = useRef(false);
 
   useLayoutEffect(() => {
-    if (!hasPosts) return;
+    // The full-list build has no FeedWindow to handle history.
+    if (!visits || !hasPosts) return;
     const main = document.getElementById("main");
     let scroller = getPageScroller();
     let restoredCard: Element | undefined;
@@ -156,7 +164,9 @@ export default function FeedPage({ visits }: { visits: Map<string, FeedVisit> })
             onClick={() => {
               if (t.id !== tab) switchingTab.current = true;
               scrollToTop();
-              visits.set(key, { tab: t.id, pageTop: 0, mainTop: 0 });
+              setRestore(null);
+              setRevision(previous => previous + 1);
+              visits?.set(key, { tab: t.id, pageTop: 0, mainTop: 0 });
               refreshFeed(queryClient, t.id);
               setTab(t.id);
             }}
@@ -165,7 +175,10 @@ export default function FeedPage({ visits }: { visits: Map<string, FeedVisit> })
           </button>
         ))}
       </div>
-      <PostList inlineComments query={feed} emptyMessage={active.empty} pinTarget={tab === "all" ? "/admin/feed-pin" : undefined} />
+      <PostList inlineComments query={feed} emptyMessage={active.empty} pinTarget={tab === "all" ? "/admin/feed-pin" : undefined}
+        windowing={session && import.meta.env.VITE_FEED_WINDOW !== "0" ? {
+          key: `${tab}:${revision}`, session, measurement: session.measurements[tab], remember, restore,
+        } : undefined} />
     </>
   );
 }

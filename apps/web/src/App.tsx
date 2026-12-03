@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes, matchPath, useLocation, useNavigationType } from "react-router-dom";
-import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createFeedSession, FeedSessionContext } from "./lib/feedWindow";
+import { Suspense, lazy, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import type { NotificationDTO } from "@commune/shared";
 import { useAuth } from "./store/auth";
@@ -115,7 +116,7 @@ function Home({ feedVisits }: { feedVisits?: Map<string, FeedVisit> }) {
   const { user, loading } = useAuth();
   const { key } = useLocation();
   if (loading) return <PageSkeleton />;
-  return user && feedVisits ? <FeedPage key={`${user.id}/${key}`} visits={feedVisits} /> : <SiteInfoPage />;
+  return user ? <FeedPage key={`${user.id}/${key}`} visits={feedVisits} /> : <SiteInfoPage />;
 }
 
 function AppRoutes({ onNotificationItems, onWallpaperPreview, onOpacityPreview }: {
@@ -126,7 +127,10 @@ function AppRoutes({ onNotificationItems, onWallpaperPreview, onOpacityPreview }
   const { pathname } = useLocation();
   const { user } = useAuth();
   const userId = user?.id;
-  const feedVisits = useMemo(() => userId ? new Map<string, FeedVisit>() : undefined, [userId]);
+  // The unwindowed comparison build needs the regular DOM scroll positions.
+  const feedVisits = useMemo(() => userId && import.meta.env.VITE_FEED_WINDOW === "0" ? new Map<string, FeedVisit>() : undefined, [userId]);
+  const feedSession = useContext(FeedSessionContext);
+  const feedHistory = feedVisits ?? feedSession?.history;
   const { track } = useMusicPlayer();
   return (
     <ErrorBoundary routeKey={pathname} preservePlayback={Boolean(track)}>
@@ -144,7 +148,7 @@ function AppRoutes({ onNotificationItems, onWallpaperPreview, onOpacityPreview }
         <Route path="/" element={<Home feedVisits={feedVisits} />} />
         <Route
           path="/posts/:id"
-          element={<PostPage feedReturnKey={Array.from(feedVisits?.keys() ?? []).at(-1)} />}
+          element={<PostPage feedReturnKey={Array.from(feedHistory?.keys() ?? []).at(-1)} />}
         />
         <Route
           path="/u/:username/music"
@@ -264,6 +268,7 @@ export default function App() {
     previousLocation.current = location;
     const { pathname, hash, search, state } = location;
     if (previous === location || navigationType === "POP" || hash || state?.restoreCommunityScroll) return;
+    if (pathname === "/" && typeof state?.feedHistoryKey === "string") return;
     if (matchPath("/posts/:id", pathname)) {
       if (new URLSearchParams(search).get("comment")) return;
     } else if (pathname === previous.pathname && search !== previous.search) {
@@ -272,6 +277,20 @@ export default function App() {
     scrollToTop();
   }, [location, navigationType]);
   const { user } = useAuth();
+  const feedSession = useMemo(createFeedSession, [user?.id]);
+  const currentFeedSession = useRef(feedSession);
+  const feedSessionMounted = useRef(false);
+  useEffect(() => {
+    currentFeedSession.current = feedSession;
+    feedSessionMounted.current = true;
+    return () => {
+      feedSessionMounted.current = false;
+      // Development StrictMode immediately re-runs this effect for the same session.
+      queueMicrotask(() => {
+        if (!feedSessionMounted.current || currentFeedSession.current !== feedSession) feedSession.dispose();
+      });
+    };
+  }, [feedSession]);
   const onNotificationsPage = Boolean(matchPath("/notifications", pathname));
   const openedNotification = navigationType !== "POP" && location.state?.fromNotification === true;
   const notificationVisit = useRef<string>();
@@ -357,25 +376,38 @@ export default function App() {
     const chrome = chromeRef.current;
     const content = home?.querySelector<HTMLElement>(".aero-window > .shell");
     if (!chrome || !content) return;
+    const narrow = window.matchMedia("(max-width: 1100px)");
     let frame = 0;
     const update = () => {
       frame = 0;
       const overlap = chrome.getBoundingClientRect().bottom - content.getBoundingClientRect().top;
       content.style.clipPath = overlap > 0 ? `inset(${Math.ceil(overlap)}px -100vmax -100vmax -100vmax)` : "";
     };
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(update); };
+    const schedule = () => { if (narrow.matches && !frame) frame = requestAnimationFrame(update); };
     const observer = new ResizeObserver(schedule);
-    observer.observe(chrome);
-    observer.observe(content);
-    window.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
-    update();
-    return () => {
+    const stop = () => {
       observer.disconnect();
       window.removeEventListener("scroll", schedule);
       window.removeEventListener("resize", schedule);
       if (frame) cancelAnimationFrame(frame);
-      content.style.clipPath = "";
+      frame = 0;
+      content.style.removeProperty("clip-path");
+    };
+    const sync = () => {
+      stop();
+      // Desktop already has a fixed wallpaper mask above the scrolling shell.
+      if (!narrow.matches) return;
+      observer.observe(chrome);
+      observer.observe(content);
+      window.addEventListener("scroll", schedule, { passive: true });
+      window.addEventListener("resize", schedule);
+      update();
+    };
+    sync();
+    narrow.addEventListener("change", sync);
+    return () => {
+      narrow.removeEventListener("change", sync);
+      stop();
     };
   }, [projectLanding, pathname]);
   useLayoutEffect(() => {
@@ -456,7 +488,9 @@ export default function App() {
           {user && !projectLanding && <LeftNav />}
           <main id="main" tabIndex={-1} className="container">
             {user && !projectLanding && <ModerationNotices key={user.id} />}
-            <AppRoutes onWallpaperPreview={setWallpaperPreview} onOpacityPreview={setOpacityPreview} onNotificationItems={remember} />
+            <FeedSessionContext.Provider value={feedSession}>
+              <AppRoutes onWallpaperPreview={setWallpaperPreview} onOpacityPreview={setOpacityPreview} onNotificationItems={remember} />
+            </FeedSessionContext.Provider>
           </main>
           {!wide && !guestLanding && <RightRail />}
         </div>

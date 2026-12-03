@@ -8,6 +8,7 @@ import { notFound } from "../utils/errors.js";
 import { toAuthor, type PopulatedComment, type PopulatedPost } from "../utils/serializers.js";
 import { AUTHOR_FIELDS, COMMUNITY_FIELDS, loadPost, readablePostFilter } from "./postAccess.js";
 import { loadPostMusic } from "./postMusic.js";
+import { attachmentUrls, dimensionsFor, loadImageDimensions } from "./imageDimensions.js";
 import { User } from "../models/User.js";
 import { Membership } from "../models/Membership.js";
 import { communityRole, meetsCommunityRole } from "./communityAccess.js";
@@ -59,9 +60,10 @@ export async function presentReposts(
     return post && !source.comment ? [post] : [];
   }))];
   const nestedPosts = selected.filter((post) => post.repost);
-  const [music, nested] = await Promise.all([
+  const [music, nested, dimensions] = await Promise.all([
     loadPostMusic(selected),
     presentReposts(nestedPosts.map((post) => post.repost), userId, depth - 1),
+    loadImageDimensions(selected),
   ]);
   const nestedById = new Map(nestedPosts.map((post, index) => [String(post._id), nested[index]]));
   const hidden = selected.filter((post) => post.hideAuthor && post.community);
@@ -97,7 +99,8 @@ export async function presentReposts(
         ? { id: "", username: "", displayName: "Автор скрыт", avatarUrl: null, plus: false } : toAuthor(post.author),
       content: post.content,
       createdAt: post.createdAt.toISOString(),
-      imageUrls: post.imageUrls?.length ? post.imageUrls : post.imageUrl ? [post.imageUrl] : [],
+      imageUrls: attachmentUrls(post),
+      imageDimensions: dimensionsFor(post, dimensions),
       musicAttachments: music.get(postId) ?? [],
       community: post.community ? { slug: post.community.slug, name: post.community.name, avatarUrl: post.community.avatarUrl } : undefined,
       repost: nestedById.get(postId),

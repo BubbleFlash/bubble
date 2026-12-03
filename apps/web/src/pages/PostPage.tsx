@@ -1,3 +1,4 @@
+import { useContext } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { PostListSkeleton } from "../components/Skeleton";
 import PostCard from "../components/PostCard";
@@ -12,6 +13,7 @@ import { displayNameOf } from "@commune/shared";
 import PostText from "../components/PostText";
 import PostImages from "../components/PostImages";
 import RepostCard from "../components/RepostCard";
+import { FeedSessionContext } from "../lib/feedWindow";
 
 function GuestPost({ id }: { id: string }) {
   const post = useQuery({ queryKey: ["public", "post", id], queryFn: () => api<PostDTO>(`/public/posts/${id}`) });
@@ -19,7 +21,7 @@ function GuestPost({ id }: { id: string }) {
     {post.isLoading && <PostListSkeleton count={1} />}{post.isError && <p className="error center">Запись не найдена.</p>}
     {post.data && <article className="card post"><strong className={post.data.community ? "community-name" : undefined}>{post.data.community?.name ?? displayNameOf(post.data.author)}</strong>
       {post.data.content && <PostText text={post.data.content} expandable={false} />}
-      <PostImages images={post.data.imageUrls?.length ? post.data.imageUrls : post.data.imageUrl ? [post.data.imageUrl] : []} adult={post.data.adult} alt="Изображение записи" />
+      <PostImages images={post.data.imageUrls?.length ? post.data.imageUrls : post.data.imageUrl ? [post.data.imageUrl] : []} adult={post.data.adult} dimensions={post.data.imageDimensions} alt="Изображение записи" />
       {post.data.musicAttachments.map((track) => <p key={track.id}>{track.unavailable ? "Трек недоступен" : `${track.artist} — ${track.title}`}</p>)}
       {post.data.repost && <RepostCard preview={post.data.repost} source={`public:${id}`} guest />}
       {post.data.community && post.data.author.id && <p className="muted">{displayNameOf(post.data.author)}</p>}
@@ -31,11 +33,15 @@ function MemberPostPage({ feedReturnKey }: { feedReturnKey?: string }) {
   const { id = "" } = useParams();
   const [params] = useSearchParams();
   const location = useLocation();
-  const origin = (location.state as { communityReturn?: { path: string; scrollY: number; mainScroll: number; postId?: string; postTop?: number } } | null)?.communityReturn;
+  const session = useContext(FeedSessionContext);
+  const entry = location.state as { feedHistoryKey?: string; communityReturn?: { path: string; scrollY: number; mainScroll: number; postId?: string; postTop?: number } } | null;
+  const origin = entry?.communityReturn;
   const communityReturn = origin && /^\/c\/[^/?#]+$/.test(origin.path) && Number.isFinite(origin.scrollY) && Number.isFinite(origin.mainScroll) ? origin : undefined;
+  const source = entry?.feedHistoryKey;
+  const returnKey = typeof source === "string" && session?.history.has(source) ? source : feedReturnKey;
   const returnState = communityReturn
     ? { restoreCommunityScroll: communityReturn }
-    : feedReturnKey ? { restoreFeedVisit: feedReturnKey } : undefined;
+    : returnKey ? { feedHistoryKey: returnKey } : undefined;
   const post = usePost(id);
   useTrackView(id);
 
