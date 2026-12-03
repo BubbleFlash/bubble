@@ -1,5 +1,6 @@
 export const navigationImages: Partial<Record<IconName, string>> = { user: "/icons/navigation/profile.png", home: "/icons/navigation/feed.png", search: "/icons/navigation/search.png", mail: "/icons/navigation/messages.png", music: "/icons/navigation/music.png", games: "/icons/navigation/games.png", users: "/icons/navigation/communities.png", bell: "/icons/navigation/notifications.png", friends: "/icons/navigation/friends.png", settings: "/icons/navigation/settings.png", menu: "/icons/navigation/menu.png", shield: "/icons/navigation/moderation.png", flag: "/icons/navigation/reports.png" };
 import type { IconName } from "../components/Icon";
+import { canAccessModeration, type Role } from "@commune/shared";
 
 export type NavigationItem = { id: string; label: string; guestLabel?: string; to: (username: string) => string; icon: IconName; audience: "member" | "guest"; surfaces: readonly ("desktop" | "drawer" | "bottom" | "header")[]; end?: boolean };
 const friends = { id: "friends", label: "Друзья", to: () => "/friends", audience: "member" } as const;
@@ -22,8 +23,8 @@ export function navigationFor(audience: NavigationItem["audience"], surface: Nav
   return navigation.filter((item) => item.audience === audience && item.surfaces.includes(surface));
 }
 
-export function inStaffArea(role: string | undefined, path: string) {
-  return ((role === "admin" || role === "moderator") && path === "/moderation") ||
+export function inStaffArea(role: Role | undefined, path: string) {
+  return (canAccessModeration(role) && path === "/moderation") ||
     (role === "admin" && (path === "/admin" || path.startsWith("/admin/")));
 }
 

@@ -360,24 +360,48 @@ integration("reposts on isolated MongoDB", () => {
     await Community.deleteOne({ _id: community._id });
   });
 
-  it("lets an administrator pin a public post in the main feed", async () => {
+  it("lets an administrator pin old posts from any author while preserving audience and pagination", async () => {
     await User.updateOne({ _id: ids.get("alice") }, { $set: { role: "admin" } });
-    const own = await newPost("alice", "Закреплённая в ленте");
-    const other = await newPost("boris", "Чужая запись");
+    const other = (await Post.create({
+      _id: mongoose.Types.ObjectId.createFromTime(1_577_836_800),
+      author: ids.get("boris"), content: "Давняя чужая запись", createdAt: new Date("2020-01-01"),
+    })).id;
+    const own = await newPost("alice", "Более новая запись");
+    const privatePost = await newPost("boris", "Личная запись", { visibility: "private" });
     expect((await api.put(`/api/admin/feed-pin/${own}`).set(auth("boris"))).status).toBe(403);
-    expect((await api.put(`/api/admin/feed-pin/${other}`).set(auth("alice"))).status).toBe(403);
-    expect((await api.put(`/api/admin/feed-pin/${own}`).set(auth("alice"))).status).toBe(204);
-    expect((await get("alice", "/admin/feed-pin")).body.postId).toBe(own);
+    expect((await api.put(`/api/admin/feed-pin/${privatePost}`).set(auth("alice"))).status).toBe(404);
+    expect((await api.put(`/api/admin/feed-pin/${other}`).set(auth("alice"))).status).toBe(204);
+    expect((await get("alice", "/admin/feed-pin")).body.postId).toBe(other);
     const first = await get("vera", "/posts?feed=all&limit=1");
-    expect(first.body.items[0]).toMatchObject({ id: own, pinned: true });
+    expect(first.body.items[0]).toMatchObject({ id: other, pinned: true });
     const second = await get("vera", `/posts?feed=all&limit=1&cursor=${first.body.nextCursor}`);
-    expect(second.body.items[0].id).not.toBe(own);
+    expect(second.body.items[0].id).toBe(own);
+    const share = await repost("boris", own);
+    expect(share.status).toBe(201);
+    expect((await api.put(`/api/admin/feed-pin/${share.body.id}`).set(auth("alice"))).status).toBe(204);
+    expect((await get("vera", "/posts?feed=all&limit=1")).body.items[0]).toMatchObject({ id: share.body.id, pinned: true });
     const group = await Community.create({ slug: "feed_pin_group", name: "Группа", creator: ids.get("alice") });
     const groupPost = await Post.create({ author: ids.get("boris"), community: group._id, content: "Публикация сообщества" });
     expect((await api.put(`/api/admin/feed-pin/${groupPost.id}`).set(auth("alice"))).status).toBe(204);
     expect((await get("vera", "/posts?feed=all&limit=1")).body.items[0].id).toBe(groupPost.id);
+    const privateOwn = await newPost("alice", "Личная запись администратора", { visibility: "private" });
+    expect((await api.put(`/api/admin/feed-pin/${privateOwn}`).set(auth("alice"))).status).toBe(204);
+    expect((await get("alice", "/posts?feed=all&limit=1")).body.items[0]).toMatchObject({ id: privateOwn, pinned: true });
+    expect((await get("vera", "/posts?feed=all&limit=1")).body.items[0]).toMatchObject({ pinned: false });
+    expect((await get("alice", "/posts?feed=following&limit=1")).body.items[0].pinned).toBeUndefined();
+    const friendsPost = await newPost("boris", "Запись для друзей", { visibility: "friends" });
+    const createdFollows: mongoose.Types.ObjectId[] = [];
+    for (const [follower, following] of [["alice", "boris"], ["boris", "alice"]] as const) {
+      const filter = { follower: ids.get(follower), following: ids.get(following) };
+      if (!(await Follow.exists(filter))) createdFollows.push((await Follow.create(filter))._id);
+    }
+    expect((await api.put(`/api/admin/feed-pin/${friendsPost}`).set(auth("alice"))).status).toBe(204);
+    expect((await get("alice", "/posts?feed=all&limit=1")).body.items[0]).toMatchObject({ id: friendsPost, pinned: true });
+    expect((await get("vera", "/posts?feed=all&limit=1")).body.items[0]).toMatchObject({ pinned: false });
+    await Follow.deleteMany({ _id: { $in: createdFollows } });
     expect((await api.delete(`/api/admin/feed-pin/${groupPost.id}`).set(auth("alice"))).status).toBe(204);
-    expect((await api.delete(`/api/admin/feed-pin/${own}`).set(auth("alice"))).status).toBe(204);
+    expect((await get("alice", "/admin/feed-pin")).body.postId).toBe(friendsPost);
+    expect((await api.delete(`/api/admin/feed-pin/${friendsPost}`).set(auth("alice"))).status).toBe(204);
     await Community.deleteOne({ _id: group._id });
     await User.updateOne({ _id: ids.get("alice") }, { $set: { role: "user" } });
   });

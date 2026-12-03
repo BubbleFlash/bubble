@@ -165,7 +165,7 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onOpenGam
                 {navigationFor("member", "drawer").map((entry) => <span key={entry.id}>{item(entry.to(user.username), entry.icon, entry.label, entry.id === "messages" && msgCount > 0 ? <span className="pill">{msgCount}</span> : entry.id === "notifications" && count > 0 ? <span className="pill">{countLabel}</span> : undefined, entry.end)}</span>)}
                 {gamesInDrawer}
                 {user.role === "admin" && item("/admin", "shield", "Админка")}
-                {user.role === "moderator" && item("/moderation", "shield", "Модерация")}
+                {(user.role === "moderator" || user.role === "juniorModerator") && item("/moderation", "shield", "Модерация")}
                 {item("/about", "info", "О проекте")}
                 {item("/rules", "info", "Правила сообщества")}
               </nav>

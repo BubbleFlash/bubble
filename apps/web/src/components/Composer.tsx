@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import type { ChangeEvent, ClipboardEvent, FormEvent } from "react";
 import { useCreatePost } from "../hooks/usePosts";
+import { useOwnModerationNotices } from "../hooks/useModeration";
 import { useImageDraft } from "../hooks/useImageDraft";
 import { useImageDrop } from "../hooks/useImageDrop";
 import ImageDropHint from "./ImageDropHint";
@@ -18,6 +19,12 @@ import { clipboardImageFiles } from "../lib/images";
 import { useGrowingTextarea } from "../hooks/useGrowingTextarea";
 
 export default function Composer({ communitySlug }: { communitySlug?: string }) {
+  const notices = useOwnModerationNotices();
+  if (notices.isLoading || notices.data?.publishing) return null;
+  return <PostComposer communitySlug={communitySlug} />;
+}
+
+function PostComposer({ communitySlug }: { communitySlug?: string }) {
   const { user } = useAuth();
   const maxLength = communitySlug ? COMMUNITY_POST_LENGTH : user?.plus ? PLUS_POST_LENGTH : FREE_POST_LENGTH;
   const [content, setContent] = useState("");

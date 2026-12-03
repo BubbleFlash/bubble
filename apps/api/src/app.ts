@@ -169,8 +169,9 @@ export function createApp() {
   // registered before the JSON parser.
   app.post("/api/webhooks/lemonsqueezy", rawBody, asyncHandler(lemonSqueezyWebhook));
 
-  // The site editor saves four long texts together; all other routes keep the smaller limit.
+  // The site editor saves long texts or the full team roster together.
   app.use("/api/admin/site-content", express.json({ limit: "512kb" }));
+  app.use("/api/admin/site-team", express.json({ limit: "1536kb" }));
   app.use(express.json({ limit: "10kb" }));
   app.use(cookieParser());
 

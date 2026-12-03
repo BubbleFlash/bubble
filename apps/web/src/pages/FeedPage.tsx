@@ -175,7 +175,7 @@ export default function FeedPage({ visits }: { visits?: Map<string, FeedVisit> }
           </button>
         ))}
       </div>
-      <PostList inlineComments query={feed} emptyMessage={active.empty} pinTarget={tab === "all" ? "/admin/feed-pin" : undefined}
+      <PostList inlineComments query={feed} emptyMessage={active.empty}
         windowing={session && import.meta.env.VITE_FEED_WINDOW !== "0" ? {
           key: `${tab}:${revision}`, session, measurement: session.measurements[tab], remember, restore,
         } : undefined} />

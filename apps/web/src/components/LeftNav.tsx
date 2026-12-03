@@ -58,7 +58,7 @@ export default function LeftNav({ onOpenGames }: { onOpenGames: (trigger: HTMLBu
             <span className="side-label">Игры</span>
           </button>
           {user.role === "admin" && link("/admin", "shield", "Админка")}
-          {user.role === "moderator" && link("/moderation", "shield", "Модерация")}
+          {(user.role === "moderator" || user.role === "juniorModerator") && link("/moderation", "shield", "Модерация")}
         </>}
       </nav>
     </aside>

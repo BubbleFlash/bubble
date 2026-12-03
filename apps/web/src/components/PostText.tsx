@@ -54,7 +54,7 @@ export default function PostText({ text, expandable = true, retained }: { text: 
 
   return <>
     <div className="post-text__body">
-      <p ref={body} className={collapsed ? "post-body post-body--clamped" : "post-body"}><LinkedText text={text} /></p>
+      <p ref={body} className={collapsed ? "post-body post-body--clamped" : "post-body"}><LinkedText text={text} hashtags /></p>
       {expandable && <button ref={toggle} hidden type="button" className="link-btn post-read-more" aria-expanded={expanded}
         onClick={() => { if (retained) retained.expanded = !expanded; setExpanded(!expanded); }}>
         {expanded ? "Свернуть" : "Читать далее…"}

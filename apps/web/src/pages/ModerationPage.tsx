@@ -1,10 +1,10 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Navigate, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api, API_BASE, getAccessToken, tryRefresh, withQuery } from "../lib/api";
 import { useAuth } from "../store/auth";
 import { REASON_LABELS } from "../components/ReportForm";
-import type { AvatarFrame, MusicAttachmentDTO, ReportReason } from "@commune/shared";
+import { canAccessModeration, type AvatarFrame, type MusicAttachmentDTO, type ReportReason, type Role } from "@commune/shared";
 import Avatar from "../components/Avatar";
 import { LinkedText } from "../components/LinkContent";
 import ImageGallery from "../components/ImageGallery";
@@ -20,6 +20,7 @@ import { violationReasons } from "../lib/moderationReasons";
 import DevelopmentWidgetSettings from "../components/DevelopmentWidgetSettings";
 import SiteContentSettings from "../components/SiteContentSettings";
 import SiteTeamSettings from "../components/SiteTeamSettings";
+import FeedPinButton from "../components/FeedPinButton";
 import GameCatalogSettings from "../components/GameCatalogSettings";
 
 type Kind = "post" | "comment" | "wallpaper";
@@ -35,7 +36,7 @@ type Person = {
   _id: string;
   username: string;
   displayName?: string;
-  role?: string;
+  role?: Role;
   avatarUrl?: string | null;
   avatarFrame?: AvatarFrame | null;
 };
@@ -43,6 +44,7 @@ type Restriction = { reason: string; until?: string | null };
 type User = Person & {
   accountRestriction?: Restriction;
   publishingRestriction?: Restriction;
+  canLiftPublishing?: boolean;
   warnings?: Array<{ _id: string; reason: string; time: string }>;
 };
 type Report = {
@@ -50,6 +52,7 @@ type Report = {
   status?: Status;
   kind: "post" | "comment" | "wallpaper";
   post: string;
+  canPinPost?: boolean;
   reason: ReportReason;
   details?: string;
   decision?: string;
@@ -64,6 +67,7 @@ type Report = {
     imageUrls?: string[];
     createdAt?: string;
     moderationState?: State;
+    moderationReviewPending?: boolean;
     purgedAt?: string;
     deletionPending?: boolean;
   };
@@ -71,6 +75,7 @@ type Report = {
 type History = {
   kind: string;
   target: string;
+  targetUsername?: string;
   actorName?: string;
   event: {
     _id: string;
@@ -87,6 +92,7 @@ type Page<T> = { items: T[]; nextCursor: string | null };
 const measures = {
   warning: "Предупреждение",
   publishing: "Запрет публикаций",
+  permanentPublishing: "Запрет публикаций бессрочно",
   temporary: "Временная блокировка",
   permanent: "Бессрочная блокировка",
   liftPublishing: "Снять запрет публикаций",
@@ -101,7 +107,8 @@ const actions: Record<string, string> = {
   dismissed: "Жалоба отклонена",
   resolved: "Жалоба рассмотрена",
   "role:moderator": "Назначение модератора",
-  "role:user": "Снятие роли модератора",
+  "role:juniorModerator": "Назначение младшего модератора",
+  "role:user": "Снятие роли",
 };
 const entities: Record<string, string> = {
   user: "Пользователь",
@@ -252,23 +259,32 @@ function ActionForm({
 
 function UserActions({
   target,
-  admin,
+  role,
   self,
   send,
 }: {
   target: User;
-  admin: boolean;
+  role: Role;
   self: string;
   send: Send;
 }) {
-  if (target._id === self || target.role === "admin" || (!admin && target.role === "moderator"))
+  const admin = role === "admin";
+  const junior = role === "juniorModerator";
+  if (target._id === self || target.role === "admin" || (!admin && target.role === "moderator") ||
+    (junior && canAccessModeration(target.role)))
     return null;
   const permanent = target.accountRestriction && !target.accountRestriction.until;
-  const available: Array<keyof typeof measures> = ["warning", "publishing"];
-  if (admin || !permanent) available.push("temporary");
-  if (admin) available.push("permanent");
-  if (target.publishingRestriction) available.push("liftPublishing");
-  if (target.accountRestriction && (admin || !permanent)) available.push("liftAccount");
+  const available: Array<keyof typeof measures> = [];
+  if (!junior || !target.publishingRestriction) available.push("publishing", "permanentPublishing");
+  if (!junior) {
+    available.unshift("warning");
+    if (admin || !permanent) available.push("temporary");
+    if (admin) available.push("permanent");
+  }
+  if (target.publishingRestriction && (!junior || target.canLiftPublishing)) available.push("liftPublishing");
+  if (!junior && target.accountRestriction && (admin || !permanent)) available.push("liftAccount");
+  const changeRole = (next: Role, reason: string) =>
+    send("/moderation/users/" + target._id + "/role", { role: next, reason }, "PATCH");
   return (
     <div className="moderation-buttons">
       {available.map((action) => (
@@ -286,16 +302,14 @@ function UserActions({
         <ActionForm
           label={target.role === "moderator" ? "Снять роль модератора" : "Назначить модератором"}
           reasonKind={target.role === "moderator" ? "removeRole" : "appoint"}
-          onAction={(reason) =>
-            send(
-              "/moderation/users/" + target._id + "/role",
-              {
-                role: target.role === "moderator" ? "user" : "moderator",
-                reason,
-              },
-              "PATCH",
-            )
-          }
+          onAction={(reason) => changeRole(target.role === "moderator" ? "user" : "moderator", reason)}
+        />
+      )}
+      {!junior && target.role !== "moderator" && (
+        <ActionForm
+          label={target.role === "juniorModerator" ? "Снять роль младшего модератора" : "Назначить младшим модератором"}
+          reasonKind={target.role === "juniorModerator" ? "removeRole" : "appoint"}
+          onAction={(reason) => changeRole(target.role === "juniorModerator" ? "user" : "juniorModerator", reason)}
         />
       )}
     </div>
@@ -304,7 +318,7 @@ function UserActions({
 
 type Send = (path: string, body: object, method?: string) => Promise<void>;
 
-function ModerationHelp() {
+function ModerationHelp({ junior }: { junior: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const button = useRef<HTMLButtonElement>(null);
   const titleId = useId();
@@ -320,12 +334,17 @@ function ModerationHelp() {
         <h2 id={titleId}>Информация о модерации</h2>
       </AeroTitlebar>
       <div className="aero-dialog__body moderation-help-body">
+        {junior ? <>
+          <p>В разделе «Жалобы» можно скрыть запись по открытой жалобе. Модератор или администратор проверит жалобу и примет решение.</p>
+          <p>В разделе «Пользователи» можно запретить публикации на выбранный срок или бессрочно. Здесь же можно снять выданный вами запрет.</p>
+        </> : <>
         <p><strong>Сначала проверьте контекст.</strong> Откройте жалобу, сам материал и историю автора. Если данных недостаточно или нарушения нет, отклоните жалобу и укажите причину.</p>
         <p><strong>Нарушающий материал.</strong> Скройте запись, комментарий или фон, если решение может потребовать пересмотра: скрытое можно восстановить во вкладке «Контент». Удаление необратимо. Чужую запись также можно удалить прямо из её карточки с указанием причины.</p>
-        <p><strong>После проверки жалобы.</strong> Если меры приняты или нарушение устранено, отметьте жалобу рассмотренной. При скрытии или удалении открытые жалобы на материал закрываются автоматически.</p>
-        <p><strong>Действия с пользователем.</strong> Во вкладке «Пользователи» найдите аккаунт и изучите историю. Предупреждение фиксирует нарушение; запрет публикаций ограничивает публикации на выбранный срок; временная блокировка ограничивает доступ на выбранный срок. При ошибке или пересмотре решения снимите ограничение или предупреждение с причиной.</p>
-        <p><strong>Полномочия.</strong> Только администратор назначает и снимает модераторов и применяет бессрочную блокировку. Модератор не может применять меры к администраторам и другим модераторам.</p>
+        <p><strong>После проверки жалобы.</strong> При скрытии или удалении открытые жалобы закрываются автоматически. Если запись скрыл младший модератор, подтвердите скрытие или восстановите запись и укажите итог по жалобе.</p>
+        <p><strong>Действия с пользователем.</strong> Во вкладке «Пользователи» найдите аккаунт и изучите историю. Запрет публикаций можно выдать на срок или бессрочно. При пересмотре снимите ограничение или предупреждение с причиной.</p>
+        <p><strong>Полномочия.</strong> Младших модераторов назначают и снимают модераторы и администраторы. Назначение модераторов и бессрочная блокировка аккаунта доступны администратору.</p>
         <p><strong>Журнал.</strong> Проверяйте автора действия, дату и причину. Указывайте понятную причину каждого решения, чтобы его можно было пересмотреть.</p>
+        </>}
         <button type="button" className="btn" onClick={() => dialog.current?.close()}>Понятно</button>
       </div>
     </dialog>
@@ -460,7 +479,7 @@ function HistoryList({ user }: { user?: string }) {
         </p>
       )}
       {history.data?.items.length === 0 && <p>История пуста.</p>}
-      {history.data?.items.map(({ kind, target, actorName, event }) => (
+      {history.data?.items.map(({ kind, target, targetUsername, actorName, event }) => (
         <article className="card moderation-card" key={event._id}>
           <strong>{actions[event.action] ?? event.action}</strong>
           <p>{event.reason}</p>
@@ -470,7 +489,11 @@ function HistoryList({ user }: { user?: string }) {
           </p>
           {!user && (
             <p className="muted">
-              {entities[kind]} · {target}
+              {entities[kind]} · {kind === "user" ? (
+                targetUsername
+                  ? <Link to={`/u/${encodeURIComponent(targetUsername)}`}>@{targetUsername}</Link>
+                  : "Аккаунт недоступен"
+              ) : target}
             </p>
           )}
           {event.until && <p>До {new Date(event.until).toLocaleString("ru-RU")}</p>}
@@ -481,24 +504,25 @@ function HistoryList({ user }: { user?: string }) {
   );
 }
 
-function Reports({ send, openUser }: { send: Send; openUser: (account: Person) => void }) {
+function Reports({ send, openUser, junior }: { send: Send; openUser: (account: Person) => void; junior: boolean }) {
   const [params, setParams] = useSearchParams();
   const reportId = /^[a-f0-9]{24}$/i.test(params.get("report") ?? "") ? params.get("report")! : undefined;
   const reportKind = params.get("kind");
-  const selectedKind = reportId && (reportKind === "post" || reportKind === "comment" || reportKind === "wallpaper") ? reportKind : undefined;
+  const selectedKind = reportId && (reportKind === "post" || (!junior && (reportKind === "comment" || reportKind === "wallpaper"))) ? reportKind : undefined;
   const [kind, setKind] = useState<Kind | "all" | "wallpaper">("all");
   const [status, setStatus] = useState<Status>("open");
   const [cursor, setCursor] = useState<string>();
+  const queryKind = junior ? "post" : kind;
   const queue = useQuery({
-    queryKey: selectedKind ? ["moderation", "report", selectedKind, reportId] : ["moderation", "reports", kind, status, cursor],
-    queryFn: () => api<Page<Report>>(withQuery("/moderation/reports", selectedKind ? { kind: selectedKind, status: "all", report: reportId } : { kind, status, cursor })),
+    queryKey: selectedKind ? ["moderation", "report", selectedKind, reportId, junior] : ["moderation", "reports", queryKind, status, cursor, ...(junior ? ["juniorModerator"] : [])],
+    queryFn: () => api<Page<Report>>(withQuery("/moderation/reports", selectedKind ? { kind: selectedKind, status: junior ? "open" : "all", report: reportId } : { kind: queryKind, status, cursor })),
     refetchOnMount: "always",
     staleTime: 0,
   });
   return (
     <>
       {selectedKind && <button type="button" className="btn btn-outline" onClick={() => setParams({})}>Все жалобы</button>}
-      {!selectedKind && <div className="moderation-buttons">
+      {!selectedKind && !junior && <div className="moderation-buttons">
         <label>
           Тип{" "}
           <select
@@ -540,16 +564,19 @@ function Reports({ send, openUser }: { send: Send; openUser: (account: Person) =
         const contentState = report.target?.moderationState ?? "published";
         const reportKind = report.kind;
         const path = "/moderation/content/" + reportKind + "/" + report.post;
+        const authorsCanBeModerated = !junior || Boolean(report.author && !canAccessModeration(report.author.role));
+        const pending = contentState === "hidden" && report.target?.moderationReviewPending;
         return (
           <article className="card moderation-card" key={report._id}>
             <div className="moderation-report-header">
               <strong>{REASON_LABELS[report.reason]}</strong>
             <div className="moderation-buttons moderation-report-actions">
+              {report.canPinPost && <FeedPinButton postId={report.post} />}
               {report.target && contentState !== "withdrawn" && (
                 <>
-                  {contentState === "published" && (
+                  {authorsCanBeModerated && (contentState === "published" || (!junior && pending)) && (
                     <ActionForm
-                      label="Скрыть"
+                      label={pending ? "Подтвердить скрытие" : junior ? "Скрыть до проверки" : "Скрыть"}
                       reasonKind="violation"
                       icon="eye"
                       onAction={(reason) =>
@@ -557,7 +584,7 @@ function Reports({ send, openUser }: { send: Send; openUser: (account: Person) =
                       }
                     />
                   )}
-                  {(contentState !== "removed" || !report.target?.purgedAt || report.target?.deletionPending) && (
+                  {!junior && (contentState !== "removed" || !report.target?.purgedAt || report.target?.deletionPending) && (
                     <ActionForm
                       label="Удалить"
                       reasonKind="violation"
@@ -567,7 +594,7 @@ function Reports({ send, openUser }: { send: Send; openUser: (account: Person) =
                       }
                     />
                   )}
-                  {contentState === "hidden" && (
+                  {!junior && contentState === "hidden" && (
                     <ActionForm
                       label="Восстановить"
                       reasonKind="restore"
@@ -579,7 +606,7 @@ function Reports({ send, openUser }: { send: Send; openUser: (account: Person) =
                   )}
                 </>
               )}
-              {(selectedKind ? !report.status || report.status === "open" : status === "open") && (
+              {!junior && !pending && (selectedKind ? !report.status || report.status === "open" : status === "open") && (
                 <>
                   <ActionForm
                     label="Отклонить"
@@ -607,6 +634,7 @@ function Reports({ send, openUser }: { send: Send; openUser: (account: Person) =
               )}
             </div>
             </div>
+            {pending && <p className="muted">Запись скрыта младшим модератором и ожидает проверки.</p>}
             {reportKind === "wallpaper" && <p><strong>Жалоба на фон{report.target?.name ? " · " + report.target.name : ""}</strong></p>}
             {selectedKind && <p className="muted">{report.status === "resolved" ? "Решённая" : report.status === "dismissed" ? "Отклонённая" : "Открытая"}</p>}
             <div className="moderation-person">
@@ -649,9 +677,9 @@ function Reports({ send, openUser }: { send: Send; openUser: (account: Person) =
                     size={36}
                   />
                   <div>
-                    <button className="link-btn" onClick={() => openUser(report.author!)}>
+                    {authorsCanBeModerated ? <button className="link-btn" onClick={() => openUser(report.author!)}>
                       {report.author.displayName || report.author.username}
-                    </button>
+                    </button> : <strong>{report.author.displayName || report.author.username}</strong>}
                     <span className="repost-card__date muted">
                       {reportKind === "post"
                         ? "Запись"
@@ -697,7 +725,7 @@ function Content({ send }: { send: Send }) {
   const contents = useQuery({
     queryKey: ["moderation", "content", kind, target, cursor],
     queryFn: () =>
-      api<Page<NonNullable<Report["target"]> & { kind: Kind; author?: Person; musicAttachments?: MusicAttachmentDTO[] }>>(
+      api<Page<NonNullable<Report["target"]> & { kind: Kind; author?: Person; musicAttachments?: MusicAttachmentDTO[]; canPinPost?: boolean }>>(
         withQuery("/moderation/content", { kind, target: target || undefined, cursor }),
       ),
   });
@@ -743,6 +771,7 @@ function Content({ send }: { send: Send }) {
       {contents.data?.items.map((item) => {
         const path = "/moderation/content/" + item.kind + "/" + item._id;
         const state = item.moderationState ?? "published";
+        const pending = state === "hidden" && item.moderationReviewPending;
         return (
           <article key={item._id} className="card moderation-card">
             <strong>{states[state]}</strong>
@@ -778,9 +807,10 @@ function Content({ send }: { send: Send }) {
               <p className="muted">Содержимое недоступно.</p>
             )}
             <div className="moderation-buttons">
-              {state === "published" && (
+              {item.canPinPost && <FeedPinButton postId={item._id} />}
+              {(state === "published" || pending) && (
                 <ActionForm
-                  label="Скрыть"
+                  label={pending ? "Подтвердить скрытие" : "Скрыть"}
                   reasonKind="violation"
                   onAction={(reason) => send(path, { state: "hidden", reason })}
                 />
@@ -819,14 +849,15 @@ export default function ModerationPage() {
   const [search, setSearch] = useState("");
   const [cursor, setCursor] = useState<string>();
   const [selected, setSelected] = useState<Person>();
-  const staff = user?.role === "admin" || user?.role === "moderator";
+  const staff = canAccessModeration(user?.role);
+  const junior = user?.role === "juniorModerator";
   const users = useQuery({
-    queryKey: ["moderation", "users", search, cursor],
+    queryKey: ["moderation", "users", search, cursor, junior],
     queryFn: () => api<Page<User>>(withQuery("/moderation/users", { q: search, cursor })),
     enabled: staff && section === "Пользователи" && !selected,
   });
   const detail = useQuery({
-    queryKey: ["moderation", "user", selected?._id],
+    queryKey: ["moderation", "user", selected?._id, junior],
     queryFn: () => api<User>("/moderation/users/" + selected?._id),
     enabled: staff && section === "Пользователи" && Boolean(selected),
   });
@@ -835,18 +866,19 @@ export default function ModerationPage() {
     await cache.invalidateQueries();
   };
   if (!staff || !user) return <Navigate to="/" replace />;
+  const currentSection = junior && section !== "Жалобы" && section !== "Пользователи" ? "Жалобы" : section;
   return (
     <section className="moderation">
       <div className="moderation-page-header">
         <h1 className="page-title">Панель модерации</h1>
-        <ModerationHelp />
+        <ModerationHelp junior={junior} />
       </div>
       <nav className="tabs feed-tabs moderation-tabs" aria-label="Панель модерации">
-        {["Жалобы", "Пользователи", "Контент", "Журнал", "Игры", ...(user.role === "admin" ? ["Регистрация", "Тестовый доступ", "Дневник", "Тексты", "Лимиты", "Сбор"] : [])].map((name) => (
+        {["Жалобы", "Пользователи", ...(junior ? [] : ["Контент", "Журнал", "Игры"]), ...(user.role === "admin" ? ["Регистрация", "Тестовый доступ", "Дневник", "Тексты", "Лимиты", "Сбор"] : [])].map((name) => (
           <button
             key={name}
-            className={"tab" + (section === name ? " active" : "")}
-            aria-pressed={section === name}
+            className={"tab" + (currentSection === name ? " active" : "")}
+            aria-pressed={currentSection === name}
             onClick={() => {
               setSelected(undefined);
               setSection(name);
@@ -861,24 +893,25 @@ export default function ModerationPage() {
           </button>
         ))}
       </nav>
-      {section === "Жалобы" && (
+      {currentSection === "Жалобы" && (
         <Reports
           send={send}
+          junior={junior}
           openUser={(account) => {
             setSelected(account);
             setSection("Пользователи");
           }}
         />
       )}
-      {section === "Журнал" && <HistoryList />}
-      {section === "Игры" && <GameCatalogSettings key={user.id} />}
+      {currentSection === "Журнал" && <HistoryList />}
+      {currentSection === "Игры" && <GameCatalogSettings key={user.id} />}
       {section === "Регистрация" && user.role === "admin" && <RegistrationSettings />}
       {section === "Тестовый доступ" && user.role === "admin" && <TestGateSettings />}
       {section === "Лимиты" && user.role === "admin" && <RateLimitSettings />}
       {section === "Сбор" && user.role === "admin" && <FundraiserSettings />}
       {section === "Дневник" && user.role === "admin" && <DevelopmentWidgetSettings />}
       {section === "Тексты" && user.role === "admin" && <><SiteContentSettings /><SiteTeamSettings /></>}
-      {section === "Контент" && <Content send={send} />}
+      {currentSection === "Контент" && <Content send={send} />}
       {section === "Пользователи" &&
         (selected ? (
           <>
@@ -907,11 +940,7 @@ export default function ModerationPage() {
                   </strong>
                 </div>
                 <p>
-                  {detail.data.role === "moderator"
-                    ? "Модератор"
-                    : detail.data.role === "admin"
-                      ? "Администратор"
-                      : "Пользователь"}
+                  {{ admin: "Администратор", moderator: "Модератор", juniorModerator: "Младший модератор", user: "Пользователь" }[detail.data.role ?? "user"]}
                 </p>
                 {(
                   [
@@ -941,14 +970,16 @@ export default function ModerationPage() {
                 ))}
                 <UserActions
                   target={detail.data}
-                  admin={user.role === "admin"}
+                  role={user.role}
                   self={user.id}
                   send={send}
                 />
               </article>
             )}
-            <h2>История наказаний</h2>
-            <HistoryList key={selected._id} user={selected._id} />
+            {!junior && <>
+              <h2>История наказаний</h2>
+              <HistoryList key={selected._id} user={selected._id} />
+            </>}
           </>
         ) : (
           <>

@@ -107,9 +107,15 @@ export async function sendPostPage(
   if (cursor && !mongoose.isValidObjectId(cursor)) throw badRequest("Invalid cursor");
 
   const accessFilter = await readablePostFilter(req.userId);
-  const pinned = !cursor && pin?.id ? await Post.findOne({ ...baseFilter, ...accessFilter, _id: pin.id })
+  const pinnedId = pin?.id;
+  const pinned = !cursor && pinnedId ? await Post.findOne({ ...baseFilter, ...accessFilter, _id: pinnedId })
     .populate("author", AUTHOR_FIELDS).populate("community", COMMUNITY_FIELDS).lean() as unknown as PopulatedPost | null : null;
-  const filter = { ...baseFilter, ...accessFilter, ...(pin?.id ? { _id: { $ne: pin.id, ...(cursor ? { $lt: cursor } : {}) } } : cursor ? { _id: { $lt: cursor } } : {}) };
+  const filter = {
+    ...baseFilter,
+    ...accessFilter,
+    ...(pin?.global ? { $nor: [{ repost: { $ne: null }, content: { $not: /\S/ } }] } : {}),
+    ...((cursor || pinnedId) && { _id: { ...(cursor && { $lt: cursor }), ...(pinnedId && { $ne: pinnedId }) } }),
+  };
   const rows = (await Post.find(filter)
     .sort({ _id: -1 })
     .limit(limit + 1 - (pinned ? 1 : 0))
@@ -122,7 +128,10 @@ export async function sendPostPage(
   const posts = rows.slice(0, capacity);
   const items = await presentPosts(req.userId!, pinned ? [pinned, ...posts] : posts);
   const body: Page<PostDTO> = {
-    items: items.map((item) => ({ ...item, ...(pin ? { pinned: item.id === String(pin.id), canPin: pin.canPin && (!pin.global || ((item.visibility === undefined || item.visibility === "public") && (item.author.id === req.userId || item.community?.creatorId === req.userId))) } : {}) })),
+    items: items.map((item) => ({ ...item, ...(pin ? {
+      pinned: item.id === pinned?._id.toString(),
+      canPin: pin.canPin,
+    } : {}) })),
     nextCursor: hasMore ? (posts[posts.length - 1]?._id.toString() ?? "ffffffffffffffffffffffff") : null,
   };
   res.json(body);
@@ -148,8 +157,6 @@ export async function listPosts(req: Request, res: Response) {
       { community: null, author: { $in: [...follows.map((follow) => follow.following), req.userId] } },
       { community: { $in: communities.map((community) => community._id) } },
     ] });
-  } else {
-    (baseFilter.$and as object[]).push({ $or: [{ repost: null }, { content: /\S/ }] });
   }
   const globalPin = feed === "all" ? await FeedSettings.findById("main-feed").lean() : null;
   await sendPostPage(req, res, baseFilter, feed === "all" ? { id: globalPin?.pinnedPost, canPin: req.userRole === "admin", global: true } : undefined);
@@ -162,12 +169,12 @@ export async function getFeedPin(_req: Request, res: Response) {
 
 export async function pinFeedPost(req: Request, res: Response) {
   const id = param(req, "id");
-  const post = await Post.findOne({ _id: id, ...await readablePostFilter() }).select("author community").lean();
-  if (!post) throw notFound("Public post not found");
-  const community = post.community ? await Community.findById(post.community).select("creator").lean() : null;
-  if (String(post.author) !== req.userId && String(community?.creator) !== req.userId) throw forbidden("You can pin your own post or a post from your community");
-  if (req.method === "DELETE") await FeedSettings.updateOne({ _id: "main-feed", pinnedPost: post._id }, { $unset: { pinnedPost: 1 } });
-  else await FeedSettings.updateOne({ _id: "main-feed" }, { $set: { pinnedPost: post._id } }, { upsert: true });
+  if (req.method === "DELETE") {
+    await FeedSettings.updateOne({ _id: "main-feed", pinnedPost: id }, { $unset: { pinnedPost: 1 } });
+  } else {
+    await loadReadablePostAuthor(id, req.userId!);
+    await FeedSettings.updateOne({ _id: "main-feed" }, { $set: { pinnedPost: id } }, { upsert: true });
+  }
   res.status(204).end();
 }
 

@@ -6,6 +6,7 @@ import { repostSource } from "./repostSource.js";
 const postSchema = new Schema(
   {
     ...contentModerationFields,
+    moderationReviewPending: Boolean,
     author: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
     content: { type: String, trim: true, maxlength: 2000, default: "" },
     imageUrl: { type: String, default: null, index: true, sparse: true },

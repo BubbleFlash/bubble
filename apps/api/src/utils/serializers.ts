@@ -133,7 +133,7 @@ export function toPublicUser(u: UserLike): PublicUser {
     bio: u.bio ?? "",
     avatarUrl: u.avatarUrl ?? null,
     avatarFrame: u.avatarFrame ?? undefined,
-    role: u.role === "admin" || u.role === "moderator" ? u.role : "user",
+    role: u.role === "admin" || u.role === "moderator" || u.role === "juniorModerator" ? u.role : "user",
     plus: isPlusActive(u.plusUntil),
     emailVerified: Boolean(u.emailVerified),
     createdAt: u.createdAt.toISOString(),

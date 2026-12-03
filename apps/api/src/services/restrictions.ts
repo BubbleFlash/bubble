@@ -28,7 +28,9 @@ export function accountRestriction(user: RestrictedUser) {
 
 export function publishingRestriction(user: RestrictedUser) {
   const restriction = user.publishingRestriction;
-  return restriction?.until && restriction.until.getTime() > Date.now() ? restriction : null;
+  if (!restriction) return null;
+  if (restriction.until === null) return restriction.reason ? restriction : null;
+  return restriction.until && restriction.until.getTime() > Date.now() ? restriction : null;
 }
 
 export function restrictionError(kind: "account" | "publishing", restriction: Restriction) {

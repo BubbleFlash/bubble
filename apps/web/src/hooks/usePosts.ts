@@ -8,11 +8,40 @@ import {
 } from "@tanstack/react-query";
 import type { CommentDTO, CreateCommentInput, CreatePostInput, Page, PostDTO, UpdateCommunityPostInput } from "@commune/shared";
 import { COMMENTS_PAGE_SIZE } from "@commune/shared";
-import { api, withQuery } from "../lib/api";
+import { api, ApiError, withQuery } from "../lib/api";
+import { ownModerationNoticesKey, type OwnModerationNotices } from "./useModeration";
 import { readAcrossTabs, sharedStaleTime } from "../lib/tabQueries";
 import { useAuth } from "../store/auth";
+import { refreshFeed } from "../lib/feedNavigation";
 
 export type FeedType = "all" | "following";
+
+export function useFeedPin(postId?: string) {
+  const { user } = useAuth();
+  const cache = useQueryClient();
+  const canPin = user?.role === "admin" && Boolean(postId);
+  const queryKey = ["global-feed-pin", user?.id];
+  const pin = useQuery({
+    queryKey,
+    queryFn: ({ signal }) => api<{ postId: string | null }>("/admin/feed-pin", { signal }),
+    enabled: canPin,
+  });
+  const pinned = pin.data?.postId === postId;
+  const change = useMutation({
+    mutationFn: (id: string) => api<void>(`/admin/feed-pin/${id}`, { method: pinned ? "DELETE" : "PUT" }),
+    onSuccess: async () => {
+      await Promise.all([cache.invalidateQueries({ queryKey, exact: true }), refreshFeed(cache, "all")]);
+    },
+  });
+  return {
+    canPin,
+    pinned,
+    label: pinned ? "Открепить из ленты «Все записи»" : "Закрепить в ленте «Все записи»",
+    disabled: !pin.data || change.isPending,
+    error: change.error?.message,
+    toggle: () => { if (canPin && postId && pin.data && !change.isPending) change.mutate(postId); },
+  };
+}
 
 export function useFeed(feed: FeedType = "all") {
   const { confirmed } = useAuth();
@@ -68,10 +97,21 @@ export function useComments(id: string, linkedCommentId?: string, enabled = true
 
 export function useCreatePost() {
   const qc = useQueryClient();
+  const { user } = useAuth();
   return useMutation({
     mutationFn: (input: CreatePostInput) => api<PostDTO>("/posts", { method: "POST", body: input }),
     // ["feed"] also covers community feeds, which are keyed ["feed", "community", slug].
     onSuccess: () => qc.invalidateQueries({ queryKey: ["feed"] }),
+    onError: async (error) => {
+      if (!user || !(error instanceof ApiError) || error.restriction?.kind !== "publishing") return;
+      const { reason, until } = error.restriction;
+      const queryKey = ownModerationNoticesKey(user.id);
+      await qc.cancelQueries({ queryKey, exact: true });
+      qc.setQueryData<OwnModerationNotices>(queryKey, (notices) => ({
+        warnings: notices?.warnings ?? [],
+        publishing: { reason, until },
+      }));
+    },
   });
 }
 

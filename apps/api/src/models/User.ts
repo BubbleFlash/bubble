@@ -1,4 +1,4 @@
-import { DISPLAY_NAME_MAX_LENGTH, musicSettingsSchema } from "@commune/shared";
+import { DISPLAY_NAME_MAX_LENGTH, musicSettingsSchema, SITE_ROLES } from "@commune/shared";
 import { moderationFields } from "./moderationFields.js";
 import { Schema, model } from "mongoose";
 import type { InferSchemaType } from "mongoose";
@@ -51,7 +51,7 @@ const userSchema = new Schema(
     },
     accountRestriction: { reason: String, until: Date },
     publishingRestriction: { reason: String, until: Date },
-    role: { type: String, enum: ["user", "moderator", "admin"], default: "user" },
+    role: { type: String, enum: [...SITE_ROLES], default: "user" },
     banned: { type: Boolean, default: false },
     friendsVisibility: {
       type: String,

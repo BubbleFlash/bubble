@@ -582,6 +582,16 @@
 .site-content-editor label { display: grid; gap: 5px; }
 .site-content-editor textarea { width: 100%; box-sizing: border-box; resize: vertical; }
 .site-content-editor > button { justify-self: start; }
+.site-team-add, .site-team-category__controls { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.site-team-add, .site-team-participant { min-width: 0; padding: 8px; border: 1px solid var(--aero-color-border); border-radius: var(--aero-radius-control); }
+.site-team-category { min-width: 0; }
+.site-team-category__controls > label, .site-team-add > label { flex: 1 1 9rem; }
+.site-team-add .error { flex-basis: 100%; }
+.site-team-participant { display: grid; gap: 6px; background: var(--aero-color-surface); }
+.site-team-participant legend { max-width: 100%; overflow-wrap: anywhere; }
+.site-team-participant .site-team-extra label { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
+.site-team-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.site-team-icon { display: grid; width: 34px; min-height: 34px; padding: 0; place-items: center; }
 .post-text__body .post-read-more { font-size: inherit; line-height: inherit; font-weight: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .post-text__body .post-read-more[hidden] { display: none; }
 .composer > .image-draft { margin-top: 8px; }
@@ -1006,6 +1016,10 @@
   gap: 8px;
 }
 .repost-card__header .avatar { flex-shrink: 0; }
+.feed-pin-preview { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.feed-pin-control { min-width: 0; }
+.feed-pin-control__button { display: grid; place-items: center; width: 34px; min-height: 34px; padding: 0; }
+.repost-card__header > .feed-pin-control { margin-inline-start: auto; }
 .repost-card__header > div { min-width: 0; }
 .repost-card__date { display: block; font-size: .8rem; }
 .repost-card .post-body { margin: 8px 0; white-space: pre-wrap; }
