@@ -93,6 +93,166 @@ async function moveCaretToEnd(field: Locator) {
   });
 }
 
+test("open the games catalog from member navigation and publish a link as moderator", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", (route) => route.fulfill({
+    json: { accessToken: "fixture", user: { ...viewer, role: "moderator" } },
+  }));
+  const items = [{ id: "ghosty", name: "Гости", url: "https://ghosty-web.com.ru/", logoUrl: "/ghosty-game.webp" }];
+  let helpText = "Чтобы добавить игру, обратитесь к модераторам.";
+  const logo = `/uploads/${"a".repeat(32)}.gif`;
+  const image = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+  await page.route("**/api/games", (route) => route.fulfill({ json: { items, helpText } }));
+  await page.route("**/api/moderation/games/help", (route) => {
+    expect(route.request().method()).toBe("PUT");
+    ({ helpText } = route.request().postDataJSON());
+    return route.fulfill({ json: { helpText } });
+  });
+  await page.route((url) => url.pathname === "/api/uploads", (route) => route.fulfill({ status: 201, json: { url: logo } }));
+  await page.route(`**${logo}*`, (route) => route.fulfill({ contentType: "image/gif", body: image }));
+  await page.route("**/api/moderation/games", (route) => {
+    const input = route.request().postDataJSON();
+    expect(input).toEqual({ name: "Новая игра", url: "https://games.example.test/play" });
+    const added = { ...input, id: "new-game", logoUrl: null };
+    items.push(added);
+    return route.fulfill({ status: 201, json: added });
+  });
+  await page.route("**/api/moderation/games/new-game", (route) => {
+    const index = items.findIndex(({ id }) => id === "new-game");
+    if (route.request().method() === "DELETE") {
+      items.splice(index, 1);
+      return route.fulfill({ status: 204 });
+    }
+    const input = route.request().postDataJSON();
+    expect(input).toEqual({ name: "Игра после правки", url: "https://games.example.test/play", logoUrl: logo });
+    items[index] = { ...items[index], ...input };
+    return route.fulfill({ json: items[index] });
+  });
+
+  await page.goto(origin);
+  const menu = page.getByRole("button", { name: "Открыть меню" });
+  const mobile = page.viewportSize()!.width <= 1100;
+  const openGames = async () => {
+    if (mobile) await menu.click();
+    const trigger = page.getByRole("button", { name: "Игры", exact: true });
+    await expect(trigger.locator("img")).toHaveAttribute("src", "/icons/navigation/games.png");
+    await trigger.click();
+  };
+  await openGames();
+  const dialog = page.getByRole("dialog", { name: "Игры пользователей Bubble" });
+  const frameGeometry = (modal: Locator) => modal.evaluate((element) => {
+    const frame = element.getBoundingClientRect();
+    const title = element.querySelector("h2")!.getBoundingClientRect();
+    const button = element.querySelector(".aero-window-close button")!.getBoundingClientRect();
+    const header = element.querySelector("header")!.getBoundingClientRect();
+    return {
+      titleLeft: title.left - frame.left,
+      titleTop: title.top - frame.top,
+      titleHeight: title.height,
+      headerHeight: header.height,
+      closeTop: button.top - frame.top,
+      closeRight: frame.right - button.right,
+      radius: getComputedStyle(element).borderRadius,
+    };
+  });
+  const ghosty = dialog.getByRole("link", { name: "Гости" });
+  await expect(ghosty).toHaveAttribute("href", "https://ghosty-web.com.ru/");
+  await expect(ghosty).toHaveAttribute("target", "_blank");
+  await expect.poll(() => ghosty.locator("img").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+  const gamesFrame = await frameGeometry(dialog);
+  expect(gamesFrame).toMatchObject({ headerHeight: 26, titleTop: 5, titleHeight: 18 });
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(mobile ? menu : page.getByRole("button", { name: "Игры", exact: true })).toBeFocused();
+
+  await page.goto(`${origin}/music`);
+  await page.getByRole("button", { name: "Загрузить музыку" }).click();
+  const upload = page.getByRole("dialog", { name: "Загрузить музыку" });
+  expect(await frameGeometry(upload)).toEqual(gamesFrame);
+  await upload.getByRole("button", { name: "Закрыть окно загрузки" }).click();
+  await expect(upload).toBeHidden();
+
+  await page.goto(`${origin}/moderation`);
+  await page.getByRole("button", { name: "Игры", exact: true }).click();
+  const helpEditor = page.getByLabel("Текст справки раздела");
+  await expect(helpEditor).toHaveValue(helpText);
+  await helpEditor.fill("Обновлённая справка о модерации игр.");
+  await page.getByRole("button", { name: "Сохранить справку" }).click();
+  await expect(page.getByText("Справка сохранена.")).toBeVisible();
+  await page.getByLabel("Название игры").fill("Новая игра");
+  await page.getByLabel("Ссылка на игру").fill("https://games.example.test/play");
+  await page.getByRole("button", { name: "Добавить игру" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Игра добавлена" })).toBeVisible();
+  await page.getByRole("button", { name: "Редактировать «Новая игра»" }).click();
+  await page.getByLabel("Название игры").fill("Игра после правки");
+  await page.getByLabel("Загрузить логотип").setInputFiles({ name: "logo.gif", mimeType: "image/gif", buffer: image });
+  await page.getByRole("button", { name: "Сохранить изменения" }).click();
+  await expect(page.getByText("Изменения сохранены.")).toBeVisible();
+  await page.goto(origin);
+  await openGames();
+  const helpButton = dialog.getByRole("button", { name: "О разделе игр" });
+  await expect(helpButton).toHaveText("?");
+  await helpButton.click();
+  const help = page.getByRole("dialog", { name: "О разделе игр" });
+  await expect(help.getByText(helpText)).toBeVisible();
+  await help.getByRole("button", { name: "Закрыть справку" }).click();
+  await expect(help).toBeHidden();
+  await expect(helpButton).toBeFocused();
+  const updated = dialog.getByRole("link", { name: "Игра после правки" });
+  await expect(updated).toHaveAttribute("href", "https://games.example.test/play");
+  await expect.poll(() => updated.locator("img").evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(1);
+  await dialog.getByRole("button", { name: "Закрыть каталог игр" }).click();
+  await expect(dialog).toBeHidden();
+  await page.goto(`${origin}/moderation`);
+  await page.getByRole("button", { name: "Игры", exact: true }).click();
+  const remove = page.getByRole("button", { name: "Удалить «Игра после правки»" });
+  page.once("dialog", (confirmation) => confirmation.dismiss());
+  await remove.click();
+  await expect(remove).toBeVisible();
+  page.once("dialog", (confirmation) => confirmation.accept());
+  await remove.click();
+  await expect(page.getByText("Игра удалена.")).toBeVisible();
+  await expect(remove).toHaveCount(0);
+});
+
+test("open the games catalog as a guest from navigation only", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", (route) => route.fulfill({ status: 401, json: { error: "No session" } }));
+  await page.route("**/api/games", (route) => route.fulfill({ json: {
+    items: [{ id: "bubble-chan", name: "Bubble-chan murble game", url: "https://neucorochen.github.io/bubbletianbubblegame/", logoUrl: "/bubble-chan-game.png" }],
+    helpText: "Правила добавления игр.\n".repeat(100),
+  } }));
+  const trigger = page.getByRole("button", { name: "Игры", exact: true });
+  await page.goto(origin);
+  await expect(page.getByLabel("Электронная почта")).toBeVisible();
+  await expect(trigger).toHaveCount(0);
+  await page.goto(`${origin}/news`);
+  if (page.viewportSize()!.width <= 1100) {
+    await page.getByRole("button", { name: "Открыть меню" }).click();
+  }
+  await trigger.click();
+  const dialog = page.getByRole("dialog", { name: "Игры пользователей Bubble" });
+  const game = dialog.getByRole("link", { name: "Bubble-chan murble game" });
+  await expect(game).toHaveAttribute("href", "https://neucorochen.github.io/bubbletianbubblegame/");
+  await expect(game).toHaveAttribute("rel", "noopener noreferrer");
+  await expect.poll(() => game.locator("img").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
+  const close = dialog.getByRole("button", { name: "Закрыть каталог игр" });
+  await expect(close).toHaveCSS("border-bottom-left-radius", "0px");
+  await expect(close).toHaveCSS("border-bottom-right-radius", "4px");
+  await dialog.getByRole("button", { name: "О разделе игр" }).click();
+  const help = page.getByRole("dialog", { name: "О разделе игр" });
+  await expect(help.getByRole("button", { name: "Закрыть справку" })).toHaveCSS("border-bottom-left-radius", "4px");
+  const region = help.getByRole("region", { name: "Правила добавления игр" });
+  await expect(region).toHaveCSS("overflow-y", "auto");
+  expect(await region.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+  await region.press("End");
+  await expect.poll(() => region.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog.getByRole("button", { name: "О разделе игр" })).toBeFocused();
+});
+
 test("one chime across tabs for each realtime delivery", async ({ context }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   const tabs = await Promise.all([context.newPage(), context.newPage(), context.newPage()]);

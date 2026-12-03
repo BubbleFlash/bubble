@@ -28,6 +28,7 @@ import { User } from "../models/User.js";
 import { Community } from "../models/Community.js";
 import { Wallpaper } from "../models/Wallpaper.js";
 import { Comment } from "../models/Comment.js";
+import { GameCatalog } from "../models/GameCatalog.js";
 import { StoredImageDimensions } from "../models/StoredImageDimensions.js";
 import { createApp } from "../app.js";
 import { deleteUploadIfUnused } from "../services/uploadService.js";
@@ -299,6 +300,7 @@ describe("POST /api/uploads", () => {
     for (const model of [Post, User, Community, Wallpaper, Comment]) {
       vi.spyOn(model, "exists").mockResolvedValue(null);
     }
+    vi.spyOn(GameCatalog, "exists").mockResolvedValue(null);
     const cleanup = vi.spyOn(StoredImageDimensions, "deleteOne").mockResolvedValue({ acknowledged: true, deletedCount: 1 });
     await deleteUploadIfUnused(`/uploads/${file}`, true);
     expect(storage.deleteObject.mock.calls).toEqual([

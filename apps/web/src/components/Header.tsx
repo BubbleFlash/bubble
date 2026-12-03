@@ -22,9 +22,10 @@ import { openFeed } from "../lib/feedNavigation";
 /** Pages where the navbar is hidden so sign-in flows stay focused. */
 export const AUTH_PATHS = ["/login", "/register", "/forgot-password", "/reset-password", "/confirm-email-change"];
 
-export default function Header({ menuOpen: open, setMenuOpen: setOpen, minimal = false }: {
+export default function Header({ menuOpen: open, setMenuOpen: setOpen, onOpenGames, minimal = false }: {
   menuOpen: boolean;
   setMenuOpen: Dispatch<SetStateAction<boolean>>;
+  onOpenGames: (trigger: HTMLButtonElement) => void;
   minimal?: boolean;
 }) {
   const { user, logout } = useAuth();
@@ -76,6 +77,15 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, minimal =
       {extra}
     </NavLink>
   );
+  const gamesInDrawer = (
+    <button type="button" className="nav-link games-menu-button" aria-haspopup="dialog" onClick={(event) => {
+      const toggle = document.querySelector<HTMLButtonElement>(user ? ".bottom-menu-toggle" : ".header [aria-controls='mobile-menu']");
+      setOpen(false);
+      onOpenGames(toggle ?? event.currentTarget);
+    }}>
+      <NavigationIcon name="games" size={20} /> Игры
+    </button>
+  );
 
   return (
     <>
@@ -100,6 +110,7 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, minimal =
           {user && <NotificationMenu key={user.id} count={count} />}
           <nav className="header-right nav-desktop" aria-label="Основная навигация">
             {!user && navigationFor("guest", "header").map((entry) => <NavLink key={entry.id} to={entry.to("")} className={navClass}>{entry.label}</NavLink>)}
+            {!user && <button type="button" className="nav-link games-menu-button" aria-haspopup="dialog" onClick={(event) => onOpenGames(event.currentTarget)}><NavigationIcon name="games" size={20} /> Игры</button>}
             {user && (
               <>
                 <Link to={`/u/${user.username}`} className="nav-link nav-profile">
@@ -152,6 +163,7 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, minimal =
             <>
               <nav className="drawer-links" aria-label="Меню">
                 {navigationFor("member", "drawer").map((entry) => <span key={entry.id}>{item(entry.to(user.username), entry.icon, entry.label, entry.id === "messages" && msgCount > 0 ? <span className="pill">{msgCount}</span> : entry.id === "notifications" && count > 0 ? <span className="pill">{countLabel}</span> : undefined, entry.end)}</span>)}
+                {gamesInDrawer}
                 {user.role === "admin" && item("/admin", "shield", "Админка")}
                 {user.role === "moderator" && item("/moderation", "shield", "Модерация")}
                 {item("/about", "info", "О проекте")}
@@ -167,6 +179,7 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, minimal =
             <>
               <nav className="drawer-links" aria-label="Меню">
                 {navigationFor("guest", "drawer").map((entry) => <span key={entry.id}>{item(entry.to(""), entry.icon, entry.guestLabel ?? entry.label, undefined, entry.end)}</span>)}
+                {gamesInDrawer}
                 {item("/about", "info", "О проекте")}
                 {item("/rules", "info", "Правила сообщества")}
               </nav>
