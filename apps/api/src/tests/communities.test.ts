@@ -94,6 +94,34 @@ describe("POST /api/communities", () => {
 });
 
 describe("GET /api/communities", () => {
+  it("pages past ties in popularity and combines the cursor with search and membership filters", async () => {
+    const membership = { _id: oid(), community: oid() };
+    vi.spyOn(Membership, "find").mockReturnValue(chain([membership]) as never);
+    const data = Array.from({ length: 31 }, () => community({ memberCount: 7 }));
+    const lean = vi.fn().mockResolvedValueOnce(data).mockResolvedValueOnce([data[30]]);
+    const limit = vi.fn(() => ({ lean }));
+    const sort = vi.fn(() => ({ limit }));
+    const find = vi.spyOn(Community, "find").mockReturnValue({ sort } as never);
+    const first = await request(app).get("/api/communities").query({ paged: "1", mine: "1", q: "type" }).set(auth);
+    expect(first.status).toBe(200);
+    expect(first.body.items).toHaveLength(30);
+    const lastId = data[29]!._id;
+    expect(first.body.nextCursor).toBe(`7:${lastId}`);
+    expect(sort).toHaveBeenCalledWith({ memberCount: -1, _id: -1 });
+    expect(limit).toHaveBeenCalledWith(31);
+
+    const next = await request(app).get("/api/communities").query({ paged: "1", mine: "1", q: "type", cursor: first.body.nextCursor }).set(auth);
+    expect(next.status).toBe(200);
+    expect(next.body.items.map((row: { id: string }) => row.id)).toEqual([String(data[30]!._id)]);
+    expect(next.body.nextCursor).toBeNull();
+    expect(find).toHaveBeenLastCalledWith({ $and: [
+      { $or: [{ creator: ME }, { _id: { $in: [membership.community] } }] },
+      { $or: [{ slug: { $regex: "type", $options: "i" } }, { name: { $regex: "type", $options: "i" } }] },
+      { $or: [{ memberCount: { $lt: 7 } }, { memberCount: 7, _id: { $lt: lastId } }] },
+    ] });
+    expect((await request(app).get("/api/communities?paged=1&cursor=invalid").set(auth)).status).toBe(400);
+  });
+
   it("lists with my role, and searches with an escaped pattern", async () => {
     const c = community();
     vi.spyOn(Membership, "find").mockReturnValue(

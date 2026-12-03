@@ -143,13 +143,20 @@ export const communityListSchema = z.object({
   mine: z.enum(["1"]).optional(),
   owned: z.enum(["1"]).optional(),
   publishable: z.enum(["1"]).optional(),
+  paged: z.literal("1").optional(),
+  cursor: z.string().regex(/^(0|[1-9]\d{0,14}):[a-f0-9]{24}$/i).optional(),
+}).refine((value) => !value.cursor || value.paged, {
+  message: "A cursor requires a paged list",
+  path: ["cursor"],
+}).refine((value) => !value.paged || !value.publishable, {
+  message: "The publishable list is not paginated",
+  path: ["paged"],
 });
 
-/** Paid-post prices are in US cents: $1.00 to $500.00. */
-/** All accounts can write up to 2000 characters per post. */
-export const FREE_POST_LENGTH = 2000;
-export const PLUS_POST_LENGTH = 2000;
-export const COMMUNITY_POST_LENGTH = 2000;
+/** Personal posts have the same limit for all accounts. */
+export const FREE_POST_LENGTH = 10_000;
+export const PLUS_POST_LENGTH = FREE_POST_LENGTH;
+export const COMMUNITY_POST_LENGTH = 20_000;
 export const COMMENT_MAX_LENGTH = 1000;
 
 export const musicTrackIdsSchema = z.array(z.string().regex(/^[a-f0-9]{24}$/i).transform((id) => id.toLowerCase())).max(10).refine((ids) => new Set(ids).size === ids.length, "Duplicate music tracks");
@@ -165,17 +172,17 @@ export type RepostSource = z.infer<typeof repostSourceSchema>;
 
 export const createRepostSchema = z.object({
   source: repostSourceSchema,
-  content: z.string().trim().max(PLUS_POST_LENGTH).default(""),
+  content: z.string().trim().max(COMMUNITY_POST_LENGTH).default(""),
   community: communitySlugSchema.optional(),
-}).strict().refine((value) => !value.community || value.content.length <= COMMUNITY_POST_LENGTH, {
-  message: `Community posts can have up to ${COMMUNITY_POST_LENGTH} characters`,
+}).strict().refine((value) => Boolean(value.community) || value.content.length <= FREE_POST_LENGTH, {
+  message: `Personal posts can have up to ${FREE_POST_LENGTH} characters`,
   path: ["content"],
 });
 export type CreateRepostInput = z.infer<typeof createRepostSchema>;
 
 export const createPostSchema = z
   .object({
-    content: z.string().trim().max(PLUS_POST_LENGTH),
+    content: z.string().trim().max(COMMUNITY_POST_LENGTH),
     imageUrl: uploadUrlSchema.nullish(),
     imageUrls: z.array(uploadUrlSchema).max(10).optional(),
     musicTrackIds: musicTrackIdsSchema.optional(),
@@ -196,13 +203,13 @@ export const createPostSchema = z
     message: "Only posts in your profile can be private",
     path: ["visibility"],
   })
-  .refine((v) => !v.community || v.content.length <= COMMUNITY_POST_LENGTH, {
-    message: `Community posts can have up to ${COMMUNITY_POST_LENGTH} characters`,
+  .refine((v) => Boolean(v.community) || v.content.length <= FREE_POST_LENGTH, {
+    message: `Personal posts can have up to ${FREE_POST_LENGTH} characters`,
     path: ["content"],
   });
 
 export const updateCommunityPostSchema = z.object({
-  content: z.string().trim().max(PLUS_POST_LENGTH).optional(),
+  content: z.string().trim().max(COMMUNITY_POST_LENGTH).optional(),
   imageUrls: z.array(uploadUrlSchema).max(10).optional(),
   musicTrackIds: musicTrackIdsSchema.optional(),
   hideAuthor: z.boolean().optional(),

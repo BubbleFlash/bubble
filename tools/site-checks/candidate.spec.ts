@@ -93,6 +93,47 @@ async function moveCaretToEnd(field: Locator) {
   });
 }
 
+test("community directory loads more than 30 groups on scroll and keeps filters separate", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const groups = Array.from({ length: 65 }, (_, index) => ({
+    id: `group-${index + 1}`, slug: `group_${index + 1}`, name: `Тестовая группа ${index + 1}`,
+    avatarUrl: null, memberCount: 1,
+  }));
+  const requests: string[] = [];
+  await page.route(/\/api\/communities(?:\?|$)/, (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const offset = Number(query.get("cursor") ?? 0);
+    const filter = query.has("mine") ? "mine" : query.has("owned") ? "owned" : query.get("q") || "all";
+    requests.push(`${filter}:${offset}`);
+    const results = filter === "mine" ? groups.slice(0, 31) : filter === "owned" ? groups.slice(63) :
+      filter === "all" ? groups : groups.filter(group => group.name.endsWith(` ${filter}`));
+    return route.fulfill({ json: { items: results.slice(offset, offset + 30), nextCursor: offset + 30 < results.length ? String(offset + 30) : null } });
+  });
+  await page.goto(`${origin}/communities`);
+  const items = page.locator(".community-result");
+  await expect(items).toHaveCount(30);
+  await items.last().scrollIntoViewIfNeeded();
+  await expect(items).toHaveCount(31);
+
+  await page.getByRole("tab", { name: "Все группы" }).click();
+  await expect(items).toHaveCount(30);
+  await items.last().scrollIntoViewIfNeeded();
+  await expect(items).toHaveCount(60);
+  await items.last().scrollIntoViewIfNeeded();
+  await expect(items).toHaveCount(65);
+  await expect(page.getByRole("button", { name: "Показать ещё" })).toHaveCount(0);
+
+  const search = page.getByRole("searchbox", { name: "Найти группу" });
+  await search.fill("65");
+  await expect(items).toHaveCount(1);
+  await expect(items.first()).toHaveAttribute("href", "/c/group_65");
+  await search.clear();
+  await page.getByRole("tab", { name: "Мои" }).click();
+  await expect(items).toHaveCount(2);
+  expect(requests).toEqual(expect.arrayContaining(["mine:0", "mine:30", "all:0", "all:30", "all:60", "65:0", "owned:0"]));
+});
+
 test("desktop Beta logo and browser-local snowfall", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
