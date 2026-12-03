@@ -37,6 +37,7 @@ import {
   DEFAULT_WALLPAPER,
 } from "../lib/appearance";
 import { validateImage } from "../lib/images";
+import { setSnowfallEnabled, useSnowfallEnabled } from "../lib/snowfallPreference";
 import { useAuth } from "../store/auth";
 import "../styles/appearance.css";
 
@@ -148,6 +149,24 @@ function SettingsSections({ user, onWallpaperPreview, onOpacityPreview }: { user
         </div>
       ))}
     </>
+  );
+}
+
+function SnowfallSettings() {
+  const enabled = useSnowfallEnabled();
+  return (
+    <section className="card appearance-section" aria-labelledby="snowfall-title">
+      <h2 id="snowfall-title">Снегопад</h2>
+      <label className="appearance-checkbox">
+        <input
+          className="aero-checkbox"
+          type="checkbox"
+          checked={enabled}
+          onChange={(event) => setSnowfallEnabled(event.target.checked)}
+        />
+        Показывать снегопад в этом браузере
+      </label>
+    </section>
   );
 }
 
@@ -318,6 +337,7 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
   return (
     <>
       <form className="appearance-settings" onSubmit={submit}>
+        <SnowfallSettings />
         <fieldset className="appearance-fields" disabled={save.isPending || checkingFont}>
           <section className="card appearance-section" aria-labelledby="wallpaper-title">
             <div className="appearance-section-heading">

@@ -93,7 +93,7 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onOpenGam
         <Link to="/" className="brand" aria-label="На главную Bubble">
           <picture className="header-logo">
             <source media="(max-width: 1100px)" srcSet="/bubble-header-mobile.png" />
-            <img src="/bubble-header-desktop.png" width="576" height="211" alt="" />
+            <img src="/bubble-header-beta.webp" width="384" height="174" alt="" />
           </picture>
         </Link>
 

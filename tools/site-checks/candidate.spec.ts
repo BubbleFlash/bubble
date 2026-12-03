@@ -93,6 +93,47 @@ async function moveCaretToEnd(field: Locator) {
   });
 }
 
+test("desktop Beta logo and browser-local snowfall", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(`${origin}/settings`);
+
+  const desktop = page.viewportSize()!.width > 1100;
+  const logo = page.getByRole("link", { name: "На главную Bubble" }).locator("img");
+  const expectedLogo = desktop ? "/bubble-header-beta.webp" : "/bubble-header-mobile.png";
+  await expect.poll(() => logo.evaluate((image: HTMLImageElement) =>
+    image.complete && image.naturalWidth > 0 && new URL(image.currentSrc).pathname,
+  )).toBe(expectedLogo);
+
+  const snowfall = page.locator(".site-snowfall");
+  const checkbox = page.getByRole("checkbox", { name: "Показывать снегопад в этом браузере" });
+  await expect(checkbox).not.toBeChecked();
+  await expect(snowfall).toHaveCount(0);
+  await checkbox.check();
+  await expect(snowfall).toBeVisible();
+  await page.reload();
+  await expect(checkbox).toBeChecked();
+  await expect(snowfall).toHaveAttribute("aria-hidden", "true");
+  await expect(snowfall).toHaveCSS("pointer-events", "none");
+  await expect(snowfall.locator(".site-snowflake:visible")).toHaveCount(desktop ? 18 : 9);
+  await expect(snowfall.locator(".site-snowflake").first()).toHaveCSS("animation-name", "site-snowfall-fall");
+
+  await page.getByRole("tab", { name: "Приватность" }).click();
+  await expect(page.getByRole("tab", { name: "Приватность" })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: "Визуал" }).click();
+  await checkbox.uncheck();
+  await expect(snowfall).toHaveCount(0);
+  await page.reload();
+  await expect(checkbox).not.toBeChecked();
+  await expect(snowfall).toHaveCount(0);
+
+  await checkbox.check();
+  await expect(snowfall).toBeVisible();
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(snowfall).toBeHidden();
+});
+
 test("open hashtag search from posts, comments and messages", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
