@@ -11,6 +11,7 @@ import { User } from "../models/User.js";
 import { toNotificationDTO } from "../utils/serializers.js";
 import { pushConfigured, pushToUser } from "./pushService.js";
 import { emitToUsers } from "./realtime.js";
+import type { ValidatedRepostSource } from "./repostService.js";
 
 interface NotifyInput {
   /** Recipient. */
@@ -21,6 +22,7 @@ interface NotifyInput {
   post?: Types.ObjectId | string;
   comment?: Types.ObjectId | string;
   postComment?: boolean;
+  repostedComment?: boolean;
 }
 
 export async function getNotificationPreferences(userId: Types.ObjectId | string) {
@@ -44,12 +46,12 @@ export async function getNotificationPreferences(userId: Types.ObjectId | string
  * Likes and follows are upserted so repeated like/unlike or follow/unfollow does not
  * spam the recipient; each comment and repost creates its own notification.
  */
-export async function notify({ user, actor, type, post, comment, postComment }: NotifyInput): Promise<void> {
+export async function notify({ user, actor, type, post, comment, postComment, repostedComment }: NotifyInput): Promise<void> {
   if (user.toString() === actor) return;
   try {
     const key = { user, actor, type, post: post ?? null, comment: comment ?? null };
     const saved = type === "comment" || type === "repost"
-      ? await Notification.create({ ...key, postComment: Boolean(postComment), read: false })
+      ? await Notification.create({ ...key, postComment: Boolean(postComment), repostedComment, read: false })
       : await Notification.findOneAndUpdate(
         key,
         { $set: { read: false, createdAt: new Date() } },
@@ -74,7 +76,7 @@ export async function notify({ user, actor, type, post, comment, postComment }: 
       const text = {
         like: comment ? "liked your comment" : "liked your post",
         comment: comment && !postComment ? "replied to your comment" : "commented on your post",
-        repost: "shared your post",
+        repost: comment || repostedComment ? "shared your comment" : "shared your post",
         follow: "wants to add you as a friend",
       }[type];
       await pushToUser(user.toString(), "social", {
@@ -89,17 +91,27 @@ export async function notify({ user, actor, type, post, comment, postComment }: 
   }
 }
 
-/** For a private message, link back to the original without revealing the conversation. */
+/** Published reposts link to the new post. Private reposts link back to the source. */
 export async function notifyRepost(
-  source: { _id: Types.ObjectId; author: { _id: Types.ObjectId }; repostAncestors?: Types.ObjectId[] },
+  { post, comment }: ValidatedRepostSource,
   actor: string,
   publishedPost?: Types.ObjectId,
 ) {
   try {
-    const rootId = source.repostAncestors?.[0];
+    if (comment) {
+      await notify({
+        user: comment.author,
+        actor,
+        type: "repost",
+        post: publishedPost ?? post._id,
+        ...(publishedPost ? { repostedComment: true } : { comment: comment._id }),
+      });
+      return;
+    }
+    const rootId = post.repostAncestors?.[0];
     const original = rootId
       ? await Post.findById(rootId).select("_id author").lean()
-      : { _id: source._id, author: source.author._id };
+      : { _id: post._id, author: post.author._id };
     if (original) {
       await notify({ user: original.author, actor, type: "repost", post: publishedPost ?? original._id });
     }

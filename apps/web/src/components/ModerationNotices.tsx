@@ -1,31 +1,32 @@
-import { useQuery } from "@tanstack/react-query";
-import { api, restrictionText } from "../lib/api";
+import { restrictionText } from "../lib/api";
+import { useOwnModerationNotices } from "../hooks/useModeration";
 
-type Notices = {
-  warnings: Array<{ _id: string; reason: string; time: string }>;
-  publishing?: { reason: string; until?: string };
-};
+const warningDate = (time: string) => new Date(time).toLocaleString("ru-RU");
 
 export default function ModerationNotices() {
-  const notices = useQuery({
-    queryKey: ["own-moderation-notices"],
-    queryFn: () => api<Notices>("/moderation/notices"),
-    refetchInterval: 30000,
-    retry: false,
-  });
-  const warning = notices.data?.warnings[0];
+  const notices = useOwnModerationNotices(true);
+  const warnings = notices.data?.warnings ?? [];
+  const latest = warnings[0];
   const publishing = notices.data?.publishing;
   return (
     <>
-      {warning && (
-        <p className="notice" role="status">
-          Предупреждение · {warning.reason} · {new Date(warning.time).toLocaleString("ru-RU")}
-        </p>
+      {latest && (
+        <div className="notice moderation-notices">
+          <p role="status">Предупреждение · {latest.reason} · {warningDate(latest.time)}</p>
+          {warnings.length > 1 && <details>
+            <summary>Все предупреждения ({warnings.length})</summary>
+            <ol>
+              {warnings.map((warning) => <li key={warning._id}>
+                {warning.reason} · <time dateTime={warning.time}>{warningDate(warning.time)}</time>
+              </li>)}
+            </ol>
+          </details>}
+        </div>
       )}
-      {publishing?.until && (
+      {publishing && (
         <p className="notice" role="status">
           Публикации запрещены ·{" "}
-          {restrictionText({ ...publishing, kind: "publishing", until: publishing.until })}
+          {restrictionText({ ...publishing, kind: "publishing" })}
         </p>
       )}
     </>

@@ -41,6 +41,8 @@ import {
   createRepostSchema,
   createReportSchema,
   forgotPasswordSchema,
+  gameLinkSchema,
+  gameCatalogHelpSchema,
   changePasswordSchema,
   changeEmailSchema,
   confirmEmailChangeSchema,
@@ -73,6 +75,7 @@ import * as news from "../controllers/newsController.js";
 import * as serverFundraiser from "../controllers/serverFundraiserController.js";
 import * as developmentWidget from "../controllers/developmentWidgetController.js";
 import * as siteContent from "../controllers/siteContentController.js";
+import * as gameCatalog from "../controllers/gameCatalogController.js";
 import * as feedbackExport from "../controllers/feedbackExportController.js";
 import * as billing from "../controllers/billingController.js";
 import * as insights from "../controllers/insightsController.js";
@@ -94,7 +97,7 @@ import * as testGate from "../controllers/testGateController.js";
 import * as rateLimitSettings from "../controllers/rateLimitController.js";
 import * as fundraiserSettings from "../controllers/fundraiserSettingsController.js";
 import * as feedMute from "../controllers/feedMuteController.js";
-import { requireActive, requireAdmin, requireAuth, requireModerator, requirePlus, requirePublishing } from "../middleware/auth.js";
+import { requireActive, requireAdmin, requireAuth, requireModerationAccess, requireModerator, requirePlus, requirePublishing } from "../middleware/auth.js";
 import {
   authLimiter,
   accountActionLimiter,
@@ -134,6 +137,7 @@ const privateMusicResponse: RequestHandler = (_req, res, next) => {
  */
 const adminOnly = [requireAuth, requireActive, requireAdmin];
 const staff = [requireAuth, requireActive, requireModerator];
+const moderationAccess = [requireAuth, requireActive, requireModerationAccess];
 router.put("/admin/feed-pin/:id", ...adminOnly, asyncHandler(posts.pinFeedPost));
 router.get("/admin/feed-pin", ...adminOnly, asyncHandler(posts.getFeedPin));
 router.delete("/admin/feed-pin/:id", ...adminOnly, asyncHandler(posts.pinFeedPost));
@@ -275,6 +279,8 @@ router.post(
 );
 
 router.get("/music/picker", requireAuth, validate(musicPickerQuerySchema, "query"), asyncHandler(music.picker));
+router.get("/music/uploads", requireAuth, asyncHandler(music.uploads));
+router.get("/music/uploads/:id", requireAuth, validate(musicTrackIdSchema, "params"), asyncHandler(music.uploadStatus));
 router.post("/music/library/status", requireAuth, validate(musicLibraryStatusSchema), asyncHandler(music.libraryStatuses));
 router.patch("/music/:id", requireAuth, validate(musicTrackIdSchema, "params"), validate(musicRenameSchema), requireActive, asyncHandler(music.rename));
 router.get(
@@ -539,17 +545,21 @@ router.get(
   asyncHandler(admin.listReports),
 );
 router.get("/moderation/notices", requireAuth, asyncHandler(moderation.ownNotices));
-router.get("/moderation/reports", ...staff, asyncHandler(moderation.listReports));
+router.get("/moderation/reports", ...moderationAccess, asyncHandler(moderation.listReports));
 router.post("/moderation/reports/:kind/:id", ...staff, asyncHandler(moderation.decideReport));
 router.get("/moderation/content", ...staff, asyncHandler(moderation.listContent));
 router.get("/moderation/content/:kind/:id/images/:index", ...staff, asyncHandler(moderation.contentImage));
-router.post("/moderation/content/:kind/:id", ...staff, asyncHandler(moderation.moderateContent));
-router.get("/moderation/users", ...staff, asyncHandler(moderation.listUsers));
-router.get("/moderation/users/:id", ...staff, asyncHandler(moderation.getUser));
+router.post("/moderation/content/:kind/:id", ...moderationAccess, asyncHandler(moderation.moderateContent));
+router.get("/moderation/users", ...moderationAccess, asyncHandler(moderation.listUsers));
+router.get("/moderation/users/:id", ...moderationAccess, asyncHandler(moderation.getUser));
 router.post("/moderation/users/:id/warnings/:warningId/lift", ...staff, asyncHandler(moderation.liftWarning));
-router.post("/moderation/users/:id/measures", ...staff, asyncHandler(moderation.applyMeasure));
-router.patch("/moderation/users/:id/role", ...adminOnly, asyncHandler(moderation.changeRole));
+router.post("/moderation/users/:id/measures", ...moderationAccess, asyncHandler(moderation.applyMeasure));
+router.patch("/moderation/users/:id/role", ...staff, asyncHandler(moderation.changeRole));
 router.get("/moderation/history", ...staff, asyncHandler(moderation.history));
+router.post("/moderation/games", ...staff, validate(gameLinkSchema), asyncHandler(gameCatalog.add));
+router.put("/moderation/games/help", ...staff, validate(gameCatalogHelpSchema), asyncHandler(gameCatalog.updateHelp));
+router.patch("/moderation/games/:id", ...staff, validate(gameLinkSchema), asyncHandler(gameCatalog.edit));
+router.delete("/moderation/games/:id", ...staff, asyncHandler(gameCatalog.remove));
 router.get("/admin/errors", ...adminOnly, asyncHandler(monitor.listErrors));
 router.get("/admin/feedback-export/groups", ...adminOnly, asyncHandler(feedbackExport.listFeedbackCommunities));
 router.get("/admin/feedback-export/:communityId", ...adminOnly, asyncHandler(feedbackExport.lastFeedbackExport));
@@ -578,6 +588,7 @@ router.get("/server-fundraiser", publicLimiter, asyncHandler(serverFundraiser.ge
 router.get("/development-widget", publicLimiter, asyncHandler(developmentWidget.latest));
 router.get("/site-updates", publicLimiter, asyncHandler(developmentWidget.updates));
 router.get("/site-content", publicLimiter, asyncHandler(siteContent.getContent));
+router.get("/games", publicLimiter, asyncHandler(gameCatalog.list));
 router.get("/site-team", publicLimiter, asyncHandler(siteContent.team));
 router.get("/online-count", publicLimiter, asyncHandler(async (_req, res) => {
   const { onlineCount } = await import("../services/realtime.js");

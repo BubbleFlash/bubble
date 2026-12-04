@@ -1,7 +1,7 @@
 import mongoose from "mongoose";
 import type { Request, Response } from "express";
-import { COMMENTS_PAGE_SIZE, COMMUNITY_POST_LENGTH } from "@commune/shared";
-import type { CreateCommentInput, CreateRepostInput, Page, PostDTO, UpdateCommunityPostInput } from "@commune/shared";
+import { COMMENTS_PAGE_SIZE, COMMUNITY_POST_LENGTH, FREE_POST_LENGTH } from "@commune/shared";
+import type { CommentReactionDTO, CreateCommentInput, CreateRepostInput, Page, PostDTO, UpdateCommunityPostInput } from "@commune/shared";
 import { changeContent } from "../services/moderationService.js";
 import { visibleContent } from "../models/moderationFields.js";
 import { Comment } from "../models/Comment.js";
@@ -20,6 +20,7 @@ import { PostView } from "../models/PostView.js";
 import { User } from "../models/User.js";
 import { FeedSettings } from "../models/FeedSettings.js";
 import { loadPostMusic, validateMusicTrackIds } from "../services/postMusic.js";
+import { dimensionsFor, loadImageDimensions } from "../services/imageDimensions.js";
 import { AUTHOR_FIELDS, COMMUNITY_FIELDS, loadPost, loadReadablePostAuthor, readablePostFilter } from "../services/postAccess.js";
 import { presentReposts, reactionSource, repostCounts, validateRepostSource } from "../services/repostService.js";
 import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
@@ -53,7 +54,7 @@ export async function presentPosts(userId: string | undefined, posts: PopulatedP
     const target = reactionSource(post);
     return [String(target), target] as const;
   })).values()];
-  const [liked, online, counts, previews, music, memberships, readableTargets, viewer] = await Promise.all([
+  const [liked, online, counts, previews, music, memberships, readableTargets, viewer, dimensions] = await Promise.all([
     userId ? likedSet(userId, ids) : new Set<string>(),
     onlineUsers(posts.map((post) => post.author._id.toString())),
     repostCounts(ids),
@@ -67,6 +68,7 @@ export async function presentPosts(userId: string | undefined, posts: PopulatedP
       return rows.map((row) => row._id);
     }) : [],
     userId && posts.some((post) => post.hideAuthor && post.community) ? User.findById(userId).select("role").lean() : null,
+    loadImageDimensions(posts),
   ]);
   const membershipIds = new Map(memberships.map((row) => [String(row.community), row._id]));
   const readable = new Set(readableTargets.map(String));
@@ -81,6 +83,7 @@ export async function presentPosts(userId: string | undefined, posts: PopulatedP
     if (!revealAuthor) dto.author = { id: "", username: "", displayName: "Автор скрыт", avatarUrl: null, plus: false };
     return {
       ...dto,
+      imageDimensions: dimensionsFor(p, dimensions),
       likeCount: p.likeCount,
       ...(p.repost ? { likePostId: accessible ? root : key } : {}),
       repostCount: counts.get(key) ?? 0,
@@ -104,9 +107,15 @@ export async function sendPostPage(
   if (cursor && !mongoose.isValidObjectId(cursor)) throw badRequest("Invalid cursor");
 
   const accessFilter = await readablePostFilter(req.userId);
-  const pinned = !cursor && pin?.id ? await Post.findOne({ ...baseFilter, ...accessFilter, _id: pin.id })
+  const pinnedId = pin?.id;
+  const pinned = !cursor && pinnedId ? await Post.findOne({ ...baseFilter, ...accessFilter, _id: pinnedId })
     .populate("author", AUTHOR_FIELDS).populate("community", COMMUNITY_FIELDS).lean() as unknown as PopulatedPost | null : null;
-  const filter = { ...baseFilter, ...accessFilter, ...(pin?.id ? { _id: { $ne: pin.id, ...(cursor ? { $lt: cursor } : {}) } } : cursor ? { _id: { $lt: cursor } } : {}) };
+  const filter = {
+    ...baseFilter,
+    ...accessFilter,
+    ...(pin?.global ? { $nor: [{ repost: { $ne: null }, content: { $not: /\S/ } }] } : {}),
+    ...((cursor || pinnedId) && { _id: { ...(cursor && { $lt: cursor }), ...(pinnedId && { $ne: pinnedId }) } }),
+  };
   const rows = (await Post.find(filter)
     .sort({ _id: -1 })
     .limit(limit + 1 - (pinned ? 1 : 0))
@@ -119,7 +128,10 @@ export async function sendPostPage(
   const posts = rows.slice(0, capacity);
   const items = await presentPosts(req.userId!, pinned ? [pinned, ...posts] : posts);
   const body: Page<PostDTO> = {
-    items: items.map((item) => ({ ...item, ...(pin ? { pinned: item.id === String(pin.id), canPin: pin.canPin && (!pin.global || ((item.visibility === undefined || item.visibility === "public") && (item.author.id === req.userId || item.community?.creatorId === req.userId))) } : {}) })),
+    items: items.map((item) => ({ ...item, ...(pin ? {
+      pinned: item.id === pinned?._id.toString(),
+      canPin: pin.canPin,
+    } : {}) })),
     nextCursor: hasMore ? (posts[posts.length - 1]?._id.toString() ?? "ffffffffffffffffffffffff") : null,
   };
   res.json(body);
@@ -145,8 +157,6 @@ export async function listPosts(req: Request, res: Response) {
       { community: null, author: { $in: [...follows.map((follow) => follow.following), req.userId] } },
       { community: { $in: communities.map((community) => community._id) } },
     ] });
-  } else {
-    baseFilter.repost = null;
   }
   const globalPin = feed === "all" ? await FeedSettings.findById("main-feed").lean() : null;
   await sendPostPage(req, res, baseFilter, feed === "all" ? { id: globalPin?.pinnedPost, canPin: req.userRole === "admin", global: true } : undefined);
@@ -159,12 +169,12 @@ export async function getFeedPin(_req: Request, res: Response) {
 
 export async function pinFeedPost(req: Request, res: Response) {
   const id = param(req, "id");
-  const post = await Post.findOne({ _id: id, ...await readablePostFilter() }).select("author community").lean();
-  if (!post) throw notFound("Public post not found");
-  const community = post.community ? await Community.findById(post.community).select("creator").lean() : null;
-  if (String(post.author) !== req.userId && String(community?.creator) !== req.userId) throw forbidden("You can pin your own post or a post from your community");
-  if (req.method === "DELETE") await FeedSettings.updateOne({ _id: "main-feed", pinnedPost: post._id }, { $unset: { pinnedPost: 1 } });
-  else await FeedSettings.updateOne({ _id: "main-feed" }, { $set: { pinnedPost: post._id } }, { upsert: true });
+  if (req.method === "DELETE") {
+    await FeedSettings.updateOne({ _id: "main-feed", pinnedPost: id }, { $unset: { pinnedPost: 1 } });
+  } else {
+    await loadReadablePostAuthor(id, req.userId!);
+    await FeedSettings.updateOne({ _id: "main-feed" }, { $set: { pinnedPost: id } }, { upsert: true });
+  }
   res.status(204).end();
 }
 
@@ -201,14 +211,16 @@ export async function createPost(req: Request, res: Response) {
     musicTrackIds,
   });
   const post = await loadPost(created._id.toString(), req.userId!);
-  const [music, online] = await Promise.all([
+  const [music, online, dimensions] = await Promise.all([
     loadPostMusic([post]),
     onlineUsers([post.author._id.toString()]),
+    loadImageDimensions([post]),
   ]);
   const role = post.community ? (await communityMembership(post.community, req.userId!)).role : null;
   const canManage = post.community && canManageCommunityPost(post.community, role, true);
   res.status(201).json({
     ...toPostDTO(post, false, music.get(post._id.toString()), online.has(post.author._id.toString())),
+    imageDimensions: dimensionsFor(post, dimensions),
     repostCount: 0,
     ...(post.community ? { communityActions: { edit: Boolean(canManage), delete: Boolean(canManage) } } : {}),
   });
@@ -217,10 +229,11 @@ export async function createPost(req: Request, res: Response) {
 export async function createRepost(req: Request, res: Response) {
   const userId = req.userId!;
   const { source, content, community } = req.body as CreateRepostInput;
-  const [original, communityId] = await Promise.all([
+  const [validated, communityId] = await Promise.all([
     validateRepostSource(source, userId),
     postingCommunity(userId, community),
   ]);
+  const original = validated.post;
   const ancestors = [...(original.repostAncestors ?? []), original._id];
   const created = await Post.create({
     author: userId,
@@ -229,7 +242,7 @@ export async function createRepost(req: Request, res: Response) {
     repost: source,
     repostAncestors: ancestors,
   });
-  await notifyRepost(original, userId, created._id);
+  await notifyRepost(validated, userId, created._id);
   const post = await loadPost(String(created._id), userId);
   const [dto] = await presentPosts(userId, [post]);
   res.status(201).json(dto);
@@ -270,7 +283,8 @@ export async function updatePost(req: Request, res: Response) {
   if (!personal && !canManageCommunityPost(post.community!, role, post.author._id.equals(userId))) throw forbidden("You cannot edit this community post");
 
   const { content, imageUrls, musicTrackIds, hideAuthor, adult } = req.body as UpdateCommunityPostInput;
-  if (post.community && content && content.length > COMMUNITY_POST_LENGTH) throw badRequest("Community post is too long");
+  const maxLength = personal ? FREE_POST_LENGTH : COMMUNITY_POST_LENGTH;
+  if (content !== undefined && content.length > maxLength) throw badRequest(`Posts here can have up to ${maxLength} characters`);
   if (personal && hideAuthor !== undefined) throw badRequest("Invalid personal post settings");
   const images = imageUrls ?? (post.imageUrls?.length ? post.imageUrls : post.imageUrl ? [post.imageUrl] : []);
   const music = musicTrackIds ?? post.musicTrackIds ?? [];
@@ -343,6 +357,13 @@ export async function setPostLike(req: Request, res: Response) {
   res.json(dto);
 }
 
+function loadCommentLikes(ids: mongoose.Types.ObjectId[], viewer: mongoose.Types.ObjectId) {
+  return CommentLike.aggregate<{ _id: mongoose.Types.ObjectId; count: number; mine: number }>([
+    { $match: { comment: { $in: ids } } },
+    { $group: { _id: "$comment", count: { $sum: 1 }, mine: { $max: { $cond: [{ $eq: ["$user", viewer] }, 1, 0] } } } },
+  ]);
+}
+
 export async function listComments(req: Request, res: Response) {
   const id = param(req, "id");
   await loadReadablePostAuthor(id, req.userId!);
@@ -366,10 +387,7 @@ export async function listComments(req: Request, res: Response) {
   const ids = comments.map(({ _id }) => _id);
   const viewer = new mongoose.Types.ObjectId(req.userId!);
   const [likes, replies] = ids.length ? await Promise.all([
-    CommentLike.aggregate<{ _id: mongoose.Types.ObjectId; count: number; mine: number }>([
-      { $match: { comment: { $in: ids } } },
-      { $group: { _id: "$comment", count: { $sum: 1 }, mine: { $max: { $cond: [{ $eq: ["$user", viewer] }, 1, 0] } } } },
-    ]),
+    loadCommentLikes(ids, viewer),
     Comment.aggregate<{ _id: mongoose.Types.ObjectId; count: number }>([
       { $match: { post: new mongoose.Types.ObjectId(id), parent: { $in: ids } } },
       { $group: { _id: "$parent", count: { $sum: 1 } } },
@@ -377,12 +395,13 @@ export async function listComments(req: Request, res: Response) {
   ]) : [[], []];
   const likesById = new Map(likes.map((like) => [String(like._id), like]));
   const repliesById = new Map(replies.map((reply) => [String(reply._id), reply.count]));
-  const music = await loadPostMusic(comments);
+  const [music, dimensions] = await Promise.all([loadPostMusic(comments), loadImageDimensions(comments)]);
   comments.sort((a, b) => String(a._id).localeCompare(String(b._id)));
   res.json(comments.map((comment) => {
     const key = String(comment._id);
     const like = likesById.get(key);
-    return { ...toCommentDTO(comment, like?.count, Boolean(like?.mine), repliesById.get(key)), musicAttachments: music.get(key) ?? [] };
+    return { ...toCommentDTO(comment, like?.count, Boolean(like?.mine), repliesById.get(key)),
+      imageDimensions: dimensionsFor(comment, dimensions), musicAttachments: music.get(key) ?? [] };
   }));
 }
 
@@ -410,8 +429,9 @@ export async function addComment(req: Request, res: Response) {
   const comment = (await Comment.findById(created._id)
     .populate("author", AUTHOR_FIELDS)
     .lean()) as unknown as PopulatedComment;
-  const music = await loadPostMusic([comment]);
-  res.status(201).json({ ...toCommentDTO(comment), musicAttachments: music.get(String(comment._id)) ?? [] });
+  const [music, dimensions] = await Promise.all([loadPostMusic([comment]), loadImageDimensions([comment])]);
+  res.status(201).json({ ...toCommentDTO(comment), imageDimensions: dimensionsFor(comment, dimensions),
+    musicAttachments: music.get(String(comment._id)) ?? [] });
 }
 
 export async function deleteComment(req: Request, res: Response) {
@@ -434,6 +454,7 @@ export async function setCommentLike(req: Request, res: Response) {
   const target = await Comment.findOne({ _id: comment, post, ...visibleContent }).select("author").lean();
   if (!target) throw notFound("Comment not found");
   const filter = { post, comment, user: req.userId! };
+  const returnReaction = req.query.reaction === "1";
   if (req.method === "DELETE") {
     await CommentLike.deleteOne(filter);
   } else {
@@ -445,10 +466,17 @@ export async function setCommentLike(req: Request, res: Response) {
       if ((err as { code?: number }).code !== 11000) throw err;
     }
     // A post deletion racing with the upsert must not leave an orphan reaction.
-    if (!await Comment.exists({ _id: comment, post })) await CommentLike.deleteOne(filter);
-    else if (added) await notify({ user: target.author, actor: req.userId!, type: "like", post, comment });
+    if (!await Comment.exists({ _id: comment, post })) {
+      await CommentLike.deleteOne(filter);
+      if (returnReaction) throw notFound("Comment not found");
+    } else if (added) await notify({ user: target.author, actor: req.userId!, type: "like", post, comment });
   }
-  res.status(204).end();
+  if (!returnReaction) {
+    res.status(204).end();
+    return;
+  }
+  const [saved] = await loadCommentLikes([new mongoose.Types.ObjectId(comment)], new mongoose.Types.ObjectId(filter.user));
+  res.json({ likeCount: saved?.count ?? 0, likedByMe: Boolean(saved?.mine) } satisfies CommentReactionDTO);
 }
 
 /**

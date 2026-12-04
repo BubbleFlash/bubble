@@ -37,6 +37,7 @@ import {
   DEFAULT_WALLPAPER,
 } from "../lib/appearance";
 import { validateImage } from "../lib/images";
+import { setSnowfallEnabled, useSnowfallEnabled } from "../lib/snowfallPreference";
 import { useAuth } from "../store/auth";
 import "../styles/appearance.css";
 
@@ -151,6 +152,24 @@ function SettingsSections({ user, onWallpaperPreview, onOpacityPreview }: { user
   );
 }
 
+function SnowfallSettings() {
+  const enabled = useSnowfallEnabled();
+  return (
+    <section className="card appearance-section" aria-labelledby="snowfall-title">
+      <h2 id="snowfall-title">Снегопад</h2>
+      <label className="appearance-checkbox">
+        <input
+          className="aero-checkbox"
+          type="checkbox"
+          checked={enabled}
+          onChange={(event) => setSnowfallEnabled(event.target.checked)}
+        />
+        Показывать снегопад в этом браузере
+      </label>
+    </section>
+  );
+}
+
 function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { user: AccountUser } & PreviewProps) {
   const { applyAppearance, isCurrentAccount } = useAuth();
   const [workshopOpen, setWorkshopOpen] = useState(false);
@@ -158,6 +177,7 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
   const reaction = useWallpaperReaction(user.id);
   const favorites = useWallpapers(user.id, "favorites");
   const [changes, setChanges] = useState<Partial<SiteAppearance>>({});
+  const [hideProfileFontsDraft, setHideProfileFontsDraft] = useState<boolean>();
   const [fontFile, setFontFile] = useState<File | null>(null);
   const [fontError, setFontError] = useState<string>();
   const [fontFace, setFontFace] = useState<FontFace>();
@@ -174,7 +194,7 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
   useEffect(() => () => onOpacityPreview?.(), [onOpacityPreview]);
   const frame = frameDraft === undefined ? (user.avatarFrame ?? null) : frameDraft;
   const dirty = Boolean(
-    fontFile || file || frameDraft !== undefined || Object.keys(changes).length,
+    fontFile || file || frameDraft !== undefined || hideProfileFontsDraft !== undefined || Object.keys(changes).length,
   );
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
@@ -214,6 +234,7 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
       const body: UpdateAppearanceInput = {
         appearance: Object.keys(updated).length ? updated : undefined,
         avatarFrame: frameDraft,
+        hideProfileFonts: hideProfileFontsDraft,
       };
       return api<UpdateAppearanceInput>("/users/me/appearance", { method: "PATCH", body });
     },
@@ -221,6 +242,7 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
       applyAppearance(user.id, saved);
       onWallpaperPreview?.();
       setChanges({});
+      setHideProfileFontsDraft(undefined);
       setFrameDraft(undefined);
       setFile(null);
       setUploaded(undefined);
@@ -315,6 +337,7 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
   return (
     <>
       <form className="appearance-settings" onSubmit={submit}>
+        <SnowfallSettings />
         <fieldset className="appearance-fields" disabled={save.isPending || checkingFont}>
           <section className="card appearance-section" aria-labelledby="wallpaper-title">
             <div className="appearance-section-heading">
@@ -447,6 +470,11 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
             error={fontError}
             onChange={selectFont}
             onFile={chooseFont}
+            hideProfileFonts={hideProfileFontsDraft ?? user.hideProfileFonts ?? false}
+            onHideProfileFontsChange={(checked) => {
+              setHideProfileFontsDraft(checked === (user.hideProfileFonts ?? false) ? undefined : checked);
+              save.reset();
+            }}
           />
           <section className="card appearance-section" aria-labelledby="palette-title">
             <h2 id="palette-title">Цвета сайта</h2>

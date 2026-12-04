@@ -131,7 +131,7 @@ describe("Plus features", () => {
     commentCount: 0,
     createdAt: new Date(),
   });
-  const longText = "x".repeat(600);
+  const longText = "я".repeat(10_000);
 
   it("allows long posts for free accounts", async () => {
     asUser({ plusUntil: null });
@@ -164,7 +164,7 @@ describe("Plus features", () => {
     const res = await request(app)
       .post("/api/posts")
       .set(auth)
-      .send({ content: "x".repeat(2001) });
+      .send({ content: "я".repeat(10_001) });
     expect(res.status).toBe(400);
   });
 

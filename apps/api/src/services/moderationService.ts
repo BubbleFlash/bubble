@@ -71,14 +71,24 @@ export async function changeContent(
     return;
   }
   const event = moderationEvent(who.id, who.role, next, why, { reportId });
+  const pendingReview = kind === "post" && who.role === "juniorModerator";
   const previous =
     next === "published"
       ? { $in: ["hidden"] }
       : next === "hidden"
         ? { $nin: ["hidden", "removed", "withdrawn"] }
         : { $nin: ["removed", "withdrawn"] };
-  const query = { _id: target, moderationState: previous };
-  const update = { $set: { moderationState: next }, $push: { moderationEvents: event } };
+  const query = {
+    _id: target,
+    ...(kind === "post" && next === "hidden" && !pendingReview
+      ? { $or: [{ moderationState: previous }, { moderationState: "hidden", moderationReviewPending: true }] }
+      : { moderationState: previous }),
+  };
+  const update = {
+    $set: { moderationState: next, ...(pendingReview && { moderationReviewPending: true }) },
+    ...(kind === "post" && !pendingReview && { $unset: { moderationReviewPending: 1 } }),
+    $push: { moderationEvents: event },
+  };
   const changed = await (kind === "post"
     ? Post.updateOne(query, update)
     : kind === "comment" ? Comment.updateOne(query, update) : Wallpaper.updateOne(query, update));
@@ -87,11 +97,12 @@ export async function changeContent(
         _id: target,
         moderationState: next,
         "moderationEvents.reportId": reportId,
+        ...(kind === "post" && next === "hidden" && { moderationReviewPending: pendingReview ? true : { $ne: true } }),
     };
     const retry = reportId && await (kind === "post" ? Post.exists(retryQuery) : kind === "comment" ? Comment.exists(retryQuery) : Wallpaper.exists(retryQuery));
     if (!retry) throw conflict("Content is missing or its state changed");
   }
-  if (next !== "published") {
+  if (next !== "published" && !pendingReview) {
     const reports: typeof Report = kind === "post" ? Report : kind === "comment" ? CommentReport as unknown as typeof Report : WallpaperReport as unknown as typeof Report;
     const reportTarget = kind === "wallpaper" ? { wallpaper: target } : kind === "comment" ? commentReportTarget(target) : { post: target };
     const reportFilter = { ...reportTarget, status: kind === "wallpaper" ? { $in: ["open", null] } : "open" };
@@ -133,7 +144,7 @@ async function permanentlyRemoveContent(
       ...(kind === "wallpaper" && { imageUrl: "deleted:" + target }),
     },
     $unset: kind === "post"
-      ? { content: 1, imageUrl: 1, imageUrls: 1, musicTrackIds: 1, repost: 1, premiumContent: 1 }
+      ? { content: 1, imageUrl: 1, imageUrls: 1, musicTrackIds: 1, repost: 1, premiumContent: 1, moderationReviewPending: 1 }
       : kind === "comment" ? { content: 1 } : { name: 1 },
     $push: { moderationEvents: event },
   };

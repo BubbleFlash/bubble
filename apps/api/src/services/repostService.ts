@@ -8,6 +8,7 @@ import { notFound } from "../utils/errors.js";
 import { toAuthor, type PopulatedComment, type PopulatedPost } from "../utils/serializers.js";
 import { AUTHOR_FIELDS, COMMUNITY_FIELDS, loadPost, readablePostFilter } from "./postAccess.js";
 import { loadPostMusic } from "./postMusic.js";
+import { attachmentUrls, dimensionsFor, loadImageDimensions } from "./imageDimensions.js";
 import { User } from "../models/User.js";
 import { Membership } from "../models/Membership.js";
 import { communityRole, meetsCommunityRole } from "./communityAccess.js";
@@ -15,11 +16,17 @@ import { communityRole, meetsCommunityRole } from "./communityAccess.js";
 type Source = NonNullable<PopulatedPost["repost"]>;
 const PREVIEW_DEPTH = 3;
 
-export async function validateRepostSource(source: RepostSource, userId: string) {
+export interface ValidatedRepostSource {
+  post: PopulatedPost;
+  comment?: { _id: Types.ObjectId; author: Types.ObjectId };
+}
+
+export async function validateRepostSource(source: RepostSource, userId: string): Promise<ValidatedRepostSource> {
   const post = await loadPost(source.post, userId);
-  if (source.comment && !(await Comment.exists({ _id: source.comment, post: post._id, ...visibleContent })))
-    throw notFound("Comment not found");
-  return post;
+  if (!source.comment) return { post };
+  const comment = await Comment.findOne({ _id: source.comment, post: post._id, ...visibleContent }).select("author").lean();
+  if (!comment) throw notFound("Comment not found");
+  return { post, comment };
 }
 
 /** Resolve references afresh for each viewer, querying one level of the page's previews at a time. */
@@ -53,9 +60,10 @@ export async function presentReposts(
     return post && !source.comment ? [post] : [];
   }))];
   const nestedPosts = selected.filter((post) => post.repost);
-  const [music, nested] = await Promise.all([
+  const [music, nested, dimensions] = await Promise.all([
     loadPostMusic(selected),
     presentReposts(nestedPosts.map((post) => post.repost), userId, depth - 1),
+    loadImageDimensions(selected),
   ]);
   const nestedById = new Map(nestedPosts.map((post, index) => [String(post._id), nested[index]]));
   const hidden = selected.filter((post) => post.hideAuthor && post.community);
@@ -91,7 +99,8 @@ export async function presentReposts(
         ? { id: "", username: "", displayName: "Автор скрыт", avatarUrl: null, plus: false } : toAuthor(post.author),
       content: post.content,
       createdAt: post.createdAt.toISOString(),
-      imageUrls: post.imageUrls?.length ? post.imageUrls : post.imageUrl ? [post.imageUrl] : [],
+      imageUrls: attachmentUrls(post),
+      imageDimensions: dimensionsFor(post, dimensions),
       musicAttachments: music.get(postId) ?? [],
       community: post.community ? { slug: post.community.slug, name: post.community.name, avatarUrl: post.community.avatarUrl } : undefined,
       repost: nestedById.get(postId),

@@ -1,16 +1,20 @@
 import crypto from "node:crypto";
 import path from "node:path";
-import { fontUploadUrlSchema, uploadUrlSchema, type UploadTicket } from "@commune/shared";
+import { fontUploadUrlSchema, imagePreviews, uploadUrlSchema, type ImagePreviewKind, type UploadTicket } from "@commune/shared";
 import { logger } from "../config/logger.js";
 import { Post } from "../models/Post.js";
 import { Comment } from "../models/Comment.js";
 import { User } from "../models/User.js";
 import { Wallpaper } from "../models/Wallpaper.js";
 import { Community } from "../models/Community.js";
+import { GameCatalog } from "../models/GameCatalog.js";
 import { badRequest } from "../utils/errors.js";
 import { detectFontType } from "../utils/fonts.js";
 import type { ImageExt } from "../utils/images.js";
 import { deleteObject, uploadObject } from "./storageService.js";
+import { imagePreviewKey, prepareImagePreviews } from "./imagePreviews.js";
+import { StoredImageDimensions } from "../models/StoredImageDimensions.js";
+import { needsImageDimensions } from "./imageDimensions.js";
 
 const STORAGE_PREFIX = "uploads";
 
@@ -25,17 +29,32 @@ const contentTypes: Record<string, string> = {
 export async function saveImage(
   buffer: Buffer,
   ext: ImageExt,
+  kind?: ImagePreviewKind,
 ): Promise<string> {
-  const name = `${crypto.randomBytes(16).toString("hex")}.${ext}`;
+  const id = crypto.randomBytes(16).toString("hex");
+  const previews = kind ? await prepareImagePreviews(buffer, kind, ext !== "gif") : undefined;
+  const manifest = previews
+    ? (kind === "post" ? `-p${previews.mask}-${previews.width}-${previews.height}` : `-a${previews.mask}-${previews.width}`)
+    : "";
+  const name = `${id}${manifest}.${ext}`;
   const key = `${STORAGE_PREFIX}/${name}`;
+  const url = `/uploads/${name}`;
 
-  await uploadObject(
-    key,
-    buffer,
-    contentTypes[ext] ?? "application/octet-stream",
-  );
+  await uploadObject(key, buffer, contentTypes[ext] ?? "application/octet-stream");
+  for (const { target, bytes } of previews?.variants ?? []) {
+    try {
+      await uploadObject(imagePreviewKey(name, target), bytes, "image/webp");
+    } catch (error) {
+      logger.warn({ err: error, url, width: target }, "Image preview could not be stored");
+    }
+  }
 
-  return `/uploads/${name}`;
+  return url;
+}
+
+async function deleteImagePreviews(url: string) {
+  const previews = imagePreviews(url);
+  if (previews) await Promise.all(previews.widths.map(width => deleteObject(imagePreviewKey(path.basename(url), width))));
 }
 
 export async function saveFont(owner: string, buffer: Buffer): Promise<string> {
@@ -73,7 +92,7 @@ export async function confirmDirectUpload(
 }
 
 /**
- * Delete an uploaded file only when no post, avatar, account background or workshop item references it.
+ * Delete an uploaded file only when no public-image consumer references it.
  */
 export async function deleteUploadIfUnused(
   url: string | null | undefined,
@@ -82,7 +101,7 @@ export async function deleteUploadIfUnused(
   if (!url || !uploadUrlSchema.safeParse(url).success) return;
 
   try {
-    const [usedByPost, usedByUser, usedByWorkshop, usedByCommunity, usedByComment] = await Promise.all([
+    const uses = await Promise.all([
       Post.exists({ $or: [{ imageUrl: url }, { imageUrls: url }] }),
       User.exists({ $or: [{ avatarUrl: url }, { "appearance.backgroundUrl": url }] }),
       Wallpaper.exists({ imageUrl: url }),
@@ -90,9 +109,11 @@ export async function deleteUploadIfUnused(
       Comment.exists({ imageUrls: url }),
     ]);
 
-    if (usedByPost || usedByUser || usedByWorkshop || usedByCommunity || usedByComment) return;
+    if (uses.some(Boolean) || await GameCatalog.exists({ "items.logoUrl": url })) return;
 
     await deleteObject(`${STORAGE_PREFIX}/${path.basename(url)}`);
+    await deleteImagePreviews(url);
+    if (needsImageDimensions(url)) await StoredImageDimensions.deleteOne({ _id: url });
   } catch (err) {
     logger.warn({ err, url }, "Failed to delete upload");
     if (throwOnError) throw err;

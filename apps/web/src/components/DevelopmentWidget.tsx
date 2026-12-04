@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { api } from "../lib/api";
+import FeedPinButton from "./FeedPinButton";
 
 type Latest = { post: { id: string; content: string; truncated: boolean; createdAt: string } | null };
 
@@ -20,7 +21,10 @@ export default function DevelopmentWidget() {
     {post ? <div className="development-widget__body">
       <time dateTime={post.createdAt}>{new Date(post.createdAt).toLocaleDateString("ru-RU")}</time>
       <p>{post.content || "Новая публикация"}{post.truncated && "…"}</p>
-      <Link to={`/posts/${post.id}`}>Читать полностью</Link>
+      <div className="row">
+        <Link to={`/posts/${post.id}`}>Читать полностью</Link>
+        <FeedPinButton postId={post.id} />
+      </div>
     </div> : <p>Здесь будут новости разработки Bubble.</p>}
   </section>;
 }

@@ -58,10 +58,34 @@ export const changeEmailSchema = z.object({
 export const confirmEmailChangeSchema = verifyEmailSchema;
 export const deleteAccountSchema = z.object({ confirmation: z.literal("УДАЛИТЬ") });
 
-/** Path of a file stored by the upload endpoint, e.g. /uploads/3f2a...c9.png */
+/** Canonical image path. New uploads can carry a manifest of their responsive variants. */
 export const uploadUrlSchema = z
   .string()
-  .regex(/^\/uploads\/[a-f0-9]{32}\.(png|jpg|gif|webp)$/, "Invalid image reference");
+  .regex(/^\/uploads\/[a-f0-9]{32}(?:-(?:p[0-3]-[1-9]\d{0,4}-[1-9]\d{0,4}|[pa][123]-[1-9]\d{0,4}))?\.(png|jpg|gif|webp)$/, "Invalid image reference");
+
+export const imagePreviewWidths = { post: [640, 1280], avatar: [96, 192] } as const;
+export type ImagePreviewKind = keyof typeof imagePreviewWidths;
+
+export function imagePreviews(url: string) {
+  const manifest = /^\/uploads\/[a-f0-9]{32}-(?:(p)([0-3])-([1-9]\d{0,4})-([1-9]\d{0,4})|([pa])([123])-([1-9]\d{0,4}))\.(?:png|jpg|gif|webp)$/.exec(url);
+  if (!manifest) return undefined;
+  const [, post, postMask, postWidth, postHeight, legacyRole, legacyMask, legacyWidth] = manifest;
+  const kind = (post ?? legacyRole) === "p" ? "post" : "avatar";
+  return {
+    kind, originalWidth: Number(postWidth ?? legacyWidth),
+    originalHeight: postHeight ? Number(postHeight) : undefined,
+    widths: imagePreviewWidths[kind].filter((_, index) => Number(postMask ?? legacyMask) & (1 << index)),
+  };
+}
+
+export type ImageDimensions = { width: number; height: number };
+export type ImageDimensionsByUrl = Record<string, ImageDimensions>;
+
+export function imageDimensions(url: string, stored?: ImageDimensionsByUrl): ImageDimensions | undefined {
+  const manifest = imagePreviews(url);
+  if (manifest?.originalHeight) return { width: manifest.originalWidth, height: manifest.originalHeight };
+  return stored?.[url];
+}
 
 /** Largest image the API accepts. Stays under the 4.5 MB request limit of Vercel functions. */
 export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -119,13 +143,20 @@ export const communityListSchema = z.object({
   mine: z.enum(["1"]).optional(),
   owned: z.enum(["1"]).optional(),
   publishable: z.enum(["1"]).optional(),
+  paged: z.literal("1").optional(),
+  cursor: z.string().regex(/^(0|[1-9]\d{0,14}):[a-f0-9]{24}$/i).optional(),
+}).refine((value) => !value.cursor || value.paged, {
+  message: "A cursor requires a paged list",
+  path: ["cursor"],
+}).refine((value) => !value.paged || !value.publishable, {
+  message: "The publishable list is not paginated",
+  path: ["paged"],
 });
 
-/** Paid-post prices are in US cents: $1.00 to $500.00. */
-/** All accounts can write up to 2000 characters per post. */
-export const FREE_POST_LENGTH = 2000;
-export const PLUS_POST_LENGTH = 2000;
-export const COMMUNITY_POST_LENGTH = 2000;
+/** Personal posts have the same limit for all accounts. */
+export const FREE_POST_LENGTH = 10_000;
+export const PLUS_POST_LENGTH = FREE_POST_LENGTH;
+export const COMMUNITY_POST_LENGTH = 20_000;
 export const COMMENT_MAX_LENGTH = 1000;
 
 export const musicTrackIdsSchema = z.array(z.string().regex(/^[a-f0-9]{24}$/i).transform((id) => id.toLowerCase())).max(10).refine((ids) => new Set(ids).size === ids.length, "Duplicate music tracks");
@@ -141,17 +172,17 @@ export type RepostSource = z.infer<typeof repostSourceSchema>;
 
 export const createRepostSchema = z.object({
   source: repostSourceSchema,
-  content: z.string().trim().max(PLUS_POST_LENGTH).default(""),
+  content: z.string().trim().max(COMMUNITY_POST_LENGTH).default(""),
   community: communitySlugSchema.optional(),
-}).strict().refine((value) => !value.community || value.content.length <= COMMUNITY_POST_LENGTH, {
-  message: `Community posts can have up to ${COMMUNITY_POST_LENGTH} characters`,
+}).strict().refine((value) => Boolean(value.community) || value.content.length <= FREE_POST_LENGTH, {
+  message: `Personal posts can have up to ${FREE_POST_LENGTH} characters`,
   path: ["content"],
 });
 export type CreateRepostInput = z.infer<typeof createRepostSchema>;
 
 export const createPostSchema = z
   .object({
-    content: z.string().trim().max(PLUS_POST_LENGTH),
+    content: z.string().trim().max(COMMUNITY_POST_LENGTH),
     imageUrl: uploadUrlSchema.nullish(),
     imageUrls: z.array(uploadUrlSchema).max(10).optional(),
     musicTrackIds: musicTrackIdsSchema.optional(),
@@ -172,13 +203,13 @@ export const createPostSchema = z
     message: "Only posts in your profile can be private",
     path: ["visibility"],
   })
-  .refine((v) => !v.community || v.content.length <= COMMUNITY_POST_LENGTH, {
-    message: `Community posts can have up to ${COMMUNITY_POST_LENGTH} characters`,
+  .refine((v) => Boolean(v.community) || v.content.length <= FREE_POST_LENGTH, {
+    message: `Personal posts can have up to ${FREE_POST_LENGTH} characters`,
     path: ["content"],
   });
 
 export const updateCommunityPostSchema = z.object({
-  content: z.string().trim().max(PLUS_POST_LENGTH).optional(),
+  content: z.string().trim().max(COMMUNITY_POST_LENGTH).optional(),
   imageUrls: z.array(uploadUrlSchema).max(10).optional(),
   musicTrackIds: musicTrackIdsSchema.optional(),
   hideAuthor: z.boolean().optional(),
@@ -190,8 +221,9 @@ export type UpdateCommunityPostInput = z.infer<typeof updateCommunityPostSchema>
 
 /** Search results come in pages of 20, up to 10 pages. */
 export const SEARCH_PAGE_SIZE = 20;
+export const SEARCH_QUERY_MAX_LENGTH = 50;
 export const searchQuerySchema = z.object({
-  q: z.string().trim().min(2, "Type at least 2 characters").max(50),
+  q: z.string().trim().min(2, "Type at least 2 characters").max(SEARCH_QUERY_MAX_LENGTH),
   page: z.coerce.number().int().min(1).max(10).default(1),
 });
 
@@ -254,8 +286,10 @@ export const updateAppearanceSchema = z.object({
   appearance: siteAppearanceSchema.partial().optional(),
   avatarFrame: avatarFrameSchema.nullable().optional(),
   profileAppearanceVisibility: friendsVisibilitySchema.optional(),
-}).strict().refine(({ appearance, avatarFrame, profileAppearanceVisibility }) =>
-  avatarFrame !== undefined || profileAppearanceVisibility !== undefined || (appearance && Object.keys(appearance).length > 0),
+  hideProfileFonts: z.boolean().optional(),
+}).strict().refine(({ appearance, avatarFrame, profileAppearanceVisibility, hideProfileFonts }) =>
+  avatarFrame !== undefined || profileAppearanceVisibility !== undefined || hideProfileFonts !== undefined ||
+  (appearance && Object.keys(appearance).length > 0),
 );
 export type UpdateAppearanceInput = z.infer<typeof updateAppearanceSchema>;
 
@@ -425,7 +459,61 @@ export type ResolveReportInput = z.infer<typeof resolveReportSchema>;
 export type BanUserInput = z.infer<typeof banUserSchema>;
 export type ReportReason = (typeof REPORT_REASONS)[number];
 export type ReportStatus = (typeof REPORT_STATUSES)[number];
-export type Role = "user" | "moderator" | "admin";
+export const SITE_ROLES = ["user", "juniorModerator", "moderator", "admin"] as const;
+export type Role = (typeof SITE_ROLES)[number];
+
+export function canAccessModeration(role: Role | undefined) {
+  return role === "juniorModerator" || role === "moderator" || role === "admin";
+}
+
+export const SITE_TEAM_DEFAULT_TITLES = {
+  founders: "Основатель проекта",
+  developers: "Разработчики",
+  artists: "Художники",
+  testers: "Тестировщики",
+  juniorModerators: "Младшие модераторы",
+  moderators: "Модераторы",
+  administrators: "Администраторы",
+  acknowledgements: "Особая благодарность",
+} as const;
+export type SiteTeamGroup = keyof typeof SITE_TEAM_DEFAULT_TITLES;
+export const SITE_TEAM_DEFAULT_ORDER = Object.keys(SITE_TEAM_DEFAULT_TITLES) as SiteTeamGroup[];
+export const SITE_TEAM_MANUAL_GROUPS = ["founders", "developers", "artists", "testers", "acknowledgements"] as const;
+type SiteTeamManualGroup = (typeof SITE_TEAM_MANUAL_GROUPS)[number];
+export const SITE_TEAM_DEFAULT_NOTE = "Список команды дополняется вручную. Если вас нет в списке, напишите администраторам, чтобы они вас добавили.";
+export const SITE_TEAM_NOTE_MAX_LENGTH = 500;
+export type SiteTeamLayout = { order: SiteTeamGroup[]; titles: Record<SiteTeamGroup, string>; note: string };
+export const SITE_TEAM_CONTRIBUTION_MAX_LENGTH = 150;
+export type SiteTeamParticipant = {
+  accountId?: string;
+  username: string;
+  primaryRole: SiteTeamGroup | null;
+  additionalRoles: SiteTeamGroup[];
+  contribution: string;
+  hidden: boolean;
+};
+export type SiteTeamEditorParticipant = SiteTeamParticipant & {
+  automaticRole?: SiteTeamGroup;
+  displayName?: string;
+};
+export type SiteTeamSettingsDTO = SiteTeamLayout & Record<SiteTeamManualGroup, string[]> & {
+  participants?: SiteTeamEditorParticipant[];
+};
+type SiteTeamMember = {
+  id?: string;
+  username: string;
+  displayName: string;
+  avatarUrl: string | null;
+  avatarFrame?: AvatarFrame | null;
+  role?: Role;
+  plus?: boolean;
+  additionalRoles?: SiteTeamGroup[];
+  contribution?: string;
+};
+export type PublicSiteTeamDTO = SiteTeamLayout & {
+  members: SiteTeamMember[];
+  groups: Record<SiteTeamGroup, SiteTeamMember[]>;
+};
 
 export interface PublicUser {
   id: string;
@@ -444,6 +532,7 @@ export interface PublicUser {
 export interface AccountUser extends PublicUser {
   email?: string;
   profileAppearanceVisibility?: FriendsVisibility;
+  hideProfileFonts?: boolean;
   appearance?: Partial<SiteAppearance>;
 }
 
@@ -467,6 +556,7 @@ export interface PostDTO {
   adult?: boolean;
   imageUrl: string | null;
   imageUrls?: string[];
+  imageDimensions?: ImageDimensionsByUrl;
   musicAttachments: MusicAttachmentDTO[];
   author: AuthorDTO;
   likeCount: number;
@@ -499,6 +589,7 @@ export type RepostPreviewDTO =
     hideAuthor?: boolean;
     adult?: boolean;
     imageUrls: string[];
+    imageDimensions?: ImageDimensionsByUrl;
     musicAttachments: MusicAttachmentDTO[];
     community?: { slug: string; name: string; avatarUrl?: string | null };
     repost?: RepostPreviewDTO;
@@ -614,10 +705,13 @@ export interface CommentDTO {
   likedByMe: boolean;
   content: string;
   imageUrls?: string[];
+  imageDimensions?: ImageDimensionsByUrl;
   musicAttachments?: MusicAttachmentDTO[];
   author: AuthorDTO;
   createdAt: string;
 }
+
+export type CommentReactionDTO = Pick<CommentDTO, "likeCount" | "likedByMe">;
 
 export interface AuthResponse {
   user: AccountUser;
@@ -678,6 +772,7 @@ export interface NotificationDTO {
   postId: string | null;
   commentId?: string;
   postComment?: boolean;
+  repostedComment?: boolean;
   read: boolean;
   createdAt: string;
 }
@@ -718,6 +813,7 @@ export const musicUploadSignSchema = z.object({
 });
 
 export const musicUploadCompleteSchema = z.object({
+  background: z.boolean().optional(),
   uploadId: z.string().regex(/^[a-f0-9]{24}$/i, "Invalid upload ID"),
   duration: z.number().finite().positive().max(604800).optional(),
 });
@@ -758,6 +854,18 @@ export const musicLibraryStatusSchema = z.object({
 
 export type MusicUploadSignInput = z.infer<typeof musicUploadSignSchema>;
 export type MusicUploadCompleteInput = z.infer<typeof musicUploadCompleteSchema>;
+export type MusicUploadResult = { trackId: string } | { processing: true };
+export const musicUploadStages = ["queued", "downloading", "inspecting", "converting", "validating", "saving", "retrying", "delayed", "failed"] as const;
+export type MusicUploadStage = (typeof musicUploadStages)[number];
+export interface MusicUploadJob {
+  retryReason?: "tools_unavailable" | "processing_error";
+  id: string;
+  title: string;
+  artist: string;
+  stage: MusicUploadStage;
+  processedSeconds?: number;
+  progressPercent?: number;
+}
 export type MusicListQuery = z.infer<typeof musicListQuerySchema>;
 
 export interface MusicUploadTicket {
@@ -925,3 +1033,38 @@ export interface PushStatus {
   publicKey: string | null;
   preferences: PushPreferences;
 }
+
+function webUrl(protocols: string[], message: string) {
+  return z.string().trim().max(2048).transform((value, ctx) => {
+    if (/^https?:\/\//i.test(value) && URL.canParse(value)) {
+      const url = new URL(value);
+      if (protocols.includes(url.protocol) && !url.username && !url.password && url.href.length <= 2048) {
+        return url.href;
+      }
+    }
+    ctx.addIssue({ code: z.ZodIssueCode.custom, message });
+    return z.NEVER;
+  });
+}
+
+export const gameLinkSchema = z.object({
+  name: z.string().trim().min(1, "Введите название игры.").max(100),
+  url: webUrl(["https:", "http:"], "Укажите ссылку на игру с http:// или https://."),
+  logoUrl: z.union([
+    uploadUrlSchema,
+    webUrl(["https:"], "Укажите HTTPS-ссылку на изображение."),
+  ], { error: "Укажите HTTPS-ссылку или загрузите изображение." }).nullish(),
+}).strict();
+
+export type GameLinkInput = z.infer<typeof gameLinkSchema>;
+export type GameLink = Omit<GameLinkInput, "logoUrl"> & { id: string; logoUrl: string | null };
+
+export const GAME_CATALOG_HELP_MAX_LENGTH = 5000;
+export const gameCatalogHelpSchema = z.object({
+  helpText: z.string().trim()
+    .min(1, "Введите текст справки.")
+    .max(GAME_CATALOG_HELP_MAX_LENGTH, "Текст справки должен быть не длиннее 5000 символов."),
+}).strict();
+
+export type GameCatalogHelp = z.infer<typeof gameCatalogHelpSchema>;
+export type GameCatalogResponse = GameCatalogHelp & { items: GameLink[] };

@@ -5,6 +5,7 @@ import Icon from "./Icon";
 import PostImages from "./PostImages";
 import PostText from "./PostText";
 import MusicAttachments from "./MusicAttachments";
+import FeedPinButton from "./FeedPinButton";
 
 export default function RepostCard({
   preview,
@@ -36,11 +37,12 @@ export default function RepostCard({
             {preview.kind === "comment" ? "Комментарий" : "Запись"} · <time dateTime={preview.createdAt}>{new Date(preview.createdAt).toLocaleDateString("ru-RU")}</time>
           </Link>
         </div>
+        {!guest && preview.kind === "post" && <FeedPinButton postId={preview.postId} />}
       </div>
       {preview.content && <PostText text={preview.content} />}
       {preview.kind === "post" && (
         <>
-          {preview.imageUrls.length > 0 && <PostImages images={preview.imageUrls} adult={preview.adult} alt={`Изображение пользователя ${displayNameOf(author)}`} />}
+          {preview.imageUrls.length > 0 && <PostImages images={preview.imageUrls} adult={preview.adult} dimensions={preview.imageDimensions} alt={`Изображение пользователя ${displayNameOf(author)}`} />}
           {preview.musicAttachments.length > 0 && (
             guest
               ? preview.musicAttachments.map((track) => <p className="muted" key={track.id}>{track.unavailable ? "Трек недоступен" : `${track.artist} — ${track.title}`}</p>)

@@ -9,9 +9,8 @@ import { randomBytes } from "node:crypto";
 import { detectImageType } from "../utils/images.js";
 import { createDownloadUrl, uploadObject } from "../services/storageService.js";
 import { loadPostMusic, validateMusicTrackIds } from "../services/postMusic.js";
-import { presentReposts, validateRepostSource } from "../services/repostService.js";
+import { presentReposts, validateRepostSource, type ValidatedRepostSource } from "../services/repostService.js";
 import { notifyRepost } from "../services/notificationService.js";
-import type { PopulatedPost } from "../utils/serializers.js";
 import { User } from "../models/User.js";
 import { badRequest, forbidden, notFound } from "../utils/errors.js";
 import { pushConfigured, pushToUser } from "../services/pushService.js";
@@ -132,9 +131,10 @@ async function notifyByPush(convoId: string, me: string, otherId: string, text: 
   });
 }
 
-async function saveMessage(convoId: string, me: string, otherId: string, input: SendMessageInput, source?: PopulatedPost) {
+async function saveMessage(convoId: string, me: string, otherId: string, input: SendMessageInput, source?: ValidatedRepostSource) {
   const { text, musicTrackIds = [], clientMessageId, imageIds = [], repost } = input;
-  const repostAncestors = source ? [...(source.repostAncestors ?? []), source._id] : undefined;
+  const post = source?.post;
+  const repostAncestors = post ? [...(post.repostAncestors ?? []), post._id] : undefined;
   const message = await Message.create({ conversation: convoId, sender: me, text, musicTrackIds, clientMessageId, imageIds, repost, repostAncestors });
   const summary = messageText({ text, repost, imageIds });
   await Conversation.updateOne(
