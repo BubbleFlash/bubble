@@ -13,6 +13,7 @@ import { Membership } from "../models/Membership.js";
 import { MusicTrack } from "../models/MusicTrack.js";
 import { Message } from "../models/Message.js";
 import { Post } from "../models/Post.js";
+import { StoredImageDimensions } from "../models/StoredImageDimensions.js";
 import { User } from "../models/User.js";
 import * as realtime from "../services/realtime.js";
 import { signAccessToken } from "../utils/tokens.js";
@@ -757,14 +758,34 @@ integration("reposts on isolated MongoDB", () => {
     await User.updateOne({ _id: ids.get("vera") }, { $set: { avatarUrl: null } });
   });
 
-  it("stores and returns comment image and music attachments", async () => {
-    const post = await newPost("alice", "Вложения в комментариях");
+  it("keeps comment photo and music attachments in public and private reposts", async () => {
+    const post = await newPost("alice", "Вложения в комментариях", { adult: true });
     const track = await MusicTrack.create({ title: "Трек", artist: "Автор", storageKey: "comment-attachment", mimeType: "audio/mpeg", size: 1, uploadedBy: ids.get("alice") });
     const image = "/uploads/0123456789abcdef0123456789abcdef.webp";
+    await StoredImageDimensions.create({ _id: image, width: 480, height: 900 });
     const response = await api.post(`/api/posts/${post}/comments`).set(auth("boris")).send({ content: "", imageUrls: [image], musicTrackIds: [track.id] });
     expect(response.status).toBe(201);
     expect(response.body).toMatchObject({ imageUrls: [image], musicAttachments: [{ id: track.id, title: "Трек" }] });
     expect((await get("alice", `/posts/${post}/comments`)).body).toEqual(expect.arrayContaining([expect.objectContaining({ id: response.body.id, imageUrls: [image], musicAttachments: [expect.objectContaining({ id: track.id })] })]));
+    const comment = response.body.id;
+    const preview = { kind: "comment", commentId: comment, postId: post, content: "", adult: true,
+      imageUrls: [image], imageDimensions: { [image]: { width: 480, height: 900 } },
+      musicAttachments: [{ id: track.id, title: "Трек" }],
+    };
+    const share = await repost("vera", post, {}, comment).expect(201);
+    expect(share.body.repost).toMatchObject(preview);
+    expect((await api.get(`/api/public/posts/${share.body.id}`).expect(200)).body.repost).toMatchObject(preview);
+
+    const sent = await api.post("/api/messages/with/alice").set(auth("vera")).send({ repost: { post, comment } }).expect(201);
+    expect(sent.body.message.repost).toMatchObject(preview);
+    const thread = `/messages/${sent.body.conversationId}`;
+    const findQuote = async () => (await get("alice", thread).expect(200)).body.items
+      .find((item: { id: string }) => item.id === sent.body.message.id).repost;
+    expect(await findQuote()).toMatchObject(preview);
+
+    await Comment.updateOne({ _id: comment }, { $set: { moderationState: "hidden" } });
+    expect((await api.get(`/api/public/posts/${share.body.id}`).expect(200)).body.repost).toEqual({ kind: "unavailable" });
+    expect(await findQuote()).toEqual({ kind: "unavailable" });
   });
 
   it("accepts one report per comment and rejects self reports and unrelated posts", async () => {

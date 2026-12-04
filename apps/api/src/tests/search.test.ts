@@ -164,4 +164,16 @@ describe("GET /api/search/posts", () => {
     );
     expect(res.body.items).toHaveLength(1);
   });
+
+  it("orders hashtag results newest first with a stable tie-breaker before pagination", async () => {
+    vi.spyOn(Follow, "find").mockReturnValue(queryChain([]) as never);
+    const query = queryChain([]);
+    const find = vi.spyOn(Post, "find").mockReturnValue(query as never);
+    const res = await request(app).get("/api/search/posts").query({ q: "#Хэштег", page: 2 }).set(auth);
+    expect(res.status).toBe(200);
+    expect(find).toHaveBeenCalledWith(expect.objectContaining({ $text: { $search: "#Хэштег" } }), undefined);
+    expect(query.sort).toHaveBeenCalledWith({ createdAt: -1, _id: -1 });
+    expect(query.skip).toHaveBeenCalledWith(20);
+    expect(query.limit).toHaveBeenCalledWith(21);
+  });
 });

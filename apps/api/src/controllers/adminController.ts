@@ -1,17 +1,71 @@
 import mongoose from "mongoose";
 import type { Request, Response } from "express";
-import type { Page, ReportDTO, ReportStatus } from "@commune/shared";
+import type { AdminCommunityAddressDTO, Page, ReportDTO, ReportStatus, renameCommunitySchema, renameUsernameSchema } from "@commune/shared";
+import type { z } from "zod";
 import { Comment } from "../models/Comment.js";
+import { Community } from "../models/Community.js";
 import { Post } from "../models/Post.js";
 import { Report } from "../models/Report.js";
 import { CommentReport } from "../models/CommentReport.js";
-import { User } from "../models/User.js";
+import { ensureRegistrationUsernameIndex, User, usernameTaken } from "../models/User.js";
 import { moderationEvent } from "../models/moderationFields.js";
 import { banUser, changeContent, unbanUser } from "../services/moderationService.js";
-import { badRequest, forbidden, notFound } from "../utils/errors.js";
+import { badRequest, conflict, forbidden, isDuplicateKey, notFound } from "../utils/errors.js";
 import { idParam } from "../utils/params.js";
+import { escapeRegex } from "../utils/regex.js";
 import { toReportDTO, type PopulatedReport } from "../utils/serializers.js";
 import { findByUsername } from "./userController.js";
+import { assertCommunitySlugAvailable, communityAddressConflict } from "./communityController.js";
+import { keepDevelopmentWidgetCommunity } from "./developmentWidgetController.js";
+
+export async function listCommunityAddresses(_req: Request, res: Response) {
+  const { q, cursor } = res.locals.query as { q: string; cursor?: string };
+  const search = { $regex: escapeRegex(q), $options: "i" };
+  const rows = await Community.find({
+    ...(cursor && { _id: { $lt: cursor } }),
+    ...(q && { $or: [{ slug: search }, { name: search }, ...(mongoose.isObjectIdOrHexString(q) ? [{ _id: q }] : [])] }),
+  }).sort({ _id: -1 }).limit(31).select("slug name creator")
+    .populate<{ creator: { _id: mongoose.Types.ObjectId; username: string; displayName?: string } | null }>("creator", "username displayName")
+    .lean();
+  res.json({
+    items: rows.slice(0, 30).map(({ _id, slug, name, creator }) => ({
+      id: String(_id), slug, name, owner: creator ? {
+        id: String(creator._id), username: creator.username, displayName: creator.displayName,
+      } : null,
+    })),
+    nextCursor: rows.length > 30 ? String(rows[29]!._id) : null,
+  } satisfies Page<AdminCommunityAddressDTO>);
+}
+
+export async function renameCommunityAddress(req: Request, res: Response) {
+  const id = idParam(req, "id");
+  const { previous, slug } = req.body as z.infer<typeof renameCommunitySchema>;
+  await assertCommunitySlugAvailable(slug, id);
+  if (previous !== slug) await keepDevelopmentWidgetCommunity(previous);
+  const updated = await Community.updateOne({ _id: id, slug: previous }, {
+    $set: { slug, slugProtected: true },
+  }).catch((error: unknown) => {
+    if (isDuplicateKey(error, "slug")) throw communityAddressConflict();
+    throw error;
+  });
+  if (!updated.matchedCount) throw conflict("Public address changed. Refresh the list and try again.");
+  res.json({ slug });
+}
+
+export async function renameUsername(req: Request, res: Response) {
+  const id = idParam(req, "id");
+  const { previous, username } = req.body as z.infer<typeof renameUsernameSchema>;
+  if (await usernameTaken(username, id)) throw conflict("Username is already taken");
+  await ensureRegistrationUsernameIndex();
+  const updated = await User.updateOne({ _id: id, username: previous, anonymizedAt: null, deletionExpiresAt: null }, {
+    $set: { username, registrationUsernameProtected: true },
+  }).catch((error: unknown) => {
+    if (isDuplicateKey(error, "username")) throw conflict("Username is already taken");
+    throw error;
+  });
+  if (!updated.matchedCount) throw conflict("Public address changed. Refresh the list and try again.");
+  res.json({ username });
+}
 
 /** Admins cannot suspend themselves or other admins. */
 async function assertCanBan(targetId: string, adminId: string) {

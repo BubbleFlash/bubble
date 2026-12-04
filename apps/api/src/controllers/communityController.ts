@@ -3,13 +3,13 @@ import type { Request, Response } from "express";
 import { isObjectIdOrHexString, Types, type FilterQuery, type UpdateQuery } from "mongoose";
 import { communitySlugSchema } from "@commune/shared";
 import type { CommunityMemberDTO, CommunityPermissions, CommunityRole, Page } from "@commune/shared";
-import { Community } from "../models/Community.js";
+import { Community, ensureCommunitySlugIndex } from "../models/Community.js";
 import { Post } from "../models/Post.js";
 import { User } from "../models/User.js";
 import { isPlusActive } from "../utils/plan.js";
 import { Membership } from "../models/Membership.js";
 import { env } from "../config/env.js";
-import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
+import { badRequest, conflict, forbidden, isDuplicateKey, notFound } from "../utils/errors.js";
 import { escapeRegex } from "../utils/regex.js";
 import { toCommunityDTO } from "../utils/serializers.js";
 import { sendPostPage } from "./postController.js";
@@ -55,6 +55,17 @@ async function requireCommunityRole(req: Request, minimum: CommunityRole) {
 
 const isDuplicate = (err: unknown) => (err as { code?: number }).code === 11000;
 
+export function communityAddressConflict() {
+  return conflict("That community address is already taken");
+}
+
+export async function assertCommunitySlugAvailable(slug: string, exceptId?: string) {
+  if (await Community.exists({ slug, ...(exceptId ? { _id: { $ne: exceptId } } : {}) })) {
+    throw communityAddressConflict();
+  }
+  await ensureCommunitySlugIndex();
+}
+
 export async function create(req: Request, res: Response) {
   const { slug, name, description } = req.body as {
     slug: string;
@@ -76,18 +87,20 @@ export async function create(req: Request, res: Response) {
     );
   }
 
+  await assertCommunitySlugAvailable(slug);
   let community;
   try {
     // Ownership itself is the membership. Separate rows represent non-owners.
     community = await Community.create({
       slug,
+      slugProtected: true,
       name,
       description,
       creator: req.userId,
       memberCount: 1,
     });
   } catch (err) {
-    if (isDuplicate(err)) throw conflict("That community address is already taken");
+    if (isDuplicateKey(err, "slug")) throw communityAddressConflict();
     throw err;
   }
   res.status(201).json(toCommunityDTO(community, "owner"));

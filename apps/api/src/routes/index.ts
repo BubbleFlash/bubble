@@ -1,6 +1,7 @@
 import { Router } from "express";
 import type { RequestHandler } from "express";
 import {
+  adminCommunityAddressesQuerySchema,
   banUserSchema,
   clientErrorSchema,
   clientNetworkBatchSchema,
@@ -51,6 +52,8 @@ import {
   loginSchema,
   paginationSchema,
   registerSchema,
+  renameCommunitySchema,
+  renameUsernameSchema,
   reportQuerySchema,
   relationshipsQuerySchema,
   friendsQuerySchema,
@@ -561,6 +564,9 @@ router.put("/moderation/games/help", ...staff, validate(gameCatalogHelpSchema), 
 router.patch("/moderation/games/:id", ...staff, validate(gameLinkSchema), asyncHandler(gameCatalog.edit));
 router.delete("/moderation/games/:id", ...staff, asyncHandler(gameCatalog.remove));
 router.get("/admin/errors", ...adminOnly, asyncHandler(monitor.listErrors));
+router.get("/admin/communities", ...adminOnly, validate(adminCommunityAddressesQuerySchema, "query"), asyncHandler(admin.listCommunityAddresses));
+router.patch("/admin/communities/:id/slug", ...adminOnly, validate(renameCommunitySchema), asyncHandler(admin.renameCommunityAddress));
+router.patch("/admin/users/:id/username", ...adminOnly, validate(renameUsernameSchema), asyncHandler(admin.renameUsername));
 router.get("/admin/feedback-export/groups", ...adminOnly, asyncHandler(feedbackExport.listFeedbackCommunities));
 router.get("/admin/feedback-export/:communityId", ...adminOnly, asyncHandler(feedbackExport.lastFeedbackExport));
 router.post("/admin/feedback-export/:communityId", ...adminOnly, asyncHandler(feedbackExport.exportFeedback));
