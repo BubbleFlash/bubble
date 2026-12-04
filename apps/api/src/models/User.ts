@@ -99,6 +99,10 @@ userSchema.index({ "pendingEmail.tokenHash": 1 }, { unique: true, sparse: true }
 export type UserDoc = InferSchemaType<typeof userSchema>;
 export const User = model("User", userSchema);
 
+export function usernameTaken(username: string, exceptId?: string) {
+  return User.exists({ username, ...(exceptId ? { _id: { $ne: exceptId } } : {}) }).collation(usernameCollation);
+}
+
 let indexReady: Promise<string> | undefined;
 
 export function ensureRegistrationUsernameIndex() {

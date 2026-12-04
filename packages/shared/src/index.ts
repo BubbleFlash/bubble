@@ -137,6 +137,24 @@ export const updateCommunitySchema = z.object({
   description: z.string().trim().max(280).optional(),
   avatarUrl: uploadUrlSchema.nullable().optional(),
 }).strict();
+export const renameCommunitySchema = z.object({
+  previous: communitySlugSchema,
+  slug: communitySlugSchema,
+}).strict();
+export const renameUsernameSchema = z.object({
+  previous: usernameSchema,
+  username: usernameSchema,
+}).strict();
+export const adminCommunityAddressesQuerySchema = z.object({
+  q: z.string().trim().max(48).default(""),
+  cursor: objectIdSchema.optional(),
+});
+export interface AdminCommunityAddressDTO {
+  id: string;
+  slug: string;
+  name: string;
+  owner: { id: string; username: string; displayName?: string } | null;
+}
 
 export const communityListSchema = z.object({
   q: z.string().trim().max(30).optional(),
@@ -579,17 +597,20 @@ interface RepostPreviewContent {
   createdAt: string;
 }
 
+interface RepostPreviewMedia {
+  adult?: boolean;
+  imageUrls: string[];
+  imageDimensions?: ImageDimensionsByUrl;
+  musicAttachments: MusicAttachmentDTO[];
+}
+
 export type RepostPreviewDTO =
   | { kind: "unavailable" }
   | { kind: "link"; postId: string }
-  | (RepostPreviewContent & { kind: "comment"; commentId: string })
-  | (RepostPreviewContent & {
+  | (RepostPreviewContent & Partial<RepostPreviewMedia> & { kind: "comment"; commentId: string })
+  | (RepostPreviewContent & RepostPreviewMedia & {
       kind: "post";
       hideAuthor?: boolean;
-      adult?: boolean;
-      imageUrls: string[];
-      imageDimensions?: ImageDimensionsByUrl;
-      musicAttachments: MusicAttachmentDTO[];
       community?: { slug: string; name: string; avatarUrl?: string | null };
       repost?: RepostPreviewDTO;
     });

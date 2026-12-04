@@ -26,7 +26,8 @@ export default function RepostCard({
     return <div className="repost-card repost-card--notice"><Link to={postLink(preview.postId)}>Открыть предыдущую запись</Link></div>;
   }
 
-  const { author } = preview;
+  const { author, imageUrls = [], musicAttachments = [] } = preview;
+  const comment = preview.kind === "comment";
   return (
     <aside className="repost-card" aria-label={preview.kind === "comment" ? "Цитата комментария" : "Исходная запись"}>
       <div className="repost-card__header">
@@ -40,14 +41,16 @@ export default function RepostCard({
         {!guest && preview.kind === "post" && <FeedPinButton postId={preview.postId} />}
       </div>
       {preview.content && <PostText text={preview.content} />}
+      {imageUrls.length > 0 && <PostImages images={imageUrls} adult={preview.adult} dimensions={preview.imageDimensions}
+        alt={comment ? "Изображение комментария" : `Изображение пользователя ${displayNameOf(author)}`}
+        mobileCarouselFrom={comment ? 2 : undefined} />}
+      {musicAttachments.length > 0 && (
+        guest
+          ? musicAttachments.map((track) => <p className="muted" key={track.id}>{track.unavailable ? "Трек недоступен" : `${track.artist} — ${track.title}`}</p>)
+          : <MusicAttachments attachments={musicAttachments} source={`${source}:${comment ? preview.commentId : preview.postId}`} />
+      )}
       {preview.kind === "post" && (
         <>
-          {preview.imageUrls.length > 0 && <PostImages images={preview.imageUrls} adult={preview.adult} dimensions={preview.imageDimensions} alt={`Изображение пользователя ${displayNameOf(author)}`} />}
-          {preview.musicAttachments.length > 0 && (
-            guest
-              ? preview.musicAttachments.map((track) => <p className="muted" key={track.id}>{track.unavailable ? "Трек недоступен" : `${track.artist} — ${track.title}`}</p>)
-              : <MusicAttachments attachments={preview.musicAttachments} source={`${source}:${preview.postId}`} />
-          )}
           {preview.repost && <RepostCard preview={preview.repost} source={source} guest={guest} />}
           {preview.community && author.id && <p className="muted community-post-author">
             <Link to={`/u/${author.username}`}>{displayNameOf(author)}</Link>

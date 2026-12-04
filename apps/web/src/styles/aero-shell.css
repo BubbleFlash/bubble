@@ -137,7 +137,7 @@
 /* A thread stays in view while its history, rather than the whole thread, scrolls. */
 .aero-home .chat { height: auto; min-height: 0; align-items: start; }
 .aero-home .chat-list { overflow: visible; }
-.aero-home .chat-thread { position: sticky; top: calc(var(--aero-content-top) + 12px); height: max(220px, calc(var(--aero-content-height) - 24px)); min-height: 0; }
+.aero-home .chat-thread { position: sticky; top: calc(var(--aero-content-top) + 12px); height: min(max(220px, calc(var(--aero-content-height) - 24px)), var(--chat-visible-height, 100dvh)); min-height: 0; }
 .aero-home .chat-messages { min-height: 0; overflow-y: auto; }
 .aero-home .chat-messages::-webkit-scrollbar { width: 16px; }
 .aero-home .chat-messages::-webkit-scrollbar-track { background: var(--aero-color-scrollbar-track); border-left: 1px solid var(--aero-color-border); }

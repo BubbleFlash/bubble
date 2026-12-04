@@ -93,6 +93,195 @@ async function moveCaretToEnd(field: Locator) {
   });
 }
 
+test("single photo is centered and clipped in personal and community posts", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const imageUrl = "/test-single-photo.svg";
+  await page.route(`**${imageUrl}`, route => route.fulfill({
+    contentType: "image/svg+xml",
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="900"><rect width="100%" height="100%" fill="purple"/></svg>',
+  }));
+  const group = { id: "group", slug: "group", name: "Тестовое сообщество", createdAt, description: "",
+    memberCount: 1, joinedByMe: true, myRole: "owner", permissions: DEFAULT_COMMUNITY_PERMISSIONS,
+    actions: { publish: true, editAppearance: true, manageMembers: true } };
+  const post = { ...posts[0]!, musicAttachments: [] };
+  await page.route("**/api/posts?**", route => route.fulfill({
+    json: { items: [{ ...post, imageUrls: [imageUrl], imageDimensions: { [imageUrl]: { width: 600, height: 900 } } }], nextCursor: null },
+  }));
+  await page.route("**/api/communities/group", route => route.fulfill({ json: group }));
+  await page.route("**/api/communities/group/team", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/communities/group/posts", route => route.fulfill({
+    json: { items: [{ ...post, imageUrl, community: group }], nextCursor: null },
+  }));
+
+  for (const path of ["/", "/c/group"]) {
+    await page.goto(origin + path);
+    const gallery = page.locator('[data-post-id="fixture-0"] .image-gallery--1');
+    const image = gallery.locator("img");
+    const photo = gallery.getByRole("button", { name: "Открыть изображение 1 из 1" });
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalHeight)).toBe(900);
+    await expect.poll(() => photo.evaluate((button) => {
+      const { width, height, x } = button.getBoundingClientRect();
+      const gallery = button.parentElement!.getBoundingClientRect();
+      return Math.abs(x + width / 2 - (gallery.x + gallery.width / 2)) < 1 &&
+        Math.abs(width / height - 2 / 3) < 0.01;
+    })).toBe(true);
+    await expect(photo).toHaveCSS("border-top-right-radius", "8px");
+    await expect(photo).toHaveCSS("overflow", "hidden");
+    await photo.click();
+    await expect(page.getByRole("dialog", { name: "Просмотр изображения" })).toBeVisible();
+  }
+});
+
+test("portrait photos are fitted and rounded in grids and carousels", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const photos = Array.from({ length: 8 }, (_, index) => `/fixture-portrait/${index}.svg`);
+  const sizes = photos.map((_, index) => index % 2 ? { width: 600, height: 300 } : { width: 480, height: 900 });
+  // The first photo has metadata, the rest exercise stored attachments without sizes.
+  const imageDimensions = { [photos[0]!]: sizes[0]! };
+  await page.route("**/fixture-portrait/*.svg", route => {
+    const matched = new URL(route.request().url()).pathname;
+    const { width, height } = sizes[photos.indexOf(matched)]!;
+    return route.fulfill({
+      contentType: "image/svg+xml",
+      body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="purple"/></svg>`,
+    });
+  });
+  await page.route("**/api/posts?*", route => route.fulfill({
+    json: { items: [2, 3, 4, 8].map((count) => ({
+      ...posts[0]!, id: `portrait-${count}`, imageUrls: photos.slice(0, count), imageDimensions, musicAttachments: [],
+    })), nextCursor: null },
+  }));
+  await page.goto(origin);
+
+  const expectFit = async (item: Locator) => {
+    const image = item.locator("img");
+    await expect.poll(() => image.evaluate((img: HTMLImageElement) => {
+      const { width, height, x, y } = img.getBoundingClientRect();
+      const frame = img.parentElement!.getBoundingClientRect();
+      const cell = img.closest("button")!.getBoundingClientRect();
+      const scale = Math.min(frame.width / img.naturalWidth, frame.height / img.naturalHeight);
+      return img.naturalWidth > 0 &&
+        Math.abs(width - img.naturalWidth * scale) < 1 && Math.abs(height - img.naturalHeight * scale) < 1 &&
+        Math.abs(x + width / 2 - cell.x - cell.width / 2) < 1 &&
+        Math.abs(y + height / 2 - frame.y - frame.height / 2) < 1;
+    })).toBe(true);
+    await expect(image).toHaveCSS("border-top-right-radius", "8px");
+    await expect(image).toHaveCSS("border-bottom-right-radius", "8px");
+  };
+
+  const mobile = page.viewportSize()!.width <= 600;
+  for (const count of [2, 3, 4, 8]) {
+    const gallery = page.locator(`[data-post-id="portrait-${count}"] .image-gallery`);
+    await gallery.scrollIntoViewIfNeeded();
+    const items = gallery.locator(".image-gallery__item:not([hidden])");
+    const carousel = count === 8 || (mobile && count >= 3);
+    await expect(items).toHaveCount(carousel ? 1 : count);
+    await expectFit(items.first());
+    if (carousel) {
+      const height = (await gallery.boundingBox())!.height;
+      for (const index of [1, 2]) {
+        await gallery.getByRole("button", { name: "Следующее фото" }).click();
+        await expect(gallery.locator(".image-gallery__count")).toHaveText(`${index + 1} / ${count}`);
+        await expectFit(items.first());
+        expect((await gallery.boundingBox())!.height).toBeCloseTo(height, 1);
+      }
+    } else {
+      for (const item of (await items.all()).slice(1)) await expectFit(item);
+    }
+  }
+});
+
+test("back to top stays above the growing reply form", async ({ page }, info) => {
+  test.skip(!info.project.use.hasTouch);
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const comments: CommentDTO[] = Array.from({ length: 20 }, (_, i) => ({
+    id: `comment-${i}`, postId: "fixture-0", author: viewer, content: `Комментарий ${i}`,
+    parentId: null, likeCount: 0, likedByMe: false, createdAt,
+  }));
+  let sent: CreateCommentInput | undefined;
+  await page.route("**/api/posts/fixture-0/comments", route => {
+    if (route.request().method() === "POST") {
+      sent = route.request().postDataJSON() as CreateCommentInput;
+      return route.fulfill({ status: 201, json: { ...comments[0], id: "new", ...sent } });
+    }
+    return route.fulfill({ json: comments });
+  });
+  await page.goto(`${origin}/posts/fixture-0`);
+  const form = page.locator(".inline-comments > form");
+  const arrow = page.getByRole("button", { name: "Вернуться к началу" });
+  const scrollToEnd = () => page.evaluate(() => {
+    const scroller = document.querySelector("[data-aero-contained-scroll] > .aero-window") ?? document.scrollingElement!;
+    scroller.scrollTo({ top: scroller.scrollHeight, behavior: "instant" });
+  });
+  const aboveForm = async () => {
+    const [button, composer] = await Promise.all([arrow.boundingBox(), form.boundingBox()]);
+    return Boolean(button && composer && button.y + button.height <= composer.y);
+  };
+  await expect(page.locator(".inline-comment")).toHaveCount(20);
+  await scrollToEnd();
+  await expect(arrow).toBeVisible();
+  await expect.poll(aboveForm).toBe(true);
+  await page.locator(".inline-comment").last().getByRole("button", { name: "Ответить" }).click();
+  const field = page.getByRole("textbox", { name: "Написать ответ" });
+  const initialHeight = (await field.boundingBox())!.height;
+  await field.fill("Строка ответа\n".repeat(12));
+  await expect.poll(async () => (await field.boundingBox())!.height).toBeGreaterThan(initialHeight);
+  await scrollToEnd();
+  await expect.poll(aboveForm).toBe(true);
+  await form.getByRole("button", { name: "Отправить" }).click();
+  await expect.poll(() => sent?.parentId).toBe(comments.at(-1)!.id);
+});
+
+test("admin edits the selected group address or profile ID when public addresses collide", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, role: "admin" },
+  } }));
+  const groups = [
+    { id: "group-original", slug: "same_group", name: "Первая группа", owner: null },
+    { id: "group-duplicate", slug: "same_group", name: "Вторая группа", owner: null },
+  ];
+  await page.route("**/api/admin/communities", route => route.fulfill({ json: { items: groups, nextCursor: null } }));
+  await page.route("**/api/admin/communities/group-duplicate/slug", async route => {
+    const body = route.request().postDataJSON();
+    expect(body.previous).toBe("same_group");
+    if (body.slug === "occupied") return route.fulfill({ status: 409, json: { error: "That community address is already taken" } });
+    expect(body.slug).toBe("fixed_group");
+    groups[1]!.slug = body.slug;
+    return route.fulfill({ json: { slug: body.slug } });
+  });
+  const accounts = ["profile-original", "profile-duplicate"].map(_id => ({ _id, username: "same_user", role: "user" }));
+  await page.route("**/api/moderation/users", route => route.fulfill({ json: { items: accounts, nextCursor: null } }));
+  await page.route("**/api/moderation/users/profile-duplicate", route => route.fulfill({ json: accounts[1] }));
+  await page.route("**/api/admin/users/profile-duplicate/username", route => {
+    expect(route.request().postDataJSON()).toEqual({ previous: "same_user", username: "fixed_user" });
+    accounts[1]!.username = "fixed_user";
+    return route.fulfill({ json: { username: "fixed_user" } });
+  });
+  await page.goto(`${origin}/moderation`);
+  await page.getByRole("button", { name: "Адреса групп" }).click();
+  const group = page.locator("article").filter({ hasText: "group-duplicate" });
+  await group.getByRole("button", { name: "Изменить адрес группы" }).click();
+  await group.getByRole("textbox").fill("occupied");
+  await group.getByRole("button", { name: "Сохранить" }).click();
+  await expect(group.getByRole("alert")).toHaveText("Этот адрес группы уже занят.");
+  await group.getByRole("textbox").fill("fixed_group");
+  await group.getByRole("button", { name: "Сохранить" }).click();
+  await expect(page.getByRole("link", { name: "/c/fixed_group" })).toHaveAttribute("href", "/c/fixed_group");
+  await expect(page.locator("article").filter({ hasText: "group-original" })).toContainText("/c/same_group");
+
+  await page.getByRole("button", { name: "Пользователи", exact: true }).click();
+  await page.locator("article").filter({ hasText: "profile-duplicate" }).getByRole("button", { name: /same_user/ }).click();
+  await page.getByRole("button", { name: "Изменить ID профиля" }).click();
+  await page.getByRole("textbox", { name: "Новый ID профиля" }).fill("fixed_user");
+  await page.getByRole("button", { name: "Сохранить" }).click();
+  await expect(page.locator(".moderation-person")).toContainText("@fixed_user");
+});
+
 test("community directory loads more than 30 groups on scroll and keeps filters separate", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -175,6 +364,28 @@ test("desktop Beta logo and browser-local snowfall", async ({ page }) => {
   await expect(snowfall).toBeHidden();
 });
 
+test("keeps the refresh attempt through a lost response and reload", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const attempts: (string | undefined)[] = [];
+  await page.route("**/api/auth/refresh", async (route) => {
+    attempts.push(route.request().headers()["x-refresh-attempt"]);
+    if (attempts.length === 1) return route.abort("connectionreset");
+    if (attempts.length === 2) return route.fulfill({ status: 409, json: { error: "Refresh already rotated" } });
+    return route.fulfill({ json: { accessToken: "fixture", user: viewer } });
+  });
+  await page.goto(origin);
+  await expect.poll(() => attempts.length).toBe(1);
+  await page.reload();
+  await expect(page.locator(".feed-post").first()).toBeVisible();
+  expect(attempts.length).toBe(3);
+  expect(Boolean(attempts[0]) && attempts.every(id => id === attempts[0])).toBe(true);
+
+  await page.reload();
+  await expect.poll(() => attempts.length).toBe(4);
+  expect(Boolean(attempts[3]) && attempts[3] !== attempts[0]).toBe(true);
+});
+
 test("open hashtag search from posts, comments and messages", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -211,6 +422,42 @@ test("open hashtag search from posts, comments and messages", async ({ page }) =
   await page.goto(`${origin}/messages/thread`);
   await expect(page.locator(".bubble .emoji-glyph")).toHaveText("😀");
   await checkTag("#Сообщение");
+});
+
+test("comment repost shows photos and music in the feed and messages", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const author = posts[0]!.author;
+  const imageUrls = ["/quote-photo/one.svg", "/quote-photo/two.svg"];
+  const quote = {
+    kind: "comment" as const, author, createdAt, content: "", adult: true, postId: "original", commentId: "quoted",
+    imageUrls, musicAttachments: [{ id: "quoted-track", title: "Трек из комментария", artist: "Автор", duration: 60, unavailable: false as const }],
+  };
+  await page.route("**/quote-photo/*.svg", route => route.fulfill({
+    contentType: "image/svg+xml",
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="360" height="540"><rect width="100%" height="100%" fill="purple"/></svg>',
+  }));
+  await page.route("**/api/posts?*", route => route.fulfill({ json: {
+    items: [{ ...posts[0]!, content: "", musicAttachments: [], repost: quote }], nextCursor: null,
+  } }));
+  const conversation = { id: "thread", other: author, lastMessage: null, lastMessageAt: createdAt, unread: 0, seenByOther: true };
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  await page.route(/\/api\/messages\/thread(?:\?.*)?$/, route => route.fulfill({ json: {
+    conversation, items: [{ id: "message", conversationId: "thread", senderId: viewer.id, text: "", createdAt, hasRepost: true, repost: quote }], nextCursor: null,
+  } }));
+
+  for (const path of ["/", "/messages/thread"]) {
+    await page.goto(origin + path);
+    const card = page.getByLabel("Цитата комментария");
+    await expect(card.getByText("Трек из комментария")).toBeVisible();
+    await expect(card.getByRole("link", { name: /Комментарий ·/ })).toHaveAttribute("href", "/posts/original?comment=quoted#comment-quoted");
+    await expect(card.getByRole("button", { name: "Открыть изображение 1 из 2" })).toHaveCount(0);
+    await card.getByRole("button", { name: /Запись 18\+/ }).click();
+    await card.getByRole("button", { name: "Открыть изображение 1 из 2" }).click();
+    const dialog = page.getByRole("dialog", { name: "Просмотр изображения" });
+    await expect(dialog).toBeVisible();
+    await expect.poll(() => dialog.locator("img").evaluate((image: HTMLImageElement) => image.naturalHeight)).toBe(540);
+  }
 });
 
 test("refresh hashtag results after publication, tab clicks and repeated searches", async ({ page }) => {
@@ -1053,6 +1300,138 @@ test("save and apply the viewer's profile font preference", async ({ page }) => 
 
   await page.goto(profile);
   await expect(shell).toHaveCSS("--aero-site-font", /Georgia/);
+});
+
+test("mobile chat keeps the composer active above the keyboard through consecutive sends", async ({ page }) => {
+  test.skip(page.viewportSize()!.width > 600);
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Linux; Android 15) Mobile" });
+  });
+  await installFixtures(page, origin);
+  const conversation = { id: "thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 0 };
+  const release = Promise.withResolvers<void>();
+  const sent: string[] = [];
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  await page.route("**/api/messages/thread", async route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { conversation, items: [], nextCursor: null } });
+    const { text } = route.request().postDataJSON();
+    const id = `message-${sent.push(text)}`;
+    await release.promise;
+    return route.fulfill({ status: 201, json: { id, conversationId: "thread", senderId: viewer.id, text, createdAt } });
+  });
+  await page.goto(`${origin}/messages/thread`);
+  const field = page.getByRole("textbox", { name: "Сообщение", exact: true });
+  await expect(field).toBeFocused();
+  await expect(field).toHaveAttribute("inputmode", "none");
+  await field.tap();
+  await expect(field).toHaveAttribute("inputmode", "text");
+  await expect(field).toBeFocused();
+  const bottom = await page.evaluate(() => {
+    const height = innerHeight - 300;
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, "height", { configurable: true, get: () => height });
+    viewport.dispatchEvent(new Event("resize"));
+    return viewport.offsetTop + height;
+  });
+  await page.keyboard.type("Typing above the keyboard");
+  await expect(field).toHaveValue("Typing above the keyboard");
+  await expect.poll(async () => {
+    const box = await field.boundingBox();
+    return box ? box.y + box.height : Infinity;
+  }).toBeLessThan(bottom);
+  await field.evaluate(input => input.addEventListener("blur", () => { input.dataset.focusLost = "true"; }));
+  const send = page.getByRole("button", { name: "Отправить", exact: true });
+  await send.tap();
+  try {
+    await expect.poll(() => sent).toEqual(["Typing above the keyboard"]);
+    await expect(send).toBeDisabled();
+    await expect(field).toBeEditable();
+    await expect(field).toBeFocused();
+    await expect(field).not.toHaveAttribute("data-focus-lost", "true");
+  } finally {
+    release.resolve();
+  }
+  await expect(field).toHaveValue("");
+  await page.keyboard.type("Second message");
+  await send.tap();
+  await expect.poll(() => sent).toEqual(["Typing above the keyboard", "Second message"]);
+  await expect(field).toHaveValue("");
+  await expect(field).toBeFocused();
+  await expect(field).not.toHaveAttribute("data-focus-lost", "true");
+  await expect(field).toHaveAttribute("inputmode", "text");
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Reflect.deleteProperty(viewport, "height");
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await expect(page.locator(".chat-thread")).toHaveCSS("--chat-visible-height", "");
+  await page.getByRole("link", { name: "К списку переписок" }).tap();
+  await expect(field).toHaveCount(0);
+});
+
+test("message composer is focused on opening a conversation and after sending", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const conversation = { id: "thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 0, seenByOther: true };
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  const newConversation = { ...conversation, id: "new-thread", other: { ...conversation.other, username: "new_friend" } };
+  await page.route("**/api/messages/with/new_friend", route => {
+    const { text, clientMessageId } = route.request().postDataJSON();
+    return route.fulfill({ status: 201, json: {
+      conversationId: newConversation.id,
+      message: { id: "first", conversationId: newConversation.id, senderId: viewer.id, text, clientMessageId, createdAt },
+    } });
+  });
+  await page.route("**/api/messages/new-thread", route => route.fulfill({ json: { conversation: newConversation, items: [], nextCursor: null } }));
+  const release = Promise.withResolvers<void>();
+  const posted: string[] = [];
+  await page.route("**/api/messages/thread", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { conversation, items: [], nextCursor: null } });
+    const { text, clientMessageId } = route.request().postDataJSON();
+    posted.push(text);
+    if (posted.length > 1) return route.fulfill({ status: 400, json: { error: "Invalid input" } });
+    await release.promise;
+    return route.fulfill({ status: 201, json: { id: "message", conversationId: "thread", senderId: viewer.id, text, clientMessageId, createdAt } });
+  });
+  await page.goto(`${origin}/messages`);
+  const link = page.getByRole("region", { name: "Переписки", exact: true }).getByRole("link", { name: /author/ });
+  await link.click();
+  const field = page.getByRole("textbox", { name: "Сообщение", exact: true });
+  const send = page.getByRole("button", { name: "Отправить", exact: true });
+  await expect(field).toBeFocused();
+  await page.keyboard.type("First message");
+  await send.click();
+  try {
+    await expect.poll(() => posted).toEqual(["First message"]);
+    await expect(field).toBeFocused();
+    await expect(field).not.toBeEditable();
+  } finally {
+    release.resolve();
+  }
+  await expect(field).toHaveValue("");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("Second message");
+  await expect(field).toHaveValue("Second message");
+  await send.click();
+  await expect(page.getByText("Проверьте введённые данные.")).toBeVisible();
+  await expect(field).toHaveValue("Second message");
+  await expect(field).toBeFocused();
+
+  await page.goBack();
+  await expect(page).toHaveURL(`${origin}/messages`);
+  await link.click();
+  await expect(field).toBeFocused();
+  await page.keyboard.type("Opened again");
+  await expect(field).toHaveValue("Opened again");
+
+  await page.goto(`${origin}/messages?to=new_friend`);
+  await expect(field).toBeFocused();
+  await page.keyboard.type("First contact");
+  await send.click();
+  await expect(page).toHaveURL(`${origin}/messages/new-thread`);
+  await expect(field).toHaveValue("");
+  await expect(field).toBeFocused();
 });
 
 for (const platform of ["desktop", "Android", "iPhone", "iPadOS"] as const) {
@@ -2369,6 +2748,9 @@ test("notification toast and header action reconcile unread rows and badges", as
   test.skip(page.viewportSize()!.width <= 767, "Toasts are desktop only");
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, appearance: { primaryColor: "#c75d28" } },
+  } }));
   const item: NotificationDTO = {
     id: "event", type: "like", actor: posts[0]!.author, postId: "fixture-0", read: false, createdAt,
   };
@@ -2393,7 +2775,9 @@ test("notification toast and header action reconcile unread rows and badges", as
   await expect(bell.locator(".badge")).toHaveText("2");
   await expect(page.locator(".feed-post").first()).toBeVisible();
   await notify({ notification: item, sound: false });
-  await page.locator(".notification-toast").click({ timeout: 2500 });
+  const toast = page.locator(".notification-toast");
+  await expect(toast).toHaveCSS("--aero-color-primary", "#c75d28", { timeout: 2500 });
+  await toast.click({ timeout: 2500 });
   await expect(page).toHaveURL(/\/posts\/fixture-0$/);
   await expect(bell.locator(".badge")).toHaveText("1");
   expect(writes).toEqual([{ items: [{ id: item.id, createdAt }] }]);

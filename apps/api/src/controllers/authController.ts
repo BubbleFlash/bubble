@@ -51,8 +51,9 @@ export async function prepareRefresh(req: Request, res: Response, next: NextFunc
   next();
 }
 
-export async function refresh(_req: Request, res: Response) {
-  res.json(await authService.refresh(res.locals.refreshSession ?? null, res));
+export async function refresh(req: Request, res: Response) {
+  const presented = (req.cookies as Record<string, string | undefined>)[REFRESH_COOKIE];
+  res.json(await authService.refresh(res.locals.refreshSession ?? null, presented, req.get("X-Refresh-Attempt"), res));
 }
 
 export async function logout(req: Request, res: Response) {

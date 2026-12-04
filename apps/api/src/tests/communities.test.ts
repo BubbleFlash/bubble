@@ -70,23 +70,34 @@ describe("POST /api/communities", () => {
 
   it("creates the community and makes the creator its owner", async () => {
     vi.spyOn(Community, "countDocuments").mockResolvedValue(0 as never);
+    vi.spyOn(Community, "exists").mockResolvedValue(null);
+    const index = vi.spyOn(Community.collection, "createIndex").mockResolvedValue("unique_protected_community_slug");
     const created = community();
     const create = vi.spyOn(Community, "create").mockResolvedValue(created as never);
 
     const res = await request(app).post("/api/communities").set(auth).send(body);
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({ slug: "typescript", joinedByMe: true, myRole: "owner" });
+    expect(index).toHaveBeenCalledWith({ slug: 1, slugProtected: 1 }, expect.objectContaining({
+      unique: true, partialFilterExpression: { slugProtected: true },
+    }));
     expect(create).toHaveBeenCalledWith(
-      expect.objectContaining({ slug: "typescript", creator: ME, memberCount: 1 }),
+      expect.objectContaining({ slug: "typescript", slugProtected: true, creator: ME, memberCount: 1 }),
     );
   });
 
   it("answers 409 for a taken address and 403 past the per-user limit", async () => {
     vi.spyOn(Community, "countDocuments").mockResolvedValue(0 as never);
-    vi.spyOn(Community, "create").mockRejectedValue(
-      Object.assign(new Error("dup"), { code: 11000 }),
+    vi.spyOn(Community.collection, "createIndex").mockResolvedValue("unique_protected_community_slug");
+    const exists = vi.spyOn(Community, "exists").mockResolvedValueOnce({ _id: oid() } as never).mockResolvedValue(null);
+    const create = vi.spyOn(Community, "create").mockRejectedValue(
+      Object.assign(new Error("dup"), { code: 11000, keyPattern: { slug: 1, slugProtected: 1 } }),
     );
+    expect((await request(app).post("/api/communities").set(auth).send({ ...body, slug: "TypeScript" })).status).toBe(409);
+    expect(exists).toHaveBeenCalledWith({ slug: "typescript" });
+    expect(create).not.toHaveBeenCalled();
     expect((await request(app).post("/api/communities").set(auth).send(body)).status).toBe(409);
+    expect(create).toHaveBeenCalledOnce();
 
     vi.spyOn(Community, "countDocuments").mockResolvedValue(5 as never);
     expect((await request(app).post("/api/communities").set(auth).send(body)).status).toBe(403);

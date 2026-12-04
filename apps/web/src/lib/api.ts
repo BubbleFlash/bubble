@@ -1,6 +1,7 @@
 import { maxRateLimitWindowSeconds, type AuthResponse } from "@commune/shared";
 import { assertSessionGeneration, SessionChanged, sessionGeneration, withSessionCookie } from "./browserSession";
 import { observeFetch, retrySeconds } from "./networkTelemetry";
+import { createId } from "./uuid";
 
 // Production builds always call the same origin ("/api"), which Vercel forwards to the API
 // (see apps/web/vercel.json). That keeps the login cookie first-party. VITE_API_URL is only
@@ -75,7 +76,26 @@ function checkTestGate(res: Response) {
 }
 
 const REFRESH_COOLDOWN_KEY = "bubble-refresh-cooldown";
+const REFRESH_ATTEMPT_KEY = "bubble-refresh-attempt";
+type RefreshAttempt = { generation: string; id: string; until: number };
+let refreshAttempt: RefreshAttempt | undefined;
 let refreshCooldown: { generation: string; until: number } | undefined;
+
+function getRefreshAttempt(generation: string) {
+  let saved = refreshAttempt;
+  if (!saved) {
+    try { saved = JSON.parse(sessionStorage.getItem(REFRESH_ATTEMPT_KEY) ?? "null") ?? undefined; } catch { /* Storage is optional. */ }
+  }
+  refreshAttempt = saved?.generation === generation && typeof saved.id === "string" && saved.until > Date.now()
+    ? saved : { generation, id: createId(), until: Date.now() + 90_000 };
+  try { sessionStorage.setItem(REFRESH_ATTEMPT_KEY, JSON.stringify(refreshAttempt)); } catch { /* In-memory retries still work. */ }
+  return refreshAttempt.id;
+}
+
+function finishRefreshAttempt() {
+  refreshAttempt = undefined;
+  try { sessionStorage.removeItem(REFRESH_ATTEMPT_KEY); } catch { /* Storage is optional. */ }
+}
 
 function refreshRetryAt(generation: string) {
   let until = refreshCooldown?.generation === generation ? refreshCooldown.until : 0;
@@ -93,30 +113,38 @@ async function refreshSession(): Promise<AuthResponse | null> {
       assertSessionGeneration(generation);
       const retryAt = refreshRetryAt(generation);
       if (retryAt > Date.now()) throw new SessionRestoreError(retryAt);
+      const attempt = getRefreshAttempt(generation);
       const request = async () => {
         assertSessionGeneration(generation);
         const response = await observeFetch(BASE, "/auth/refresh", {
           method: "POST", credentials: "include", signal: AbortSignal.timeout(10_000),
+          headers: { "X-Refresh-Attempt": attempt },
         });
         assertSessionGeneration(generation);
         checkTestGate(response);
         return response;
       };
       let res = await request();
-      if (res.status === 401 && !navigator.locks && readSessionHint() === "1") {
+      if (res.status === 409 || (res.status === 401 && !navigator.locks && readSessionHint() === "1")) {
         // A browser without locks can receive a stale-cookie response while a peer rotates it.
         for (const delay of [120, 400]) {
           await new Promise<void>((resolve) => window.setTimeout(resolve, delay));
           res = await request();
-          if (res.status !== 401) break;
+          if (res.status !== 409 && res.status !== 401) break;
         }
       }
       assertSessionGeneration(generation);
       if (res.status === 401 || res.status === 403) {
         const body = (await res.json().catch(() => ({}))) as { error?: string; restriction?: Restriction };
         assertSessionGeneration(generation);
-        if (res.status === 401 && (body.error === "No session" || body.error === "Session expired")) return null;
-        if (body.restriction) throw new ApiError(403, restrictionText(body.restriction), undefined, body.restriction);
+        if (res.status === 401 && (body.error === "No session" || body.error === "Session expired")) {
+          finishRefreshAttempt();
+          return null;
+        }
+        if (body.restriction) {
+          finishRefreshAttempt();
+          throw new ApiError(403, restrictionText(body.restriction), undefined, body.restriction);
+        }
       }
       if (!res.ok) {
         const seconds = retrySeconds(res);
@@ -128,6 +156,7 @@ async function refreshSession(): Promise<AuthResponse | null> {
       }
       const data = (await res.json()) as AuthResponse;
       assertSessionGeneration(generation);
+      finishRefreshAttempt();
       setAccessToken(data.accessToken);
       return data;
     })
@@ -280,6 +309,8 @@ export async function api<T>(
       "Cancel your renewing subscription before deleting your account": "Отмените продление подписки в разделе Plus, затем повторите удаление.",
       "Email or username is already taken": "Этот адрес почты или имя пользователя уже заняты.",
       "Username is already taken": "Этот ID профиля уже занят.",
+      "That community address is already taken": "Этот адрес группы уже занят.",
+      "Public address changed. Refresh the list and try again.": "Адрес уже изменился или запись недоступна. Обновите список и попробуйте снова.",
       "Email is already taken": "Этот адрес почты уже занят.",
       "Registration is temporarily unavailable": "Регистрация на сайте временно недоступна.",
       "This account has been suspended": "Этот аккаунт заблокирован.",

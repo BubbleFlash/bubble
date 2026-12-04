@@ -76,6 +76,11 @@ function Composer({
   const drop = useImageDrop(images.add, busy);
   const imageInput = useRef<HTMLInputElement>(null);
   const sending = useRef(false);
+  const mobileKeyboard = usesMobileKeyboard();
+  const [keyboardEnabled, setKeyboardEnabled] = useState(!mobileKeyboard);
+  useLayoutEffect(() => {
+    field.current?.focus({ preventScroll: true });
+  }, []);
   useLayoutEffect(() => {
     const input = field.current;
     const overlay = mirror.current;
@@ -148,6 +153,7 @@ function Composer({
     const value = text.trim();
     if ((!value && !tracks.length && !images.images.length) || busy || images.busy || !images.ready || sending.current || pickerOpen) return;
     sending.current = true;
+    if (!mobileKeyboard) field.current?.focus({ preventScroll: true });
     onStopTyping?.();
     try {
       await onSend({ text: value, tracks, imageIds: images.images.map((image) => image.url!), clientMessageId: createId() });
@@ -161,7 +167,7 @@ function Composer({
     }
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !usesMobileKeyboard()) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !mobileKeyboard) {
       e.preventDefault();
       void submit();
     }
@@ -192,14 +198,30 @@ function Composer({
         {text && <div ref={mirror} className="chat-form__mirror" aria-hidden="true"><EmojiText key={fontRevision} text={text} measureFont={inputFont} />{"\n"}</div>}
         <textarea
           ref={field}
-          disabled={busy}
+          data-route-focus=""
+          readOnly={busy && !mobileKeyboard}
+          inputMode={keyboardEnabled ? "text" : "none"}
+          onClick={(event) => {
+            if (keyboardEnabled || busy) return;
+            const input = event.currentTarget;
+            const start = input.selectionStart;
+            const end = input.selectionEnd;
+            input.inputMode = "text";
+            setKeyboardEnabled(true);
+            // Some mobile keyboards read inputmode only when focus is established.
+            input.blur();
+            input.focus({ preventScroll: true });
+            input.setSelectionRange(start, end);
+          }}
           value={text}
           onChange={(e) => {
+            if (busy || sending.current) return;
             setText(e.target.value);
             if (e.target.value) onTyping?.();
           }}
           onKeyDown={onKey}
           onPaste={(event) => {
+            if (busy || sending.current) return;
             const files = Array.from(event.clipboardData.items)
               .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
               .map((item) => item.getAsFile()).filter((file): file is File => Boolean(file));
@@ -242,7 +264,10 @@ function Composer({
         </div>
         </div>
         </div>
-        <SendButton disabled={busy || images.busy || !images.ready || (!text.trim() && !tracks.length && !images.images.length)} />
+        <SendButton disabled={busy || images.busy || !images.ready || (!text.trim() && !tracks.length && !images.images.length)}
+          onPointerDown={(event) => {
+            if (mobileKeyboard && document.activeElement === field.current) event.preventDefault();
+          }} />
       </div>
       {text.length > MESSAGE_MAX_LENGTH - 200 && (
         <span className="muted small">
@@ -518,6 +543,29 @@ export default function MessagesPage() {
   }, [to, conversations.data, navigate]);
 
   const showThread = Boolean(id) || Boolean(to);
+  const threadRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const thread = threadRef.current;
+    const viewport = window.visualViewport;
+    if (!showThread || !thread || !viewport || !usesMobileKeyboard()) return;
+    const resizeThread = () => {
+      if (viewport.scale > 1.05 || window.innerHeight - viewport.height < 80) {
+        thread.style.removeProperty("--chat-visible-height");
+        return;
+      }
+      const bottom = viewport.offsetTop + viewport.height;
+      const height = Math.max(0, bottom - thread.getBoundingClientRect().top - 12);
+      thread.style.setProperty("--chat-visible-height", `${height}px`);
+    };
+    resizeThread();
+    viewport.addEventListener("resize", resizeThread);
+    viewport.addEventListener("scroll", resizeThread);
+    return () => {
+      viewport.removeEventListener("resize", resizeThread);
+      viewport.removeEventListener("scroll", resizeThread);
+      thread.style.removeProperty("--chat-visible-height");
+    };
+  }, [showThread]);
 
   return (
     <div className={`chat${showThread ? " chat-open" : ""}`}>
@@ -556,7 +604,7 @@ export default function MessagesPage() {
         ))}
       </section>
 
-      <section className="card chat-thread" aria-label="Переписка">
+      <section ref={threadRef} className="card chat-thread" aria-label="Переписка">
         {id ? (
           <Thread id={id} key={id} />
         ) : to && conversations.data ? (
