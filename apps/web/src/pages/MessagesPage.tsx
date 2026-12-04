@@ -21,10 +21,13 @@ import Icon from "../components/Icon";
 import SendButton from "../components/SendButton";
 import PlusBadge from "../components/PlusBadge";
 import { timeAgo } from "../components/PostCard";
+import { api } from "../lib/api";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   PENDING_PREFIX,
   useChangeMessage,
   useConversations,
+  refreshMessageQueries,
   useMarkRead,
   useSendMessage,
   useStartChat,
@@ -33,7 +36,7 @@ import {
 } from "../hooks/useMessages";
 import { joinConversation, noteTyping, stopTyping, useRealtime } from "../lib/realtime";
 import { useAuth } from "../store/auth";
-import {createId} from "../lib/uuid";
+import { createId } from "../lib/uuid";
 import { usesMobileKeyboard } from "../lib/mobileKeyboard";
 
 const EmojiPicker = lazy(() => import("../components/EmojiPicker"));
@@ -122,8 +125,8 @@ function Composer({
     if (!emojiOpen) return;
     const closeOutside = (event: PointerEvent) => {
       if (event.target instanceof Node &&
-          !document.getElementById(emojiId)?.contains(event.target) &&
-          !emojiButton.current?.contains(event.target)) setEmojiOpen(false);
+        !document.getElementById(emojiId)?.contains(event.target) &&
+        !emojiButton.current?.contains(event.target)) setEmojiOpen(false);
     };
     document.addEventListener("pointerdown", closeOutside);
     return () => document.removeEventListener("pointerdown", closeOutside);
@@ -168,92 +171,92 @@ function Composer({
   };
   return (
     <>
-    <form ref={composer} className="chat-form" onSubmit={(e) => void submit(e)} {...drop.handlers} onKeyDown={(event) => {
-      if (!emojiOpen) return;
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setEmojiOpen(false);
-        emojiButton.current?.focus();
-      }
-      if (event.key === "Enter" && event.target instanceof HTMLInputElement && event.target.type === "search") event.preventDefault();
-    }}>
-      {error && <p className="error small">{error}</p>}
-      <LinkPreview text={text} />
-      {images.images.length > 0 && <div className="image-draft">{images.images.map((image) => <div className="image-preview" key={image.id}><img src={image.preview} alt="Предпросмотр вложения" /><button type="button" className="image-remove" disabled={busy} aria-label="Удалить изображение" onClick={() => images.remove(image.id)}>×</button>{image.pending && <span role="status">{image.progress === undefined ? "Подготовка…" : `Загрузка ${image.progress}%`}</span>}{image.error && <p className="error" role="alert">{image.error} <button type="button" onClick={() => images.retry(image)}>Повторить</button></p>}</div>)}</div>}
-      {images.error && <p className="error" role="alert">{images.error}</p>}
-      {tracks.length > 0 && <div className="chat-draft-tracks" aria-label="Выбранная музыка">
-        {tracks.map((track) => <div className="chat-draft-track" key={track.id}>
-          <span>{track.title} — {track.artist}</span>
-          <button type="button" className="btn btn-ghost" disabled={busy} aria-label={`Убрать ${track.title}`} onClick={() => setTracks((current) => current.filter((item) => item.id !== track.id))}>×</button>
-        </div>)}
-      </div>}
-      <div className="chat-form-row">
-        <div className="image-drop-field">
-        {text && <div ref={mirror} className="chat-form__mirror" aria-hidden="true"><EmojiText key={fontRevision} text={text} measureFont={inputFont} />{"\n"}</div>}
-        <textarea
-          ref={field}
-          disabled={busy}
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value);
-            if (e.target.value) onTyping?.();
-          }}
-          onKeyDown={onKey}
-          onPaste={(event) => {
-            const files = Array.from(event.clipboardData.items)
-              .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
-              .map((item) => item.getAsFile()).filter((file): file is File => Boolean(file));
-            if (!files.length) return;
-            if (!event.clipboardData.getData("text/plain")) event.preventDefault();
-            images.add(files);
-          }}
-          onScroll={(event) => {
-            if (mirror.current) {
-              mirror.current.scrollTop = event.currentTarget.scrollTop;
-              mirror.current.scrollLeft = event.currentTarget.scrollLeft;
-            }
-          }}
-          className={text ? "chat-form__text--mirrored" : undefined}
-          placeholder="Сообщение..."
-          rows={1}
-          maxLength={MESSAGE_MAX_LENGTH}
-          aria-label="Сообщение"
-          enterKeyHint="enter"
-        />
-        {drop.dragging && <ImageDropHint />}
-        <input ref={imageInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; if (files.length) images.add(files); }} />
-        <div className="chat-form__tools">
-        <button ref={emojiButton} type="button" className="chat-form__tool chat-emoji-toggle" disabled={busy} aria-label="Выбрать эмодзи" title="Выбрать эмодзи" aria-expanded={emojiOpen} aria-controls={emojiOpen ? emojiId : undefined} onClick={() => {
-          setAttachmentsOpen(false);
-          setEmojiOpen((open) => !open);
-        }}>
-          {/* Google Material Icons: sentiment_satisfied_alt, Apache-2.0. */}
-          <EmojiIcon />
-        </button>
-        <div ref={attachmentsRef} className="chat-attachments" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setAttachmentsOpen(false); }} onKeyDown={(event) => { if (event.key === "Escape" && attachmentsOpen) { event.preventDefault(); event.stopPropagation(); setAttachmentsOpen(false); attachmentsButton.current?.focus(); } }}>
-          <button ref={attachmentsButton} type="button" className="chat-form__tool chat-attachments__toggle" disabled={busy} aria-label="Вложения" aria-expanded={attachmentsOpen} aria-controls={attachmentsOpen ? attachmentsId : undefined} title="Вложения" onClick={() => { setEmojiOpen(false); setAttachmentsOpen((open) => !open); }}>
-            {/* Google Material Icons: attach_file, Apache-2.0. */}
-            <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5a2.5 2.5 0 0 1 5 0v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5a2.5 2.5 0 0 0 5 0V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z" /></svg>
-          </button>
-          {attachmentsOpen && <div id={attachmentsId} className="chat-attachments__menu" role="group" aria-label="Выберите вложение">
-            <button type="button" disabled={busy || images.images.length >= 10} onClick={() => { setAttachmentsOpen(false); imageInput.current?.click(); }}><Icon name="image" size={18} /> Фото</button>
-            <button type="button" disabled={busy} onClick={() => { setAttachmentsOpen(false); setPickerOpen(true); }}><Icon name="music" size={18} /> Музыка</button>
-          </div>}
+      <form ref={composer} className="chat-form" onSubmit={(e) => void submit(e)} {...drop.handlers} onKeyDown={(event) => {
+        if (!emojiOpen) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setEmojiOpen(false);
+          emojiButton.current?.focus();
+        }
+        if (event.key === "Enter" && event.target instanceof HTMLInputElement && event.target.type === "search") event.preventDefault();
+      }}>
+        {error && <p className="error small">{error}</p>}
+        <LinkPreview text={text} />
+        {images.images.length > 0 && <div className="image-draft">{images.images.map((image) => <div className="image-preview" key={image.id}><img src={image.preview} alt="Предпросмотр вложения" /><button type="button" className="image-remove" disabled={busy} aria-label="Удалить изображение" onClick={() => images.remove(image.id)}>×</button>{image.pending && <span role="status">{image.progress === undefined ? "Подготовка…" : `Загрузка ${image.progress}%`}</span>}{image.error && <p className="error" role="alert">{image.error} <button type="button" onClick={() => images.retry(image)}>Повторить</button></p>}</div>)}</div>}
+        {images.error && <p className="error" role="alert">{images.error}</p>}
+        {tracks.length > 0 && <div className="chat-draft-tracks" aria-label="Выбранная музыка">
+          {tracks.map((track) => <div className="chat-draft-track" key={track.id}>
+            <span>{track.title} — {track.artist}</span>
+            <button type="button" className="btn btn-ghost" disabled={busy} aria-label={`Убрать ${track.title}`} onClick={() => setTracks((current) => current.filter((item) => item.id !== track.id))}>×</button>
+          </div>)}
+        </div>}
+        <div className="chat-form-row">
+          <div className="image-drop-field">
+            {text && <div ref={mirror} className="chat-form__mirror" aria-hidden="true"><EmojiText key={fontRevision} text={text} measureFont={inputFont} />{"\n"}</div>}
+            <textarea
+              ref={field}
+              disabled={busy}
+              value={text}
+              onChange={(e) => {
+                setText(e.target.value);
+                if (e.target.value) onTyping?.();
+              }}
+              onKeyDown={onKey}
+              onPaste={(event) => {
+                const files = Array.from(event.clipboardData.items)
+                  .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+                  .map((item) => item.getAsFile()).filter((file): file is File => Boolean(file));
+                if (!files.length) return;
+                if (!event.clipboardData.getData("text/plain")) event.preventDefault();
+                images.add(files);
+              }}
+              onScroll={(event) => {
+                if (mirror.current) {
+                  mirror.current.scrollTop = event.currentTarget.scrollTop;
+                  mirror.current.scrollLeft = event.currentTarget.scrollLeft;
+                }
+              }}
+              className={text ? "chat-form__text--mirrored" : undefined}
+              placeholder="Сообщение..."
+              rows={1}
+              maxLength={MESSAGE_MAX_LENGTH}
+              aria-label="Сообщение"
+              enterKeyHint="enter"
+            />
+            {drop.dragging && <ImageDropHint />}
+            <input ref={imageInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={(event) => { const files = Array.from(event.target.files ?? []); event.target.value = ""; if (files.length) images.add(files); }} />
+            <div className="chat-form__tools">
+              <button ref={emojiButton} type="button" className="chat-form__tool chat-emoji-toggle" disabled={busy} aria-label="Выбрать эмодзи" title="Выбрать эмодзи" aria-expanded={emojiOpen} aria-controls={emojiOpen ? emojiId : undefined} onClick={() => {
+                setAttachmentsOpen(false);
+                setEmojiOpen((open) => !open);
+              }}>
+                {/* Google Material Icons: sentiment_satisfied_alt, Apache-2.0. */}
+                <EmojiIcon />
+              </button>
+              <div ref={attachmentsRef} className="chat-attachments" onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setAttachmentsOpen(false); }} onKeyDown={(event) => { if (event.key === "Escape" && attachmentsOpen) { event.preventDefault(); event.stopPropagation(); setAttachmentsOpen(false); attachmentsButton.current?.focus(); } }}>
+                <button ref={attachmentsButton} type="button" className="chat-form__tool chat-attachments__toggle" disabled={busy} aria-label="Вложения" aria-expanded={attachmentsOpen} aria-controls={attachmentsOpen ? attachmentsId : undefined} title="Вложения" onClick={() => { setEmojiOpen(false); setAttachmentsOpen((open) => !open); }}>
+                  {/* Google Material Icons: attach_file, Apache-2.0. */}
+                  <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M16.5 6v11.5c0 2.21-1.79 4-4 4s-4-1.79-4-4V5a2.5 2.5 0 0 1 5 0v10.5c0 .55-.45 1-1 1s-1-.45-1-1V6H10v9.5a2.5 2.5 0 0 0 5 0V5c0-2.21-1.79-4-4-4S7 2.79 7 5v12.5c0 3.04 2.46 5.5 5.5 5.5s5.5-2.46 5.5-5.5V6h-1.5z" /></svg>
+                </button>
+                {attachmentsOpen && <div id={attachmentsId} className="chat-attachments__menu" role="group" aria-label="Выберите вложение">
+                  <button type="button" disabled={busy || images.images.length >= 10} onClick={() => { setAttachmentsOpen(false); imageInput.current?.click(); }}><Icon name="image" size={18} /> Фото</button>
+                  <button type="button" disabled={busy} onClick={() => { setAttachmentsOpen(false); setPickerOpen(true); }}><Icon name="music" size={18} /> Музыка</button>
+                </div>}
+              </div>
+            </div>
+          </div>
+          <SendButton disabled={busy || images.busy || !images.ready || (!text.trim() && !tracks.length && !images.images.length)} />
         </div>
-        </div>
-        </div>
-        <SendButton disabled={busy || images.busy || !images.ready || (!text.trim() && !tracks.length && !images.images.length)} />
-      </div>
-      {text.length > MESSAGE_MAX_LENGTH - 200 && (
-        <span className="muted small">
-          {text.length}/{MESSAGE_MAX_LENGTH}
-        </span>
-      )}
-      {emojiOpen && user && <Suspense fallback={<div className="chat-emoji aero-panel" role="status">Загрузка эмодзи…</div>}>
-        <EmojiPicker id={emojiId} userId={user.id} onSelect={insertEmoji} onClose={() => { setEmojiOpen(false); emojiButton.current?.focus(); }} />
-      </Suspense>}
-    </form>
-    {pickerOpen && <MusicAttachmentPicker selected={tracks} onChange={setTracks} onClose={() => setPickerOpen(false)} />}
+        {text.length > MESSAGE_MAX_LENGTH - 200 && (
+          <span className="muted small">
+            {text.length}/{MESSAGE_MAX_LENGTH}
+          </span>
+        )}
+        {emojiOpen && user && <Suspense fallback={<div className="chat-emoji aero-panel" role="status">Загрузка эмодзи…</div>}>
+          <EmojiPicker id={emojiId} userId={user.id} onSelect={insertEmoji} onClose={() => { setEmojiOpen(false); emojiButton.current?.focus(); }} />
+        </Suspense>}
+      </form>
+      {pickerOpen && <MusicAttachmentPicker selected={tracks} onChange={setTracks} onClose={() => setPickerOpen(false)} />}
     </>
   );
 }
@@ -264,7 +267,84 @@ function Thread({ id }: { id: string }) {
   const send = useSendMessage(id);
   const markRead = useMarkRead(id);
   const change = useChangeMessage(id);
+  const queryClient = useQueryClient();
+
+  const muteStorageKey = `bubble_mute_${id}`;
+  const [localMutedUntil, setLocalMutedUntil] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(muteStorageKey);
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      setLocalMutedUntil(localStorage.getItem(muteStorageKey));
+    } catch {
+      setLocalMutedUntil(null);
+    }
+  }, [muteStorageKey]);
+
+  const setMute = async (mutedUntil: string | null) => {
+    try {
+      if (mutedUntil) {
+        localStorage.setItem(muteStorageKey, mutedUntil);
+      } else {
+        localStorage.removeItem(muteStorageKey);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    setLocalMutedUntil(mutedUntil);
+    window.dispatchEvent(new Event("bubble-mute-change"));
+    try {
+      await api(`/messages/${id}/mute`, {
+        method: "PATCH",
+        body: { mutedUntil },
+      });
+      thread.refetch();
+      refreshMessageQueries(queryClient, id);
+    } catch {
+      //Ошибку запроса не поднимаем, оставляем локальное состояние мьюта
+    }
+  };
   const [editing, setEditing] = useState<{ id: string; text: string }>();
+  const bindMuteItem = (idx: number) => ({
+    style: getMuteItemStyle(idx),
+    onMouseEnter: () => setHoveredMuteIdx(idx),
+    onMouseLeave: () => {
+      setHoveredMuteIdx(null);
+    }
+  });
+  const [muteMenuOpen, setMuteMenuOpen] = useState(false);
+  const getMuteItemStyle = (idx: number): React.CSSProperties => {
+    const isHovered = hoveredMuteIdx === idx;
+
+    return {
+      display: "flex",
+      alignItems: "center",
+      gap: "8px",
+      width: "100%",
+      padding: "8px 10px",
+      borderRadius: "var(--aero-radius-control, 6px)",
+      color: "var(--aero-color-text, inherit)",
+      textAlign: "left",
+      cursor: "pointer",
+      border: isHovered
+        ? "var(--aero-border-width, 1px) solid var(--aero-color-hover-border, rgba(0, 0, 0, 0.35))"
+        : "var(--aero-border-width, 1px) solid transparent",
+      backgroundColor: isHovered ? "var(--aero-color-surface-solid, transparent)" : "transparent",
+      backgroundImage: isHovered
+        ? "var(--aero-gradient-button-hover, linear-gradient(180deg, rgba(255,255,255,0.65) 0%, rgba(255,255,255,0.15) 48%, rgba(0,0,0,0.06) 52%, rgba(255,255,255,0.35) 100%))"
+        : "none",
+      boxShadow: isHovered
+        ? "var(--aero-shadow-inset-geometry, inset 0 1px 0) var(--aero-color-highlight-solid, rgba(255, 255, 255, 0.8))"
+        : "none",
+    };
+  };
+  const [hoveredMuteIdx, setHoveredMuteIdx] = useState<number | null>(null);
+  const muteMenuRef = useRef<HTMLDivElement>(null);
   const [messageMenu, setMessageMenu] = useState<{ id: string; text: string; x: number; y: number }>();
   const longPress = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number }>();
   const longPressOpened = useRef(false);
@@ -275,10 +355,19 @@ function Thread({ id }: { id: string }) {
 
   // Live: join this conversation's room for typing and online status.
   useEffect(() => joinConversation(id), [id]);
+  useEffect(() => {
+    if (!muteMenuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (muteMenuRef.current && !muteMenuRef.current.contains(event.target as Node)) {
+        setMuteMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [muteMenuOpen]);
   const latest = thread.data?.pages[0];
-  const otherId = latest?.conversation?.other.id;
   const typing = useRealtime((s) => s.typing[id] === true);
-  const online = useRealtime((s) => otherId ? s.presence[otherId] : undefined) ?? latest?.conversation?.other.online ?? false;
 
   const messages = useMemo(() => {
     const seen = new Set<string>();
@@ -334,7 +423,7 @@ function Thread({ id }: { id: string }) {
   if (!latest)
     return <p className="error center">Переписка не найдена.</p>;
   const other = latest.conversation?.other;
-
+  const effectiveMutedUntil = latest?.conversation?.mutedUntil ?? localMutedUntil;
   return (
     <>
       <div className="chat-head">
@@ -343,19 +432,98 @@ function Thread({ id }: { id: string }) {
         </Link>
         {other && (
           <Link to={`/u/${other.username}`} className="person">
-            <Avatar username={other.username} displayName={other.displayName} url={other.avatarUrl} frame={other.avatarFrame} size={36} online={online} />
+            <Avatar username={other.username} displayName={other.displayName} url={other.avatarUrl} frame={other.avatarFrame} />
             <span className="person-text">
               <strong>
                 {displayNameOf(other)} <PlusBadge plus={other.plus} />
               </strong>
               {typing ? (
-                <span className="chat-status typing-label">печатает…</span>
+                <span className="chat-status typing-label">печатает...</span>
               ) : null}
             </span>
           </Link>
         )}
+        <button
+          type="button"
+          className="icon-btn"
+          style={{ marginLeft: "auto", cursor: "pointer", display: "flex", alignItems: "center" }}
+          onClick={() => setMuteMenuOpen(!muteMenuOpen)}
+          title="Настройки уведомлений"
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="currentColor">
+            <path d="M14.08,19.49V18.44q2.08-0.73 3.35-2.5t1.27-3.97T17.42,8.01t-3.35-2.5V4.46q2.48,0.8 4.05,2.86t1.57,4.66t-1.57,4.66t-4.05,2.86ZM4.31,14V10H7.73l3.58-3.58V17.58L7.73,14H4.31Zm9.77,1.31V8.64q0.85,0.55 1.29,1.45T15.81,12t-0.45,1.88t-1.28,1.43ZM10.31,8.85L8.16,11H5.31v2H8.16l2.15,2.15V8.85ZM7.81,12Z" />
+          </svg>
+        </button>
       </div>
+      {muteMenuOpen && (
+        <div
+          ref={muteMenuRef}
+          style={{
+            position: "absolute",
+            right: "10px",
+            top: "50px",
+            zIndex: 100,
+            minWidth: "240px",
+            padding: "6px",
+            borderRadius: "8px",
+            border: "1px solid var(--aero-color-border-strong, rgba(0, 0, 0, 0.2))",
+            backgroundColor: "var(--aero-color-surface-solid, #f7ece8)",
+            backgroundImage: "var(--aero-gradient-panel, none)",
+            boxShadow: "0 8px 20px rgba(0, 0, 0, 0.25)",
+            display: "flex",
+            flexDirection: "column",
+            gap: "4px",
+          }}
+        >
+          <button
+            type="button"
+            {...bindMuteItem(0)}
+            onClick={() => {
+              setMute(new Date(Date.now() + 60 * 60 * 1000).toISOString());
+              setMuteMenuOpen(false);
+            }}
+          >
+            Выключить на 1 час
+          </button>
 
+          <button
+            type="button"
+            {...bindMuteItem(1)}
+            onClick={() => {
+              const tomorrow = new Date();
+              tomorrow.setHours(24, 0, 0, 0);
+              setMute(tomorrow.toISOString());
+              setMuteMenuOpen(false);
+            }}
+          >
+            Выключить на 1 день
+          </button>
+
+          <button
+            type="button"
+            {...bindMuteItem(2)}
+            onClick={() => {
+              setMute("9999-12-31T23:59:59.000Z");
+              setMuteMenuOpen(false);
+            }}
+          >
+            Выключить навсегда
+          </button>
+
+          {effectiveMutedUntil && (
+            <button
+              type="button"
+              {...bindMuteItem(3)}
+              onClick={() => {
+                setMute(null);
+                setMuteMenuOpen(false);
+              }}
+            >
+              Включить уведомления
+            </button>
+          )}
+        </div>
+      )}
       <div className="chat-messages" ref={listRef} onScroll={onScroll}>
         {thread.hasNextPage && (
           <button
@@ -372,6 +540,7 @@ function Thread({ id }: { id: string }) {
           const mine = m.senderId === user?.id;
           const pending = m.id.startsWith(PENDING_PREFIX);
           const draft = editing?.id === m.id ? editing : undefined;
+
           return (
             <div
               key={m.id}
@@ -505,7 +674,6 @@ export default function MessagesPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const conversations = useConversations();
-  const presence = useRealtime((state) => state.presence);
   const list = conversations.data ?? [];
 
   // "Message @someone" from a profile: reuse the existing conversation when there is one.
@@ -518,6 +686,16 @@ export default function MessagesPage() {
   }, [to, conversations.data, navigate]);
 
   const showThread = Boolean(id) || Boolean(to);
+  const [, setMuteTick] = useState(0);
+  useEffect(() => {
+    const syncMute = () => setMuteTick((n) => n + 1);
+    window.addEventListener("bubble-mute-change", syncMute);
+    window.addEventListener("storage", syncMute);
+    return () => {
+      window.removeEventListener("bubble-mute-change", syncMute);
+      window.removeEventListener("storage", syncMute);
+    };
+  }, []);
 
   return (
     <div className={`chat${showThread ? " chat-open" : ""}`}>
@@ -527,7 +705,6 @@ export default function MessagesPage() {
         {conversations.isError && <p className="error center">Не удалось загрузить сообщения.</p>}
         {conversations.data && list.length === 0 && (
           <p className="muted center">
-
             Переписок пока нет. Откройте профиль пользователя и нажмите <strong>Сообщение</strong>.
           </p>
         )}
@@ -537,13 +714,52 @@ export default function MessagesPage() {
             to={`/messages/${c.id}`}
             className={`convo${c.id === id ? " active" : ""}${c.unread > 0 ? " unread" : ""}`}
           >
-            <Avatar username={c.other.username} displayName={c.other.displayName} url={c.other.avatarUrl} frame={c.other.avatarFrame} size={44} trackOnline online={(c.id === id ? presence[c.other.id] : undefined) ?? c.other.online} />
-            <span className="convo-main">
-              <span className="convo-top">
-                <strong>
+            <Avatar username={c.other.username} displayName={c.other.displayName} url={c.other.avatarUrl} frame={c.other.avatarFrame} />
+            <span className="convo-main" style={{ minWidth: 0, flex: 1 }}>
+              <span className="convo-top" style={{ minWidth: 0, width: "100%" }}>
+                <strong
+                  style={{
+                    minWidth: 0,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
                   {displayNameOf(c.other)} <PlusBadge plus={c.other.plus} />
                 </strong>
-                <span className="muted small">{timeAgo(c.lastMessageAt)}</span>
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    marginLeft: "auto",
+                    flexShrink: 0,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {(c.mutedUntil || localStorage.getItem(`bubble_mute_${c.id}`)) && (
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      viewBox="0 0 24 24"
+                      height="15px"
+                      width="15px"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={1.8}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-label="Уведомления выключены"
+                      style={{ flexShrink: 0, alignSelf: "center", color: "var(--muted, #6b7280)" }}
+                    >
+                      <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                      <path d="M22 9l-6 6" />
+                      <path d="M16 9l6 6" />
+                    </svg>
+                  )}
+                  <span className="muted small" style={{ flexShrink: 0 }}>
+                    {timeAgo(c.lastMessageAt)}
+                  </span>
+                </span>
               </span>
               <span className="convo-last muted">
                 {c.lastMessage
@@ -551,19 +767,11 @@ export default function MessagesPage() {
                   : "Нет сообщений"}
               </span>
             </span>
-            {c.unread > 0 && <span className="pill">{c.unread}</span>}
           </Link>
         ))}
       </section>
-
-      <section className="card chat-thread" aria-label="Переписка">
-        {id ? (
-          <Thread id={id} key={id} />
-        ) : to && conversations.data ? (
-          <NewChat username={to} />
-        ) : (
-          <p className="muted center chat-empty">Выберите переписку, чтобы начать общение.</p>
-        )}
+      <section className="card chat-thread" aria-label="Диалог">
+        {id ? <Thread id={id} /> : to ? <NewChat username={to} /> : <p className="muted center">Выберите переписку слева.</p>}
       </section>
     </div>
   );

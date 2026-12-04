@@ -424,6 +424,7 @@ export interface ConversationDTO {
   unread: number;
   /** True when the other person has read everything and your message is the latest one. */
   seenByOther: boolean;
+  mutedUntil: string | null;
 }
 
 export interface MessagePage {
@@ -584,15 +585,15 @@ export type RepostPreviewDTO =
   | { kind: "link"; postId: string }
   | (RepostPreviewContent & { kind: "comment"; commentId: string })
   | (RepostPreviewContent & {
-      kind: "post";
-      hideAuthor?: boolean;
-      adult?: boolean;
-      imageUrls: string[];
-      imageDimensions?: ImageDimensionsByUrl;
-      musicAttachments: MusicAttachmentDTO[];
-      community?: { slug: string; name: string; avatarUrl?: string | null };
-      repost?: RepostPreviewDTO;
-    });
+    kind: "post";
+    hideAuthor?: boolean;
+    adult?: boolean;
+    imageUrls: string[];
+    imageDimensions?: ImageDimensionsByUrl;
+    musicAttachments: MusicAttachmentDTO[];
+    community?: { slug: string; name: string; avatarUrl?: string | null };
+    repost?: RepostPreviewDTO;
+  });
 
 export type MusicAttachmentDTO =
   | { id: string; title: string; artist: string; duration: number | null; unavailable: false }
@@ -895,14 +896,14 @@ export const completeUploadSchema = z.object({
 export type UploadTicket =
   | { mode: "server" }
   | {
-      mode: "direct";
-      uploadUrl: string;
-      apiKey: string;
-      timestamp: string;
-      publicId: string;
-      allowedFormats: string;
-      signature: string;
-    };
+    mode: "direct";
+    uploadUrl: string;
+    apiKey: string;
+    timestamp: string;
+    publicId: string;
+    allowedFormats: string;
+    signature: string;
+  };
 
 export interface ReportDTO {
   id: string;
