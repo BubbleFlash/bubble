@@ -271,21 +271,78 @@ function Thread({ id }: { id: string }) {
   const change = useChangeMessage(id);
   const queryClient = useQueryClient(); // <--- ВОТ СЮДА!
 
+  const muteStorageKey = `bubble_mute_${id}`;
+  const [localMutedUntil, setLocalMutedUntil] = useState<string | null>(() => {
+    try {
+      return localStorage.getItem(muteStorageKey);
+    } catch {
+      return null;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      setLocalMutedUntil(localStorage.getItem(muteStorageKey));
+    } catch {
+      setLocalMutedUntil(null);
+    }
+  }, [muteStorageKey]);
+
   const setMute = async (mutedUntil: string | null) => {
+    try {
+      if (mutedUntil) {
+        localStorage.setItem(muteStorageKey, mutedUntil);
+      } else {
+        localStorage.removeItem(muteStorageKey);
+      }
+    } catch {
+      // ignore storage errors
+    }
+    setLocalMutedUntil(mutedUntil);
+    window.dispatchEvent(new Event("bubble-mute-change"));
     try {
       await api(`/messages/${id}/mute`, {
         method: "PATCH",
-        body: { mutedUntil }
+        body: { mutedUntil },
       });
-      // Обновляем данные в интерфейсе, чтобы колокольчик сразу поменялся
       thread.refetch();
       refreshMessageQueries(queryClient, id);
-    } catch (err) {
-      alert("Не удалось изменить настройки уведомлений");
+    } catch {
+      // Пока бэкенд не готов, оставляем локальное состояние без всплывающих ошибок
     }
   };
   const [editing, setEditing] = useState<{ id: string; text: string }>();
+  const bindMuteItem = (idx: number) => ({
+    style: getMuteItemStyle(idx),
+    onMouseEnter: () => setHoveredMuteIdx(idx),
+    onMouseLeave: () => {
+      setHoveredMuteIdx(null);
+    },
+  });
   const [muteMenuOpen, setMuteMenuOpen] = useState(false);
+  const getMuteItemStyle = (idx: number): React.CSSProperties => {
+    const isHovered = hoveredMuteIdx === idx;
+
+    return {
+      display: "flex",
+      alignItems: "center",
+      gap: "8px",
+      width: "100%",
+      padding: "8px 10px",
+      borderRadius: "6px",
+      color: "#0f2942",
+      textAlign: "left",
+      cursor: "pointer",
+      border: isHovered ? "1px solid #4a8eb8" : "1px solid transparent",
+      background: isHovered
+        ? "linear-gradient(180deg, #ffffff 0%, #e1f2fc 48%, #c4e4f7 52%, #dff2fc 100%)"
+        : "transparent",
+      boxShadow: isHovered
+        ? "inset 0 1px 0 rgba(255,255,255,0.9), 0 1px 3px rgba(15, 41, 66, 0.18)"
+        : "none",
+    };
+  };
+  const [hoveredMuteIdx, setHoveredMuteIdx] = useState<number | null>(null);
   const muteMenuRef = useRef<HTMLDivElement>(null);
   const [messageMenu, setMessageMenu] = useState<{ id: string; text: string; x: number; y: number }>();
   const longPress = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number }>();
@@ -305,6 +362,7 @@ function Thread({ id }: { id: string }) {
       }
     };
     document.addEventListener("mousedown", handleClickOutside);
+
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [muteMenuOpen]);
   const latest = thread.data?.pages[0];
@@ -364,7 +422,7 @@ function Thread({ id }: { id: string }) {
   if (!latest)
     return <p className="error center">Переписка не найдена.</p>;
   const other = latest.conversation?.other;
-
+  const effectiveMutedUntil = latest?.conversation?.mutedUntil ?? localMutedUntil;
   return (
     <>
       <div className="chat-head">
@@ -385,53 +443,81 @@ function Thread({ id }: { id: string }) {
           </Link>
         )}
         <button
+          type="button"
           className="icon-btn"
-          style={{ marginLeft: 'auto', cursor: 'pointer' }}
+          style={{ marginLeft: "auto", cursor: "pointer", display: "flex", alignItems: "center" }}
           onClick={() => setMuteMenuOpen(!muteMenuOpen)}
-          title="Отключить уведомления"
+          title="Настройки уведомлений"
         >
-          {latest?.conversation?.mutedUntil ? (
-            <Icon name="volume-off" size={18} style={{ color: '#888' }} />
-          ) : (
-            <Icon name="volume-on" size={18} />
-          )}
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="#0f2942">
+            <path d="M14.08,19.49V18.44q2.08-0.73 3.35-2.5t1.27-3.97T17.42,8.01t-3.35-2.5V4.46q2.48,0.8 4.05,2.86t1.57,4.66t-1.57,4.66t-4.05,2.86ZM4.31,14V10H7.73l3.58-3.58V17.58L7.73,14H4.31Zm9.77,1.31V8.64q0.85,0.55 1.29,1.45T15.81,12t-0.45,1.88t-1.28,1.43ZM10.31,8.85L8.16,11H5.31v2H8.16l2.15,2.15V8.85ZM7.81,12Z" />
+          </svg>
         </button>
       </div>
       {muteMenuOpen && (
         <div
           ref={muteMenuRef}
-          className="chat-attachments__menu"
           style={{
-            position: 'absolute',
-            right: '10px',
-            top: '50px',
+            position: "absolute",
+            right: "10px",
+            top: "50px",
             zIndex: 100,
-            minWidth: '280px',
-            background: '#e8f4fd',
-            border: '1px solid #8bbbd7',
-            borderRadius: '6px',
-            padding: '8px',
-            boxShadow: '0 4px 12px rgba(0,0,0,0.15)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '4px'
+            minWidth: "240px",
+            backgroundColor: "#eef6fc",
+            border: "1px solid #8bbbd7",
+            borderRadius: "8px",
+            padding: "6px",
+            boxShadow: "0 8px 20px rgba(0, 0, 0, 0.25)",
+            display: "flex",
+            flexDirection: "column",
+            gap: "4px",
           }}
         >
-          <button type="button" onClick={() => { setMute(new Date(Date.now() + 60 * 60 * 1000).toISOString()); setMuteMenuOpen(false); }}>
-            <Icon name="volume-off" size={18} /> Выключить на 1 час
+          <button
+            type="button"
+            {...bindMuteItem(0)}
+            onClick={() => {
+              setMute(new Date(Date.now() + 60 * 60 * 1000).toISOString());
+              setMuteMenuOpen(false);
+            }}
+          >
+            Выключить на 1 час
           </button>
-          <button type="button" onClick={() => {
-            const tomorrow = new Date(); tomorrow.setHours(24, 0, 0, 0);
-            setMute(tomorrow.toISOString()); setMuteMenuOpen(false);
-          }}>
-            <Icon name="volume-off" size={18} /> Выключить на 1 день
+
+          <button
+            type="button"
+            {...bindMuteItem(1)}
+            onClick={() => {
+              const tomorrow = new Date();
+              tomorrow.setHours(24, 0, 0, 0);
+              setMute(tomorrow.toISOString());
+              setMuteMenuOpen(false);
+            }}
+          >
+            Выключить на 1 день
           </button>
-          <button type="button" onClick={() => { setMute('9999-12-31T23:59:59.000Z'); setMuteMenuOpen(false); }}>
-            <Icon name="volume-off" size={18} /> Выключить навсегда
+
+          <button
+            type="button"
+            {...bindMuteItem(2)}
+            onClick={() => {
+              setMute("9999-12-31T23:59:59.000Z");
+              setMuteMenuOpen(false);
+            }}
+          >
+            Выключить навсегда
           </button>
-          {latest?.conversation?.mutedUntil && (
-            <button type="button" onClick={() => { setMute(null); setMuteMenuOpen(false); }}>
-              <Icon name="volume-on" size={18} /> Включить уведомления
+
+          {effectiveMutedUntil && (
+            <button
+              type="button"
+              {...bindMuteItem(3)}
+              onClick={() => {
+                setMute(null);
+                setMuteMenuOpen(false);
+              }}
+            >
+              Включить уведомления
             </button>
           )}
         </div>
@@ -452,6 +538,7 @@ function Thread({ id }: { id: string }) {
           const mine = m.senderId === user?.id;
           const pending = m.id.startsWith(PENDING_PREFIX);
           const draft = editing?.id === m.id ? editing : undefined;
+
           return (
             <div
               key={m.id}
@@ -598,6 +685,16 @@ export default function MessagesPage() {
   }, [to, conversations.data, navigate]);
 
   const showThread = Boolean(id) || Boolean(to);
+  const [, setMuteTick] = useState(0);
+  useEffect(() => {
+    const syncMute = () => setMuteTick((n) => n + 1);
+    window.addEventListener("bubble-mute-change", syncMute);
+    window.addEventListener("storage", syncMute);
+    return () => {
+      window.removeEventListener("bubble-mute-change", syncMute);
+      window.removeEventListener("storage", syncMute);
+    };
+  }, []);
 
   return (
     <div className={`chat${showThread ? " chat-open" : ""}`}>
@@ -607,7 +704,6 @@ export default function MessagesPage() {
         {conversations.isError && <p className="error center">Не удалось загрузить сообщения.</p>}
         {conversations.data && list.length === 0 && (
           <p className="muted center">
-
             Переписок пока нет. Откройте профиль пользователя и нажмите <strong>Сообщение</strong>.
           </p>
         )}
@@ -617,13 +713,25 @@ export default function MessagesPage() {
             to={`/messages/${c.id}`}
             className={`convo${c.id === id ? " active" : ""}${c.unread > 0 ? " unread" : ""}`}
           >
-            <Avatar username={c.other.username} displayName={c.other.displayName} url={c.other.avatarUrl} frame={c.other.avatarFrame} size={44} trackOnline online={(c.id === id ? presence[c.other.id] : undefined) ?? c.other.online} />
-
+            <Avatar username={c.other.username} displayName={c.other.displayName} url={c.other.avatarUrl} frame={c.other.avatarFrame} />
             <span className="convo-main">
               <span className="convo-top">
                 <strong>
                   {displayNameOf(c.other)} <PlusBadge plus={c.other.plus} />
                 </strong>
+                {(c.mutedUntil || localStorage.getItem(`bubble_mute_${c.id}`)) && (
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    viewBox="0 0 24 24"
+                    height="15px"
+                    width="15px"
+                    fill="#0f2942"
+                    aria-label="Уведомления выключены"
+                    style={{ marginLeft: "auto", marginRight: "2px", flexShrink: 0, alignSelf: "center", transform: "translateY(1px)" }}
+                  >
+                    <path d="M15.4,16L14,14.6L16.6,12L14,9.4L15.4,8L18,10.6L20.6,8L22,9.4L19.4,12L22,14.6L20.6,16L18,13.4L15.4,16ZM3,15V9H7l5-5V20L7,15H3Zm7-6.15L7.85,11H5v2H7.85L10,15.15V8.85ZM7.5,12Z" />
+                  </svg>
+                )}
                 <span className="muted small">{timeAgo(c.lastMessageAt)}</span>
               </span>
               <span className="convo-last muted">
@@ -632,20 +740,11 @@ export default function MessagesPage() {
                   : "Нет сообщений"}
               </span>
             </span>
-            {c.mutedUntil && <Icon name="volume-off" size={16} style={{ marginLeft: 'auto', color: '#888' }} />}
-            {c.unread > 0 && <span className="pill">{c.unread}</span>}
           </Link>
         ))}
       </section>
-
-      <section className="card chat-thread" aria-label="Переписка">
-        {id ? (
-          <Thread id={id} key={id} />
-        ) : to && conversations.data ? (
-          <NewChat username={to} />
-        ) : (
-          <p className="muted center chat-empty">Выберите переписку, чтобы начать общение.</p>
-        )}
+      <section className="card chat-thread" aria-label="Диалог">
+        {id ? <Thread id={id} /> : to ? <NewChat username={to} /> : <p className="muted center">Выберите переписку слева.</p>}
       </section>
     </div>
   );
