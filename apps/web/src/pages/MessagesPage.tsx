@@ -713,9 +713,16 @@ export default function MessagesPage() {
             className={`convo${c.id === id ? " active" : ""}${c.unread > 0 ? " unread" : ""}`}
           >
             <Avatar username={c.other.username} displayName={c.other.displayName} url={c.other.avatarUrl} frame={c.other.avatarFrame} />
-            <span className="convo-main">
-              <span className="convo-top">
-                <strong>
+            <span className="convo-main" style={{ minWidth: 0, flex: 1 }}>
+              <span className="convo-top" style={{ minWidth: 0, width: "100%" }}>
+                <strong
+                  style={{
+                    minWidth: 0,
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
                   {displayNameOf(c.other)} <PlusBadge plus={c.other.plus} />
                 </strong>
                 <span
@@ -725,6 +732,7 @@ export default function MessagesPage() {
                     gap: "6px",
                     marginLeft: "auto",
                     flexShrink: 0,
+                    whiteSpace: "nowrap",
                   }}
                 >
                   {(c.mutedUntil || localStorage.getItem(`bubble_mute_${c.id}`)) && (
