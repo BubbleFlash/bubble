@@ -327,16 +327,19 @@ function Thread({ id }: { id: string }) {
       gap: "8px",
       width: "100%",
       padding: "8px 10px",
-      borderRadius: "6px",
-      color: "#0f2942",
+      borderRadius: "var(--aero-radius-control, 6px)",
+      color: "var(--aero-color-text, inherit)",
       textAlign: "left",
       cursor: "pointer",
-      border: isHovered ? "1px solid #4a8eb8" : "1px solid transparent",
-      background: isHovered
-        ? "linear-gradient(180deg, #ffffff 0%, #e1f2fc 48%, #c4e4f7 52%, #dff2fc 100%)"
-        : "transparent",
+      border: isHovered
+        ? "var(--aero-border-width, 1px) solid var(--aero-color-hover-border, rgba(0, 0, 0, 0.35))"
+        : "var(--aero-border-width, 1px) solid transparent",
+      backgroundColor: isHovered ? "var(--aero-color-surface-solid, transparent)" : "transparent",
+      backgroundImage: isHovered
+        ? "var(--aero-gradient-button-hover, linear-gradient(180deg, rgba(255,255,255,0.65) 0%, rgba(255,255,255,0.15) 48%, rgba(0,0,0,0.06) 52%, rgba(255,255,255,0.35) 100%))"
+        : "none",
       boxShadow: isHovered
-        ? "inset 0 1px 0 rgba(255,255,255,0.9), 0 1px 3px rgba(15, 41, 66, 0.18)"
+        ? "var(--aero-shadow-inset-geometry, inset 0 1px 0) var(--aero-color-highlight-solid, rgba(255, 255, 255, 0.8))"
         : "none",
     };
   };
@@ -461,10 +464,11 @@ function Thread({ id }: { id: string }) {
             top: "50px",
             zIndex: 100,
             minWidth: "240px",
-            backgroundColor: "#eef6fc",
-            border: "1px solid #8bbbd7",
-            borderRadius: "8px",
             padding: "6px",
+            borderRadius: "8px",
+            border: "1px solid var(--aero-color-border-strong, rgba(0, 0, 0, 0.2))",
+            backgroundColor: "var(--aero-color-surface-solid, #f7ece8)",
+            backgroundImage: "var(--aero-gradient-panel, none)",
             boxShadow: "0 8px 20px rgba(0, 0, 0, 0.25)",
             display: "flex",
             flexDirection: "column",
