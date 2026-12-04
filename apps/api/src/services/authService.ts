@@ -16,6 +16,8 @@ import { assertRegistrationOpen, readRateLimitSettings } from "./rateLimitSettin
 
 export const REFRESH_COOKIE = "commune_rt";
 const COOKIE_PATH = "/api/auth";
+const refreshLifetimeMs = env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000;
+const refreshRetryWindowMs = 90_000;
 // Used to keep login timing similar whether or not the email exists.
 const DUMMY_HASH = bcrypt.hashSync("not-a-real-password", 12);
 
@@ -26,15 +28,22 @@ const refreshCookieOptions = {
   path: COOKIE_PATH,
 };
 
-function setRefreshCookie(res: Response, token: string) {
+function setRefreshCookie(res: Response, token: string, remainingMs = refreshLifetimeMs) {
   res.cookie(REFRESH_COOKIE, token, {
     ...refreshCookieOptions,
-    maxAge: env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000,
+    maxAge: remainingMs,
   });
 }
 
 export function clearRefreshCookie(res: Response) {
   res.clearCookie(REFRESH_COOKIE, refreshCookieOptions);
+}
+
+function sessionResponse(user: Parameters<typeof toAccountUser>[0]): AuthResponse {
+  return {
+    user: toAccountUser(user),
+    accessToken: signAccessToken(user._id.toString(), user.sessionVersion ?? 0),
+  };
 }
 
 async function issueSession(res: Response, user: Parameters<typeof toAccountUser>[0]) {
@@ -43,14 +52,10 @@ async function issueSession(res: Response, user: Parameters<typeof toAccountUser
     user: user._id,
     tokenHash: hash,
     sessionVersion: user.sessionVersion ?? 0,
-    expiresAt: new Date(Date.now() + env.REFRESH_TOKEN_TTL_DAYS * 24 * 60 * 60 * 1000),
+    expiresAt: new Date(Date.now() + refreshLifetimeMs),
   });
   setRefreshCookie(res, token);
-  const body: AuthResponse = {
-    user: toAccountUser(user),
-    accessToken: signAccessToken(user._id.toString(), user.sessionVersion ?? 0),
-  };
-  return body;
+  return sessionResponse(user);
 }
 
 export async function issueVerifiedRegistrationSession(res: Response, userId: unknown) {
@@ -127,38 +132,62 @@ export async function login(input: LoginInput, res: Response) {
   return issueSession(res, user);
 }
 
+function refreshTokenFilter(tokenHash: string, now: Date) {
+  return {
+    expiresAt: { $gt: now },
+    $or: [{ tokenHash }, { "previous.tokenHash": tokenHash, "previous.until": { $gt: now } }],
+  };
+}
+
 export async function findRefreshSession(presented: string | undefined) {
   if (!presented) throw unauthorized("No session");
-  return RefreshToken.findOne({ tokenHash: hashToken(presented), expiresAt: { $gt: new Date() } })
-    .select("user sessionVersion")
-    .lean();
+  return RefreshToken.findOne(refreshTokenFilter(hashToken(presented), new Date())).lean();
 }
 
 export type RefreshSession = NonNullable<Awaited<ReturnType<typeof findRefreshSession>>>;
 
-/** Only consume the token after checking its budget. Concurrent rotations have one winner. */
-export async function refresh(session: RefreshSession | null, res: Response) {
-  if (!session) {
-    // This response might arrive after another tab has already rotated the same cookie.
-    throw unauthorized("Session expired");
-  }
-  const record = await RefreshToken.findOneAndDelete({ _id: session._id, expiresAt: { $gt: new Date() } });
-  if (!record) throw unauthorized("Session expired");
-  const user = await User.findById(record.user);
+/** Rotate atomically. Only the original attempt may recover an undelivered successor. */
+export async function refresh(session: RefreshSession | null, presented: string | undefined, attempt: string | undefined, res: Response) {
+  if (!session || !presented) throw unauthorized("Session expired");
+  const user = await User.findById(session.user);
   if (!user || user.deletionExpiresAt || user.anonymizedAt) {
     clearRefreshCookie(res);
     throw unauthorized("Session expired");
   }
   assertAccountAllowed(user);
-  if ((record.sessionVersion ?? 0) !== (user.sessionVersion ?? 0)) {
+  if ((session.sessionVersion ?? 0) !== (user.sessionVersion ?? 0)) {
     clearRefreshCookie(res);
     throw unauthorized("Session expired");
   }
-  return issueSession(res, user);
+  const now = new Date();
+  const tokenHash = hashToken(presented);
+  const attemptHash = attempt && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(attempt) ? hashToken(attempt) : undefined;
+  const token = attemptHash
+    ? crypto.createHmac("sha384", env.JWT_ACCESS_SECRET).update("bubble:refresh:v1:").update(tokenHash).update(attemptHash).digest("hex")
+    : generateRefreshToken().token;
+  const nextHash = hashToken(token);
+  if (session.tokenHash === tokenHash) {
+    const updated = await RefreshToken.updateOne({ _id: session._id, tokenHash, expiresAt: { $gt: now } }, {
+      $set: { tokenHash: nextHash, expiresAt: new Date(now.getTime() + refreshLifetimeMs),
+        previous: { tokenHash, attemptHash, until: new Date(now.getTime() + refreshRetryWindowMs) } },
+    });
+    if (updated.matchedCount) {
+      setRefreshCookie(res, token);
+      return sessionResponse(user);
+    }
+  }
+  const current = await RefreshToken.findOne({ _id: session._id, "previous.tokenHash": tokenHash,
+    "previous.until": { $gt: new Date() }, expiresAt: { $gt: new Date() } }).lean();
+  if (!current) throw unauthorized("Session expired");
+  if (!attemptHash || current.previous?.attemptHash !== attemptHash || current.tokenHash !== nextHash) {
+    throw conflict("Refresh already rotated");
+  }
+  setRefreshCookie(res, token, current.expiresAt.getTime() - Date.now());
+  return sessionResponse(user);
 }
 
 export async function logout(presented: string | undefined, res: Response) {
-  if (presented) await RefreshToken.deleteOne({ tokenHash: hashToken(presented) });
+  if (presented) await RefreshToken.deleteOne(refreshTokenFilter(hashToken(presented), new Date()));
   clearRefreshCookie(res);
 }
 

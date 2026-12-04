@@ -364,6 +364,28 @@ test("desktop Beta logo and browser-local snowfall", async ({ page }) => {
   await expect(snowfall).toBeHidden();
 });
 
+test("keeps the refresh attempt through a lost response and reload", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const attempts: (string | undefined)[] = [];
+  await page.route("**/api/auth/refresh", async (route) => {
+    attempts.push(route.request().headers()["x-refresh-attempt"]);
+    if (attempts.length === 1) return route.abort("connectionreset");
+    if (attempts.length === 2) return route.fulfill({ status: 409, json: { error: "Refresh already rotated" } });
+    return route.fulfill({ json: { accessToken: "fixture", user: viewer } });
+  });
+  await page.goto(origin);
+  await expect.poll(() => attempts.length).toBe(1);
+  await page.reload();
+  await expect(page.locator(".feed-post").first()).toBeVisible();
+  expect(attempts.length).toBe(3);
+  expect(Boolean(attempts[0]) && attempts.every(id => id === attempts[0])).toBe(true);
+
+  await page.reload();
+  await expect.poll(() => attempts.length).toBe(4);
+  expect(Boolean(attempts[3]) && attempts[3] !== attempts[0]).toBe(true);
+});
+
 test("open hashtag search from posts, comments and messages", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -1278,6 +1300,70 @@ test("save and apply the viewer's profile font preference", async ({ page }) => 
 
   await page.goto(profile);
   await expect(shell).toHaveCSS("--aero-site-font", /Georgia/);
+});
+
+test("message composer is focused on opening a conversation and after sending", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const conversation = { id: "thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 0, seenByOther: true };
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  const newConversation = { ...conversation, id: "new-thread", other: { ...conversation.other, username: "new_friend" } };
+  await page.route("**/api/messages/with/new_friend", route => {
+    const { text, clientMessageId } = route.request().postDataJSON();
+    return route.fulfill({ status: 201, json: {
+      conversationId: newConversation.id,
+      message: { id: "first", conversationId: newConversation.id, senderId: viewer.id, text, clientMessageId, createdAt },
+    } });
+  });
+  await page.route("**/api/messages/new-thread", route => route.fulfill({ json: { conversation: newConversation, items: [], nextCursor: null } }));
+  const release = Promise.withResolvers<void>();
+  const posted: string[] = [];
+  await page.route("**/api/messages/thread", async (route) => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { conversation, items: [], nextCursor: null } });
+    const { text, clientMessageId } = route.request().postDataJSON();
+    posted.push(text);
+    if (posted.length > 1) return route.fulfill({ status: 400, json: { error: "Invalid input" } });
+    await release.promise;
+    return route.fulfill({ status: 201, json: { id: "message", conversationId: "thread", senderId: viewer.id, text, clientMessageId, createdAt } });
+  });
+  await page.goto(`${origin}/messages`);
+  const link = page.getByRole("region", { name: "Переписки", exact: true }).getByRole("link", { name: /author/ });
+  await link.click();
+  const field = page.getByRole("textbox", { name: "Сообщение", exact: true });
+  const send = page.getByRole("button", { name: "Отправить", exact: true });
+  await expect(field).toBeFocused();
+  await page.keyboard.type("First message");
+  await send.click();
+  try {
+    await expect.poll(() => posted).toEqual(["First message"]);
+    await expect(field).toBeFocused();
+    await expect(field).not.toBeEditable();
+  } finally {
+    release.resolve();
+  }
+  await expect(field).toHaveValue("");
+  await expect(field).toBeFocused();
+  await page.keyboard.type("Second message");
+  await expect(field).toHaveValue("Second message");
+  await send.click();
+  await expect(page.getByText("Проверьте введённые данные.")).toBeVisible();
+  await expect(field).toHaveValue("Second message");
+  await expect(field).toBeFocused();
+
+  await page.goBack();
+  await expect(page).toHaveURL(`${origin}/messages`);
+  await link.click();
+  await expect(field).toBeFocused();
+  await page.keyboard.type("Opened again");
+  await expect(field).toHaveValue("Opened again");
+
+  await page.goto(`${origin}/messages?to=new_friend`);
+  await expect(field).toBeFocused();
+  await page.keyboard.type("First contact");
+  await send.click();
+  await expect(page).toHaveURL(`${origin}/messages/new-thread`);
+  await expect(field).toHaveValue("");
+  await expect(field).toBeFocused();
 });
 
 for (const platform of ["desktop", "Android", "iPhone", "iPadOS"] as const) {

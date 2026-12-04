@@ -77,6 +77,9 @@ function Composer({
   const imageInput = useRef<HTMLInputElement>(null);
   const sending = useRef(false);
   useLayoutEffect(() => {
+    field.current?.focus({ preventScroll: true });
+  }, []);
+  useLayoutEffect(() => {
     const input = field.current;
     const overlay = mirror.current;
     if (!input || !overlay) return;
@@ -148,6 +151,7 @@ function Composer({
     const value = text.trim();
     if ((!value && !tracks.length && !images.images.length) || busy || images.busy || !images.ready || sending.current || pickerOpen) return;
     sending.current = true;
+    field.current?.focus({ preventScroll: true });
     onStopTyping?.();
     try {
       await onSend({ text: value, tracks, imageIds: images.images.map((image) => image.url!), clientMessageId: createId() });
@@ -192,7 +196,8 @@ function Composer({
         {text && <div ref={mirror} className="chat-form__mirror" aria-hidden="true"><EmojiText key={fontRevision} text={text} measureFont={inputFont} />{"\n"}</div>}
         <textarea
           ref={field}
-          disabled={busy}
+          data-route-focus=""
+          readOnly={busy}
           value={text}
           onChange={(e) => {
             setText(e.target.value);
@@ -200,6 +205,7 @@ function Composer({
           }}
           onKeyDown={onKey}
           onPaste={(event) => {
+            if (busy || sending.current) return;
             const files = Array.from(event.clipboardData.items)
               .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
               .map((item) => item.getAsFile()).filter((file): file is File => Boolean(file));
