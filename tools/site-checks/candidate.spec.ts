@@ -1302,6 +1302,43 @@ test("save and apply the viewer's profile font preference", async ({ page }) => 
   await expect(shell).toHaveCSS("--aero-site-font", /Georgia/);
 });
 
+test("mobile chat keeps the composer visible above the keyboard", async ({ page }) => {
+  test.skip(page.viewportSize()!.width > 600);
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgent", { value: "Mozilla/5.0 (Linux; Android 15) Mobile" });
+  });
+  await installFixtures(page, origin);
+  const conversation = { id: "thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 0 };
+  await page.route("**/api/messages/thread", route => route.fulfill({ json: { conversation, items: [], nextCursor: null } }));
+  await page.goto(`${origin}/messages/thread`);
+  const field = page.getByRole("textbox", { name: "Сообщение", exact: true });
+  await expect(field).toBeFocused();
+  await expect(field).toHaveAttribute("inputmode", "none");
+  await field.tap();
+  await expect(field).toHaveAttribute("inputmode", "text");
+  await expect(field).toBeFocused();
+  const bottom = await page.evaluate(() => {
+    const height = innerHeight - 300;
+    const viewport = window.visualViewport!;
+    Object.defineProperty(viewport, "height", { configurable: true, get: () => height });
+    viewport.dispatchEvent(new Event("resize"));
+    return viewport.offsetTop + height;
+  });
+  await page.keyboard.type("Typing above the keyboard");
+  await expect(field).toHaveValue("Typing above the keyboard");
+  await expect.poll(async () => {
+    const box = await field.boundingBox();
+    return box ? box.y + box.height : Infinity;
+  }).toBeLessThan(bottom);
+  await page.evaluate(() => {
+    const viewport = window.visualViewport!;
+    Reflect.deleteProperty(viewport, "height");
+    viewport.dispatchEvent(new Event("resize"));
+  });
+  await expect(page.locator(".chat-thread")).toHaveCSS("--chat-visible-height", "");
+});
+
 test("message composer is focused on opening a conversation and after sending", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -2680,6 +2717,9 @@ test("notification toast and header action reconcile unread rows and badges", as
   test.skip(page.viewportSize()!.width <= 767, "Toasts are desktop only");
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, appearance: { primaryColor: "#c75d28" } },
+  } }));
   const item: NotificationDTO = {
     id: "event", type: "like", actor: posts[0]!.author, postId: "fixture-0", read: false, createdAt,
   };
@@ -2704,7 +2744,9 @@ test("notification toast and header action reconcile unread rows and badges", as
   await expect(bell.locator(".badge")).toHaveText("2");
   await expect(page.locator(".feed-post").first()).toBeVisible();
   await notify({ notification: item, sound: false });
-  await page.locator(".notification-toast").click({ timeout: 2500 });
+  const toast = page.locator(".notification-toast");
+  await expect(toast).toHaveCSS("--aero-color-primary", "#c75d28", { timeout: 2500 });
+  await toast.click({ timeout: 2500 });
   await expect(page).toHaveURL(/\/posts\/fixture-0$/);
   await expect(bell.locator(".badge")).toHaveText("1");
   expect(writes).toEqual([{ items: [{ id: item.id, createdAt }] }]);

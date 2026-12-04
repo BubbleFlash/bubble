@@ -195,6 +195,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     <>
       {children}
       {userId && <NotificationToasts
+        appearance={user?.appearance}
         items={toasts.filter((toast) => toast.userId === userId).map(({ item }) => item)}
         dismiss={dismissToast}
       />}

@@ -76,6 +76,8 @@ function Composer({
   const drop = useImageDrop(images.add, busy);
   const imageInput = useRef<HTMLInputElement>(null);
   const sending = useRef(false);
+  const mobileKeyboard = usesMobileKeyboard();
+  const [keyboardEnabled, setKeyboardEnabled] = useState(!mobileKeyboard);
   useLayoutEffect(() => {
     field.current?.focus({ preventScroll: true });
   }, []);
@@ -165,7 +167,7 @@ function Composer({
     }
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !usesMobileKeyboard()) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !mobileKeyboard) {
       e.preventDefault();
       void submit();
     }
@@ -198,6 +200,19 @@ function Composer({
           ref={field}
           data-route-focus=""
           readOnly={busy}
+          inputMode={keyboardEnabled ? "text" : "none"}
+          onClick={(event) => {
+            if (keyboardEnabled || busy) return;
+            const input = event.currentTarget;
+            const start = input.selectionStart;
+            const end = input.selectionEnd;
+            input.inputMode = "text";
+            setKeyboardEnabled(true);
+            // Some mobile keyboards read inputmode only when focus is established.
+            input.blur();
+            input.focus({ preventScroll: true });
+            input.setSelectionRange(start, end);
+          }}
           value={text}
           onChange={(e) => {
             setText(e.target.value);
@@ -524,6 +539,29 @@ export default function MessagesPage() {
   }, [to, conversations.data, navigate]);
 
   const showThread = Boolean(id) || Boolean(to);
+  const threadRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const thread = threadRef.current;
+    const viewport = window.visualViewport;
+    if (!showThread || !thread || !viewport || !usesMobileKeyboard()) return;
+    const resizeThread = () => {
+      if (viewport.scale > 1.05 || window.innerHeight - viewport.height < 80) {
+        thread.style.removeProperty("--chat-visible-height");
+        return;
+      }
+      const bottom = viewport.offsetTop + viewport.height;
+      const height = Math.max(0, bottom - thread.getBoundingClientRect().top - 12);
+      thread.style.setProperty("--chat-visible-height", `${height}px`);
+    };
+    resizeThread();
+    viewport.addEventListener("resize", resizeThread);
+    viewport.addEventListener("scroll", resizeThread);
+    return () => {
+      viewport.removeEventListener("resize", resizeThread);
+      viewport.removeEventListener("scroll", resizeThread);
+      thread.style.removeProperty("--chat-visible-height");
+    };
+  }, [showThread]);
 
   return (
     <div className={`chat${showThread ? " chat-open" : ""}`}>
@@ -562,7 +600,7 @@ export default function MessagesPage() {
         ))}
       </section>
 
-      <section className="card chat-thread" aria-label="Переписка">
+      <section ref={threadRef} className="card chat-thread" aria-label="Переписка">
         {id ? (
           <Thread id={id} key={id} />
         ) : to && conversations.data ? (

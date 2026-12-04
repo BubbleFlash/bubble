@@ -63,6 +63,20 @@ integration("reposts on isolated MongoDB", () => {
 
   beforeEach(() => vi.restoreAllMocks());
 
+  it("searches ordinary text and hashtags by publication time within the same day", async () => {
+    const older = await Post.create({ author: ids.get("alice"), content: "timestamporder #timestamporder", createdAt: new Date("2026-12-01T10:00:00Z") });
+    const newer = await Post.create({ author: ids.get("alice"), content: "#timestamporder", createdAt: new Date("2026-12-01T10:00:34Z"),
+      _id: new mongoose.Types.ObjectId("000000000000000000000001") });
+    try {
+      for (const q of ["timestamporder", "#timestamporder"]) {
+        const result = await get("alice", "/search/posts").query({ q }).expect(200);
+        expect(result.body.items.map((row: { id: string }) => row.id)).toEqual([newer.id, older.id]);
+      }
+    } finally {
+      await Post.deleteMany({ _id: { $in: [older._id, newer._id] } });
+    }
+  });
+
   afterAll(async () => {
     if (ownsDatabase && mongoose.connection.readyState === 1 && mongoose.connection.name === dbName)
       await mongoose.connection.dropDatabase();

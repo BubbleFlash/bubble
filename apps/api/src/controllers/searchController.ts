@@ -105,13 +105,11 @@ export async function people(req: Request, res: Response) {
   res.json(body);
 }
 
-/** Free-text results are ranked by relevance. A single hashtag is shown newest first. */
+/** Match readable posts by text, then order by the full publication timestamp. */
 export async function posts(req: Request, res: Response) {
   const { q, page } = readQuery(res);
-  const hashtag = /^#[\p{L}\p{N}_][\p{L}\p{M}\p{N}_]*$/u.test(q);
-  const score = { $meta: "textScore" };
-  const rows = (await Post.find({ $text: { $search: q }, ...await readablePostFilter(req.userId) }, hashtag ? undefined : { score })
-    .sort(hashtag ? { createdAt: -1, _id: -1 } : { score })
+  const rows = (await Post.find({ $text: { $search: q }, ...await readablePostFilter(req.userId) })
+    .sort({ createdAt: -1, _id: -1 })
     .skip((page - 1) * SEARCH_PAGE_SIZE)
     .limit(SEARCH_PAGE_SIZE + 1)
     .populate("author", AUTHOR_FIELDS)

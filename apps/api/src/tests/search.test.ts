@@ -160,7 +160,6 @@ describe("GET /api/search/posts", () => {
         { visibility: { $nin: ["private", "friends"] } }, expect.objectContaining({ author: expect.any(String) }),
         { visibility: "friends", author: { $in: [] } },
       ] }),
-      { score: { $meta: "textScore" } },
     );
     expect(res.body.items).toHaveLength(1);
   });
@@ -171,7 +170,7 @@ describe("GET /api/search/posts", () => {
     const find = vi.spyOn(Post, "find").mockReturnValue(query as never);
     const res = await request(app).get("/api/search/posts").query({ q: "#Хэштег", page: 2 }).set(auth);
     expect(res.status).toBe(200);
-    expect(find).toHaveBeenCalledWith(expect.objectContaining({ $text: { $search: "#Хэштег" } }), undefined);
+    expect(find).toHaveBeenCalledWith(expect.objectContaining({ $text: { $search: "#Хэштег" } }));
     expect(query.sort).toHaveBeenCalledWith({ createdAt: -1, _id: -1 });
     expect(query.skip).toHaveBeenCalledWith(20);
     expect(query.limit).toHaveBeenCalledWith(21);
