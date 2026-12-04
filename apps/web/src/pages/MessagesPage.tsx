@@ -269,7 +269,7 @@ function Thread({ id }: { id: string }) {
   const send = useSendMessage(id);
   const markRead = useMarkRead(id);
   const change = useChangeMessage(id);
-  const queryClient = useQueryClient(); // <--- ВОТ СЮДА!
+  const queryClient = useQueryClient();
 
   const muteStorageKey = `bubble_mute_${id}`;
   const [localMutedUntil, setLocalMutedUntil] = useState<string | null>(() => {
@@ -308,7 +308,7 @@ function Thread({ id }: { id: string }) {
       thread.refetch();
       refreshMessageQueries(queryClient, id);
     } catch {
-      // Пока бэкенд не готов, оставляем локальное состояние без всплывающих ошибок
+      //Ошибку запроса не поднимаем, оставляем локальное состояние мьюта
     }
   };
   const [editing, setEditing] = useState<{ id: string; text: string }>();
@@ -317,7 +317,7 @@ function Thread({ id }: { id: string }) {
     onMouseEnter: () => setHoveredMuteIdx(idx),
     onMouseLeave: () => {
       setHoveredMuteIdx(null);
-    },
+    }
   });
   const [muteMenuOpen, setMuteMenuOpen] = useState(false);
   const getMuteItemStyle = (idx: number): React.CSSProperties => {
@@ -449,7 +449,7 @@ function Thread({ id }: { id: string }) {
           onClick={() => setMuteMenuOpen(!muteMenuOpen)}
           title="Настройки уведомлений"
         >
-          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="#0f2942">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="currentColor">
             <path d="M14.08,19.49V18.44q2.08-0.73 3.35-2.5t1.27-3.97T17.42,8.01t-3.35-2.5V4.46q2.48,0.8 4.05,2.86t1.57,4.66t-1.57,4.66t-4.05,2.86ZM4.31,14V10H7.73l3.58-3.58V17.58L7.73,14H4.31Zm9.77,1.31V8.64q0.85,0.55 1.29,1.45T15.81,12t-0.45,1.88t-1.28,1.43ZM10.31,8.85L8.16,11H5.31v2H8.16l2.15,2.15V8.85ZM7.81,12Z" />
           </svg>
         </button>
@@ -672,7 +672,6 @@ export default function MessagesPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const conversations = useConversations();
-  const presence = useRealtime((state) => state.presence);
   const list = conversations.data ?? [];
 
   // "Message @someone" from a profile: reuse the existing conversation when there is one.
@@ -719,20 +718,38 @@ export default function MessagesPage() {
                 <strong>
                   {displayNameOf(c.other)} <PlusBadge plus={c.other.plus} />
                 </strong>
-                {(c.mutedUntil || localStorage.getItem(`bubble_mute_${c.id}`)) && (
-                  <svg
-                    xmlns="http://www.w3.org/2000/svg"
-                    viewBox="0 0 24 24"
-                    height="15px"
-                    width="15px"
-                    fill="#0f2942"
-                    aria-label="Уведомления выключены"
-                    style={{ marginLeft: "auto", marginRight: "2px", flexShrink: 0, alignSelf: "center", transform: "translateY(1px)" }}
-                  >
-                    <path d="M15.4,16L14,14.6L16.6,12L14,9.4L15.4,8L18,10.6L20.6,8L22,9.4L19.4,12L22,14.6L20.6,16L18,13.4L15.4,16ZM3,15V9H7l5-5V20L7,15H3Zm7-6.15L7.85,11H5v2H7.85L10,15.15V8.85ZM7.5,12Z" />
-                  </svg>
-                )}
-                <span className="muted small">{timeAgo(c.lastMessageAt)}</span>
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    marginLeft: "auto",
+                    flexShrink: 0,
+                  }}
+                >
+                  {(c.mutedUntil || localStorage.getItem(`bubble_mute_${c.id}`)) && (
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      viewBox="0 0 24 24"
+                      height="15px"
+                      width="15px"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={1.8}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-label="Уведомления выключены"
+                      style={{ flexShrink: 0, alignSelf: "center", color: "var(--muted, #6b7280)" }}
+                    >
+                      <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                      <path d="M22 9l-6 6" />
+                      <path d="M16 9l6 6" />
+                    </svg>
+                  )}
+                  <span className="muted small" style={{ flexShrink: 0 }}>
+                    {timeAgo(c.lastMessageAt)}
+                  </span>
+                </span>
               </span>
               <span className="convo-last muted">
                 {c.lastMessage
