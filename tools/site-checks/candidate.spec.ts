@@ -1302,7 +1302,7 @@ test("save and apply the viewer's profile font preference", async ({ page }) => 
   await expect(shell).toHaveCSS("--aero-site-font", /Georgia/);
 });
 
-test("mobile chat keeps the composer visible above the keyboard", async ({ page }) => {
+test("mobile chat keeps the composer active above the keyboard through consecutive sends", async ({ page }) => {
   test.skip(page.viewportSize()!.width > 600);
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await page.addInitScript(() => {
@@ -1310,7 +1310,16 @@ test("mobile chat keeps the composer visible above the keyboard", async ({ page 
   });
   await installFixtures(page, origin);
   const conversation = { id: "thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 0 };
-  await page.route("**/api/messages/thread", route => route.fulfill({ json: { conversation, items: [], nextCursor: null } }));
+  const release = Promise.withResolvers<void>();
+  const sent: string[] = [];
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  await page.route("**/api/messages/thread", async route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: { conversation, items: [], nextCursor: null } });
+    const { text } = route.request().postDataJSON();
+    const id = `message-${sent.push(text)}`;
+    await release.promise;
+    return route.fulfill({ status: 201, json: { id, conversationId: "thread", senderId: viewer.id, text, createdAt } });
+  });
   await page.goto(`${origin}/messages/thread`);
   const field = page.getByRole("textbox", { name: "Сообщение", exact: true });
   await expect(field).toBeFocused();
@@ -1331,12 +1340,34 @@ test("mobile chat keeps the composer visible above the keyboard", async ({ page 
     const box = await field.boundingBox();
     return box ? box.y + box.height : Infinity;
   }).toBeLessThan(bottom);
+  await field.evaluate(input => input.addEventListener("blur", () => { input.dataset.focusLost = "true"; }));
+  const send = page.getByRole("button", { name: "Отправить", exact: true });
+  await send.tap();
+  try {
+    await expect.poll(() => sent).toEqual(["Typing above the keyboard"]);
+    await expect(send).toBeDisabled();
+    await expect(field).toBeEditable();
+    await expect(field).toBeFocused();
+    await expect(field).not.toHaveAttribute("data-focus-lost", "true");
+  } finally {
+    release.resolve();
+  }
+  await expect(field).toHaveValue("");
+  await page.keyboard.type("Second message");
+  await send.tap();
+  await expect.poll(() => sent).toEqual(["Typing above the keyboard", "Second message"]);
+  await expect(field).toHaveValue("");
+  await expect(field).toBeFocused();
+  await expect(field).not.toHaveAttribute("data-focus-lost", "true");
+  await expect(field).toHaveAttribute("inputmode", "text");
   await page.evaluate(() => {
     const viewport = window.visualViewport!;
     Reflect.deleteProperty(viewport, "height");
     viewport.dispatchEvent(new Event("resize"));
   });
   await expect(page.locator(".chat-thread")).toHaveCSS("--chat-visible-height", "");
+  await page.getByRole("link", { name: "К списку переписок" }).tap();
+  await expect(field).toHaveCount(0);
 });
 
 test("message composer is focused on opening a conversation and after sending", async ({ page }) => {

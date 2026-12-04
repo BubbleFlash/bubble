@@ -153,7 +153,7 @@ function Composer({
     const value = text.trim();
     if ((!value && !tracks.length && !images.images.length) || busy || images.busy || !images.ready || sending.current || pickerOpen) return;
     sending.current = true;
-    field.current?.focus({ preventScroll: true });
+    if (!mobileKeyboard) field.current?.focus({ preventScroll: true });
     onStopTyping?.();
     try {
       await onSend({ text: value, tracks, imageIds: images.images.map((image) => image.url!), clientMessageId: createId() });
@@ -199,7 +199,7 @@ function Composer({
         <textarea
           ref={field}
           data-route-focus=""
-          readOnly={busy}
+          readOnly={busy && !mobileKeyboard}
           inputMode={keyboardEnabled ? "text" : "none"}
           onClick={(event) => {
             if (keyboardEnabled || busy) return;
@@ -215,6 +215,7 @@ function Composer({
           }}
           value={text}
           onChange={(e) => {
+            if (busy || sending.current) return;
             setText(e.target.value);
             if (e.target.value) onTyping?.();
           }}
@@ -263,7 +264,10 @@ function Composer({
         </div>
         </div>
         </div>
-        <SendButton disabled={busy || images.busy || !images.ready || (!text.trim() && !tracks.length && !images.images.length)} />
+        <SendButton disabled={busy || images.busy || !images.ready || (!text.trim() && !tracks.length && !images.images.length)}
+          onPointerDown={(event) => {
+            if (mobileKeyboard && document.activeElement === field.current) event.preventDefault();
+          }} />
       </div>
       {text.length > MESSAGE_MAX_LENGTH - 200 && (
         <span className="muted small">
