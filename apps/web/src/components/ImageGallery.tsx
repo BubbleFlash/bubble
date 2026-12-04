@@ -1,26 +1,32 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { MouseEvent, PointerEvent, TouchEvent } from "react";
+import type { CSSProperties, MouseEvent, PointerEvent, TouchEvent } from "react";
 import AssetImage from "./AssetImage";
 import { useDialogBackdrop } from "../hooks/useDialogBackdrop";
 import { useNearViewport } from "../hooks/useNearViewport";
 import type { FeedCardState } from "../lib/feedWindow";
-import type { ImageDimensionsByUrl } from "@commune/shared";
+import { imageDimensions, type ImageDimensionsByUrl } from "@commune/shared";
 import { galleryRatio, isGalleryCarousel } from "../lib/galleryGeometry";
 
-function GalleryImage({ src, alt, hidden, ratio, onSettled }: {
-  src: string; alt: string; hidden: boolean; ratio: number; onSettled?: (loaded: boolean) => void;
+function GalleryImage({ src, alt, hidden, ratio, onSettled, onMeasure }: {
+  src: string; alt: string; hidden: boolean; ratio: number; onSettled?: (loaded: boolean) => void; onMeasure?: (ratio: number) => void;
 }) {
-  const [state, setState] = useState<"loading" | "loaded" | "error">("loading");
+  const [image, setImage] = useState<{ state: "loading" | "loaded" | "error"; ratio?: number }>({ state: "loading" });
+  const { state } = image;
   useLayoutEffect(() => {
     if (state !== "loading") onSettled?.(state === "loaded");
   }, [state, onSettled]);
-  return <span className={`gallery-image${state === "loaded" ? "" : " gallery-image--waiting"}`} style={{ aspectRatio: ratio }}>
+  return <span className={`gallery-image${state === "loaded" ? "" : " gallery-image--waiting"}`}
+    style={{ aspectRatio: ratio, "--photo-ratio": image.ratio } as CSSProperties}>
     {state === "loading" && <span className="gallery-image__loading" role="status" aria-label="Загрузка изображения" />}
     {state === "error" && <span className="gallery-image__error">Не удалось загрузить изображение</span>}
     <AssetImage src={src} alt={alt} draggable={false} loading="eager" decoding="async"
       preview="post" sizes="(max-width: 600px) calc(100vw - 70px), (max-width: 1100px) calc(100vw - 64px), 760px"
       fetchPriority={hidden ? "low" : "auto"}
-      onLoad={() => setState("loaded")} onError={() => setState("error")} />
+      onLoad={({ currentTarget: { naturalWidth, naturalHeight } }) => {
+        const naturalRatio = naturalWidth && naturalHeight ? naturalWidth / naturalHeight : undefined;
+        if (naturalRatio) onMeasure?.(naturalRatio);
+        setImage({ state: "loaded", ratio: naturalRatio });
+      }} onError={() => setImage({ state: "error" })} />
   </span>;
 }
 
@@ -31,6 +37,7 @@ export default function ImageGallery({ images, alt, dimensions, mobileCarouselFr
   const [slide, setSlide] = useState(() => Math.max(0, images.indexOf(retained?.slideUrl ?? "")));
   const [readySlide, setReadySlide] = useState<{ index: number; url: string }>();
   const [failedSlide, setFailedSlide] = useState<number>();
+  const [measured, setMeasured] = useState<{ url: string; ratio: number }>();
   const { ref: gallery, near } = useNearViewport<HTMLDivElement>("240px 0px");
   const [mobile, setMobile] = useState(() => window.matchMedia("(max-width: 600px)").matches);
   const [showArrows, setShowArrows] = useState(true);
@@ -75,7 +82,10 @@ export default function ImageGallery({ images, alt, dimensions, mobileCarouselFr
   const visibleSlide = readySlide && images[readySlide.index] === readySlide.url ? readySlide.index : requestedSlide;
   const switching = visibleSlide !== requestedSlide;
   const carousel = isGalleryCarousel(images.length, mobile, mobileCarouselFrom);
-  const ratio = galleryRatio(images[0]!, dimensions);
+  const firstUrl = images[0]!;
+  const single = images.length === 1;
+  const measure = single && !imageDimensions(firstUrl, dimensions);
+  const ratio = measure && measured?.url === firstUrl ? measured.ratio : galleryRatio(firstUrl, dimensions);
   const slides = images.map((url, i) => {
     const distance = Math.abs(i - requestedSlide);
     // Keep the displayed image mounted while loading the requested image and its neighbors.
@@ -83,7 +93,10 @@ export default function ImageGallery({ images, alt, dimensions, mobileCarouselFr
     return <button type="button" className="image-gallery__item" key={`${url}-${i}`}
       hidden={carousel && i !== visibleSlide} onClick={() => setIndex(i)}
       aria-label={`Открыть изображение ${i + 1} из ${images.length}`}>
-      {near ? <GalleryImage src={url} alt={alt} ratio={ratio} hidden={carousel && i !== visibleSlide && i !== requestedSlide} onSettled={carousel && i === requestedSlide ? settleSlide : undefined} /> : <span className="gallery-image gallery-image--waiting" style={{ aspectRatio: ratio }} />}
+      {near ? <GalleryImage src={url} alt={alt} ratio={ratio} hidden={carousel && i !== visibleSlide && i !== requestedSlide}
+        onSettled={carousel && i === requestedSlide ? settleSlide : undefined}
+        onMeasure={measure ? (naturalRatio) => setMeasured({ url, ratio: naturalRatio }) : undefined}
+      /> : <span className="gallery-image gallery-image--waiting" style={{ aspectRatio: ratio }} />}
     </button>;
   });
   const moveSlide = (offset: number) => {
@@ -145,7 +158,8 @@ export default function ImageGallery({ images, alt, dimensions, mobileCarouselFr
       <span className="image-gallery__count" aria-live="polite">{visibleSlide + 1} / {images.length}</span>
       <button type="button" className="image-gallery__zone image-gallery__zone--previous" aria-label="Предыдущее фото" onClick={() => moveSlide(-1)}><span className="image-gallery__arrow" aria-hidden="true">‹</span></button>
       <button type="button" className="image-gallery__zone image-gallery__zone--next" aria-label="Следующее фото" onClick={() => moveSlide(1)}><span className="image-gallery__arrow" aria-hidden="true">›</span></button>
-    </div> : <div ref={gallery} className={`image-gallery image-gallery--${images.length}`}>
+    </div> : <div ref={gallery} className={`image-gallery image-gallery--${images.length}`}
+      style={single ? { "--gallery-ratio": ratio } as CSSProperties : undefined}>
       {slides}
     </div>}
     <dialog ref={dialog} {...backdrop} className={`image-viewer${showArrows ? "" : " image-viewer--idle"}`} aria-label="Просмотр изображения" onClose={() => { clearTimeout(hideTimer.current); setIndex(null); setFullSize(false); }} onPointerMove={(event) => showTemporarily(event.pointerType === "touch")} onKeyDown={(event) => {
