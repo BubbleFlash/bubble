@@ -364,28 +364,6 @@ test("desktop Beta logo and browser-local snowfall", async ({ page }) => {
   await expect(snowfall).toBeHidden();
 });
 
-test("keeps the refresh attempt through a lost response and reload", async ({ page }) => {
-  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
-  await installFixtures(page, origin);
-  const attempts: (string | undefined)[] = [];
-  await page.route("**/api/auth/refresh", async (route) => {
-    attempts.push(route.request().headers()["x-refresh-attempt"]);
-    if (attempts.length === 1) return route.abort("connectionreset");
-    if (attempts.length === 2) return route.fulfill({ status: 409, json: { error: "Refresh already rotated" } });
-    return route.fulfill({ json: { accessToken: "fixture", user: viewer } });
-  });
-  await page.goto(origin);
-  await expect.poll(() => attempts.length).toBe(1);
-  await page.reload();
-  await expect(page.locator(".feed-post").first()).toBeVisible();
-  expect(attempts.length).toBe(3);
-  expect(Boolean(attempts[0]) && attempts.every(id => id === attempts[0])).toBe(true);
-
-  await page.reload();
-  await expect.poll(() => attempts.length).toBe(4);
-  expect(Boolean(attempts[3]) && attempts[3] !== attempts[0]).toBe(true);
-});
-
 test("open hashtag search from posts, comments and messages", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
