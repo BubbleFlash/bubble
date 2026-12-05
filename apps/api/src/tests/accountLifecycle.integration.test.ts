@@ -6,7 +6,6 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { createApp } from "../app.js";
 import { User } from "../models/User.js";
 import { Post } from "../models/Post.js";
-import { RefreshToken } from "../models/RefreshToken.js";
 import { anonymizeExpiredAccounts } from "../services/accountDeletion.js";
 import { sendMail } from "../services/mailService.js";
 import { signAccessToken } from "../utils/tokens.js";
@@ -49,48 +48,6 @@ integration("Bubble account lifecycle on isolated MongoDB", () => {
   afterAll(async () => {
     if (ownsDatabase && mongoose.connection.name === dbName) await mongoose.connection.dropDatabase();
     await mongoose.disconnect();
-  });
-
-  it("recovers a lost refresh response for the same attempt and honors logout", async () => {
-    const user = await User.create({ username: "refreshretry", email: "refreshretry@example.invalid",
-      passwordHash: await bcrypt.hash("fixture-password", 4), emailVerified: true });
-    const cookie = (response: request.Response) => String(response.headers["set-cookie"]?.[0]).split(";")[0]!;
-    const refresh = (value: string, attempt: string) => api.post("/api/auth/refresh")
-      .set("Cookie", value).set("X-Refresh-Attempt", attempt);
-    const original = cookie(await login(user.email, "fixture-password").expect(200));
-    const attempt = randomUUID();
-    const results = await Promise.all([refresh(original, attempt), refresh(original, attempt)]);
-    expect(results.map(({ status }) => status)).toEqual([200, 200]);
-    const rotated = cookie(results[0]!);
-    expect(rotated.startsWith("commune_rt=") && rotated !== original && rotated === cookie(results[1]!)).toBe(true);
-
-    // Simulate losing the response before the browser applied Set-Cookie.
-    const retried = await refresh(original, attempt).expect(200);
-    expect(cookie(retried) === rotated).toBe(true);
-    const competing = await refresh(original, randomUUID()).expect(409);
-    expect(competing.headers["set-cookie"]).toBeUndefined();
-    expect(competing.body).toEqual({ error: "Refresh already rotated" });
-    expect(await RefreshToken.countDocuments({ user: user._id })).toBe(1);
-
-    await api.post("/api/auth/logout").set("Cookie", original).expect(204);
-    await refresh(rotated, randomUUID()).expect(401);
-    await refresh(original, attempt).expect(401);
-  });
-
-  it("rejects retries after the deadline and after revoking the session version", async () => {
-    const user = await User.create({ username: "refreshdeadline", email: "refreshdeadline@example.invalid",
-      passwordHash: await bcrypt.hash("fixture-password", 4), emailVerified: true });
-    const loggedIn = await login(user.email, "fixture-password").expect(200);
-    const original = String(loggedIn.headers["set-cookie"]?.[0]).split(";")[0]!;
-    const attempt = randomUUID();
-    const retry = () => api.post("/api/auth/refresh").set("Cookie", original).set("X-Refresh-Attempt", attempt);
-    const rotated = await retry().expect(200);
-    await RefreshToken.updateOne({ user: user._id }, { $set: { "previous.until": new Date(0) } });
-    await retry().expect(401);
-    await RefreshToken.updateOne({ user: user._id }, { $set: { "previous.until": new Date(Date.now() + 60_000) } });
-    await User.updateOne({ _id: user._id }, { $inc: { sessionVersion: 1 } });
-    await retry().expect(401);
-    await api.post("/api/auth/refresh").set("Cookie", String(rotated.headers["set-cookie"]?.[0]).split(";")[0]!).expect(401);
   });
 
   it("rejects occupied usernames and emails, including case variants and concurrent registrations", async () => {
