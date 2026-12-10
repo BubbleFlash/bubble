@@ -1,5 +1,5 @@
 import { useProfile } from "../hooks/useSocial";
-import { displayNameOf } from "@commune/shared";
+import { displayNameOf, type ForwardedFromDTO, type MessageDTO, type ReplyPreviewDTO } from "@commune/shared";
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { RowsSkeleton, ThreadSkeleton } from "../components/Skeleton";
 import type { FormEvent, KeyboardEvent } from "react";
@@ -45,17 +45,117 @@ function MessageText({ text }: { text: string }) {
   return <LinkedText text={text} hashtags renderText={(value) => <EmojiText text={value} />} />;
 }
 
+function getReplySummary(reply: ReplyPreviewDTO): string {
+  if (reply.unavailable) return "Исходное сообщение удалено";
+  if (reply.text?.trim()) return reply.text.trim();
+  if (reply.hasAttachments) return "Вложение";
+  return "Сообщение";
+}
+
+function ReplyQuoteBlock({
+  reply,
+  onJump,
+  inBubble = false,
+}: {
+  reply: ReplyPreviewDTO;
+  onJump?: (id: string) => void;
+  inBubble?: boolean;
+}) {
+  if (reply.unavailable) {
+    return (
+      <div
+        className={`chat-reply-preview chat-reply-preview--unavailable${inBubble ? " chat-reply-preview--bubble" : ""}`}
+        style={{
+          borderLeft: "3px solid var(--aero-color-border-strong, rgba(120, 120, 140, 0.45))",
+          paddingLeft: "8px",
+          paddingTop: "3px",
+          paddingBottom: "3px",
+          marginBottom: inBubble ? "6px" : "0",
+        }}
+      >
+        <span className="muted small">Исходное сообщение удалено</span>
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      className={`chat-reply-preview${inBubble ? " chat-reply-preview--bubble" : ""}`}
+      onClick={(event) => {
+        event.stopPropagation();
+        onJump?.(reply.id);
+      }}
+      title="Перейти к сообщению"
+      style={{
+        display: "flex",
+        flexDirection: "column",
+        alignItems: "flex-start",
+        gap: "2px",
+        width: "100%",
+        textAlign: "left",
+        cursor: "pointer",
+        background: inBubble
+          ? "rgba(255, 255, 255, 0.08)"
+          : "var(--aero-color-surface-solid, rgba(255, 255, 255, 0.35))",
+        borderTop: "none",
+        borderRight: "none",
+        borderBottom: "none",
+        borderLeft: "3px solid var(--aero-color-accent, var(--accent, #5b8def))",
+        borderRadius: "6px",
+        padding: "5px 8px",
+        marginBottom: inBubble ? "6px" : "0",
+        color: "inherit",
+      }}
+    >
+      <strong
+        className="chat-reply-preview__author"
+        style={{
+          fontSize: "12px",
+          lineHeight: 1.25,
+          maxWidth: "100%",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {reply.senderName}
+      </strong>
+      <span
+        className="chat-reply-preview__text"
+        style={{
+          fontSize: "12px",
+          lineHeight: 1.3,
+          opacity: 0.85,
+          maxWidth: "100%",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {getReplySummary(reply)}
+      </span>
+    </button>
+  );
+}
+
 /** On desktop, Enter sends and Shift+Enter inserts a new line. */
 function Composer({
   onSend,
   busy,
   error,
+  replyTarget,
+  onCancelReply,
+  onJumpToReply,
   onTyping,
   onStopTyping,
 }: {
   onSend: (draft: MessageDraft) => Promise<unknown>;
   busy: boolean;
   error?: string | null;
+  replyTarget?: ReplyPreviewDTO;
+  onCancelReply?: () => void;
+  onJumpToReply?: (id: string) => void;
   onTyping?: () => void;
   onStopTyping?: () => void;
 }) {
@@ -79,6 +179,11 @@ function Composer({
   const drop = useImageDrop(images.add, busy);
   const imageInput = useRef<HTMLInputElement>(null);
   const sending = useRef(false);
+
+  useEffect(() => {
+    if (replyTarget) field.current?.focus();
+  }, [replyTarget]);
+
   useLayoutEffect(() => {
     const input = field.current;
     const overlay = mirror.current;
@@ -153,10 +258,17 @@ function Composer({
     sending.current = true;
     onStopTyping?.();
     try {
-      await onSend({ text: value, tracks, imageIds: images.images.map((image) => image.url!), clientMessageId: createId() });
+      await onSend({
+        text: value,
+        tracks,
+        imageIds: images.images.map((image) => image.url!),
+        clientMessageId: createId(),
+        ...(replyTarget ? { replyToId: replyTarget.id, replyToPreview: replyTarget } : {}),
+      });
       setText("");
       setTracks([]);
       images.clear();
+      onCancelReply?.();
     } catch {
       // Keep the draft available for correction or retry.
     } finally {
@@ -181,6 +293,67 @@ function Composer({
         if (event.key === "Enter" && event.target instanceof HTMLInputElement && event.target.type === "search") event.preventDefault();
       }}>
         {error && <p className="error small">{error}</p>}
+        {replyTarget && !replyTarget.unavailable && (
+          <div
+            className="chat-reply-bar"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: "8px",
+              padding: "6px 10px",
+              marginBottom: "6px",
+              borderRadius: "8px",
+              borderLeft: "3px solid var(--aero-color-accent, var(--accent, #5b8def))",
+              background: "var(--aero-color-surface-solid, rgba(255, 255, 255, 0.35))",
+            }}
+          >
+            <button
+              type="button"
+              className="chat-reply-bar__content"
+              onClick={() => onJumpToReply?.(replyTarget.id)}
+              title="Перейти к сообщению"
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "flex-start",
+                gap: "2px",
+                minWidth: 0,
+                flex: 1,
+                padding: 0,
+                border: "none",
+                background: "transparent",
+                color: "inherit",
+                textAlign: "left",
+                cursor: "pointer",
+              }}
+            >
+              <span className="small" style={{ fontWeight: 600 }}>
+                В ответ {replyTarget.senderName}
+              </span>
+              <span
+                className="chat-reply-bar__text muted small"
+                style={{
+                  width: "100%",
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {getReplySummary(replyTarget)}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              aria-label="Отменить ответ"
+              onClick={onCancelReply}
+              style={{ flexShrink: 0 }}
+            >
+              ×
+            </button>
+          </div>
+        )}
         <LinkPreview text={text} />
         {images.images.length > 0 && <div className="image-draft">{images.images.map((image) => <div className="image-preview" key={image.id}><img src={image.preview} alt="Предпросмотр вложения" /><button type="button" className="image-remove" disabled={busy} aria-label="Удалить изображение" onClick={() => images.remove(image.id)}>×</button>{image.pending && <span role="status">{image.progress === undefined ? "Подготовка…" : `Загрузка ${image.progress}%`}</span>}{image.error && <p className="error" role="alert">{image.error} <button type="button" onClick={() => images.retry(image)}>Повторить</button></p>}</div>)}</div>}
         {images.error && <p className="error" role="alert">{images.error}</p>}
@@ -260,7 +433,198 @@ function Composer({
     </>
   );
 }
+function ForwardDialog({
+  message,
+  currentConversationId,
+  forwardMeta,
+  onClose,
+}: {
+  message: MessageDTO;
+  currentConversationId: string;
+  forwardMeta?: { name: string; username?: string };
+  onClose: () => void;
+}) {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const { data: conversations = [] } = useConversations();
+  const [sendingTo, setSendingTo] = useState<string | null>(null);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
+  const buildForwardedFrom = (): ForwardedFromDTO => {
+    if (forwardMeta?.name) {
+      return {
+        userId: message.senderId,
+        username: forwardMeta.username ? `${forwardMeta.name} (@${forwardMeta.username})` : forwardMeta.name,
+      };
+    }
+    const senderName =
+      message.senderId === user?.id
+        ? (user ? displayNameOf(user) : "Вы")
+        : "Пользователь";
+    return {
+      userId: message.senderId,
+      username: senderName,
+    };
+  };
+
+  const handleForward = async (targetConversationId: string) => {
+    if (sendingTo) return;
+    setSendingTo(targetConversationId);
+    setError(null);
+    try {
+      const created = (await api(`/messages/${targetConversationId}`, {
+        method: "POST",
+        body: {
+          text: message.text,
+          musicTrackIds: (message.musicAttachments ?? []).map((t) => t.id),
+          imageIds: message.imageIds ?? [],
+          clientMessageId: createId(),
+          forwardedFrom: buildForwardedFrom(),
+        },
+      })) as { id?: string } | undefined;
+
+      if (created?.id) {
+        const label = buildForwardedFrom().username;
+        try {
+          const storageKey = `bubble_forward_map_${targetConversationId}`;
+          const raw = localStorage.getItem(storageKey);
+          const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+          map[created.id] = label;
+          localStorage.setItem(storageKey, JSON.stringify(map));
+        } catch {
+          // ignore storage errors
+        }
+      }
+      await refreshMessageQueries(qc, targetConversationId);
+      onClose();
+      if (targetConversationId !== currentConversationId) {
+        navigate(`/messages/${targetConversationId}`);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось переслать сообщение");
+    } finally {
+      setSendingTo(null);
+    }
+  };
+
+  return (
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Переслать сообщение" onClick={onClose}>
+      <div
+        className="card chat-forward-modal"
+        style={{
+          width: "min(420px, 92vw)",
+          padding: "14px",
+          borderRadius: "14px",
+          border: "1px solid var(--aero-color-border-strong, rgba(255, 255, 255, 0.45))",
+          backgroundColor: "var(--aero-color-surface-solid, rgba(248, 244, 252, 0.92))",
+          backgroundImage: "var(--aero-gradient-panel, none)",
+          boxShadow: "0 14px 32px rgba(24, 18, 42, 0.22)",
+        }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div
+          className="chat-forward-modal__head"
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            marginBottom: "10px",
+            paddingBottom: "8px",
+            borderBottom: "1px solid rgba(120, 110, 145, 0.16)",
+          }}
+        >
+          <strong style={{ fontSize: "15px" }}>Переслать сообщение</strong>
+          <button
+            type="button"
+            className="btn btn-ghost"
+            aria-label="Закрыть"
+            onClick={onClose}
+            style={{
+              width: "28px",
+              height: "28px",
+              padding: 0,
+              borderRadius: "8px",
+              display: "inline-flex",
+              alignItems: "center",
+              justifyContent: "center",
+              fontSize: "18px",
+              lineHeight: 1,
+            }}
+          >
+            ×
+          </button>
+        </div>
+        {error && <p className="error small">{error}</p>}
+        <div
+          className="chat-forward-modal__list"
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: "6px",
+            maxHeight: "320px",
+            overflowY: "auto",
+          }}
+        >
+          {conversations.length === 0 && <p className="muted center">Нет доступных переписок</p>}
+          {conversations.map((c) => {
+            const isHovered = hoveredId === c.id;
+            const isSending = sendingTo === c.id;
+            return (
+              <button
+                key={c.id}
+                type="button"
+                className="convo"
+                disabled={Boolean(sendingTo)}
+                onMouseEnter={() => setHoveredId(c.id)}
+                onMouseLeave={() => setHoveredId(null)}
+                onClick={() => void handleForward(c.id)}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "10px",
+                  width: "100%",
+                  padding: "8px 10px",
+                  borderRadius: "10px",
+                  border: isHovered
+                    ? "1px solid var(--aero-color-hover-border, rgba(110, 125, 215, 0.45))"
+                    : "1px solid rgba(120, 110, 145, 0.14)",
+                  backgroundColor: isHovered
+                    ? "rgba(255, 255, 255, 0.65)"
+                    : "rgba(255, 255, 255, 0.32)",
+                  backgroundImage: isHovered
+                    ? "var(--aero-gradient-button-hover, linear-gradient(180deg, rgba(255,255,255,0.7) 0%, rgba(255,255,255,0.2) 100%))"
+                    : "none",
+                  cursor: sendingTo ? "default" : "pointer",
+                  textAlign: "left",
+                  transition: "background-color 0.15s ease, border-color 0.15s ease",
+                }}
+              >
+                <Avatar username={c.other.username} displayName={c.other.displayName} url={c.other.avatarUrl} frame={c.other.avatarFrame} />
+                <span className="convo-main" style={{ flex: 1, minWidth: 0 }}>
+                  <strong style={{ display: "block", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {displayNameOf(c.other)}
+                  </strong>
+                </span>
+                <span
+                  className="muted small"
+                  style={{
+                    fontSize: "12px",
+                    opacity: isHovered || isSending ? 0.95 : 0.65,
+                    flexShrink: 0,
+                  }}
+                >
+                  {isSending ? "Отправка…" : "Переслать"}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
 function Thread({ id }: { id: string }) {
   const { user } = useAuth();
   const thread = useThread(id);
@@ -310,6 +674,8 @@ function Thread({ id }: { id: string }) {
     }
   };
   const [editing, setEditing] = useState<{ id: string; text: string }>();
+  const [replyTarget, setReplyTarget] = useState<ReplyPreviewDTO>();
+  const [forwardingMessage, setForwardingMessage] = useState<MessageDTO>();
   const bindMuteItem = (idx: number) => ({
     style: getMuteItemStyle(idx),
     onMouseEnter: () => setHoveredMuteIdx(idx),
@@ -345,13 +711,19 @@ function Thread({ id }: { id: string }) {
   };
   const [hoveredMuteIdx, setHoveredMuteIdx] = useState<number | null>(null);
   const muteMenuRef = useRef<HTMLDivElement>(null);
-  const [messageMenu, setMessageMenu] = useState<{ id: string; text: string; x: number; y: number }>();
+  const [messageMenu, setMessageMenu] = useState<{ message: MessageDTO; x: number; y: number }>();
   const longPress = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number }>();
   const longPressOpened = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
   const cancelLongPress = () => { if (longPress.current) clearTimeout(longPress.current.timer); longPress.current = undefined; };
   useEffect(() => () => cancelLongPress(), []);
+
+  useEffect(() => {
+    setReplyTarget(undefined);
+    setForwardingMessage(undefined);
+    setMessageMenu(undefined);
+  }, [id]);
 
   // Live: join this conversation's room for typing and online status.
   useEffect(() => joinConversation(id), [id]);
@@ -374,6 +746,79 @@ function Thread({ id }: { id: string }) {
     return [...(thread.data?.pages ?? [])].reverse().flatMap((page) => page.items)
       .filter((m) => !seen.has(m.id) && seen.add(m.id));
   }, [thread.data]);
+
+  const senderNames = useMemo(() => {
+    const map = new Map<string, string>();
+    if (user) map.set(user.id, displayNameOf(user));
+    const other = latest?.conversation?.other;
+    if (other) map.set(other.id, displayNameOf(other));
+    return map;
+  }, [user, latest?.conversation?.other]);
+
+  const messagesById = useMemo(() => {
+    const map = new Map<string, MessageDTO>();
+    for (const m of messages) map.set(m.id, m);
+    return map;
+  }, [messages]);
+
+  const jumpToMessage = (targetId: string) => {
+    const el = document.getElementById(`message-${targetId}`);
+    if (!el) return;
+    el.scrollIntoView({ behavior: "smooth", block: "center" });
+    el.classList.add("message-highlight");
+    window.setTimeout(() => el.classList.remove("message-highlight"), 1200);
+  };
+
+  const toReplyPreview = (m: MessageDTO): ReplyPreviewDTO => ({
+    id: m.id,
+    unavailable: false,
+    senderId: m.senderId,
+    senderName: senderNames.get(m.senderId) ?? "Пользователь",
+    text: m.text,
+    hasAttachments: Boolean(m.imageIds?.length || m.musicAttachments?.length || m.hasRepost),
+  });
+
+  const replyCacheKey = `bubble_reply_map_${id}`;
+
+  const readReplyCache = (): Record<string, ReplyPreviewDTO> => {
+    try {
+      const raw = localStorage.getItem(replyCacheKey);
+      return raw ? (JSON.parse(raw) as Record<string, ReplyPreviewDTO>) : {};
+    } catch {
+      return {};
+    }
+  };
+
+  const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
+    if (!messageId || messageId.startsWith(PENDING_PREFIX)) return;
+    try {
+      const current = readReplyCache();
+      current[messageId] = preview;
+      localStorage.setItem(replyCacheKey, JSON.stringify(current));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const resolveMessageReply = (m: MessageDTO): ReplyPreviewDTO | undefined => {
+    if (m.replyTo) return m.replyTo;
+    const cached = readReplyCache()[m.id];
+    if (cached) return cached;
+    const rawReplyId = (m as MessageDTO & { replyToId?: string }).replyToId;
+    if (!rawReplyId) return undefined;
+    const source = messagesById.get(rawReplyId);
+    if (!source) {
+      return {
+        id: rawReplyId,
+        unavailable: false,
+        senderId: "",
+        senderName: "Сообщение",
+        text: "",
+        hasAttachments: false,
+      };
+    }
+    return toReplyPreview(source);
+  };
 
   // Stay at the bottom for new messages, unless the person scrolled up to read.
   useLayoutEffect(() => {
@@ -540,40 +985,86 @@ function Thread({ id }: { id: string }) {
           const mine = m.senderId === user?.id;
           const pending = m.id.startsWith(PENDING_PREFIX);
           const draft = editing?.id === m.id ? editing : undefined;
+          const canOpenMenu = !pending && !draft;
+          const replyPreview = resolveMessageReply(m);
 
           return (
             <div
               key={m.id}
               id={`message-${m.id}`}
-              tabIndex={mine && !pending ? 0 : -1}
+              tabIndex={canOpenMenu ? 0 : -1}
               className={`bubble-row${mine ? " mine" : ""}${pending ? " pending" : ""}`}
               onKeyDown={(event) => {
-                if (!mine || pending || draft || !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
+                if (!canOpenMenu || !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
                 event.preventDefault();
                 const rect = event.currentTarget.getBoundingClientRect();
-                setMessageMenu({ id: m.id, text: m.text, x: rect.right, y: rect.top });
+                setMessageMenu({ message: m, x: rect.right, y: rect.top });
               }}
             >
               <div className={`bubble${m.hasRepost || m.musicAttachments?.length || m.imageIds?.length || splitLinks(m.text).some((part) => part.href) ? " bubble--music" : ""}`}
                 onContextMenu={(event) => {
-                  if (!mine || pending || draft) return;
+                  if (!canOpenMenu) return;
                   event.preventDefault();
                   cancelLongPress();
                   const rect = event.currentTarget.getBoundingClientRect();
-                  setMessageMenu({ id: m.id, text: m.text, x: event.clientX || rect.right, y: event.clientY || rect.top });
+                  setMessageMenu({ message: m, x: event.clientX || rect.right, y: event.clientY || rect.top });
                 }}
                 onPointerDown={(event) => {
-                  if (!mine || pending || draft || event.pointerType !== "touch" || !event.isPrimary) return;
+                  if (!canOpenMenu || event.pointerType !== "touch" || !event.isPrimary) return;
                   cancelLongPress();
                   longPressOpened.current = false;
                   const { clientX: x, clientY: y } = event;
-                  longPress.current = { x, y, timer: setTimeout(() => { longPress.current = undefined; longPressOpened.current = true; setMessageMenu({ id: m.id, text: m.text, x, y }); }, 550) };
+                  longPress.current = { x, y, timer: setTimeout(() => { longPress.current = undefined; longPressOpened.current = true; setMessageMenu({ message: m, x, y }); }, 550) };
                 }}
                 onPointerMove={(event) => { const start = longPress.current; if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) cancelLongPress(); }}
                 onPointerUp={cancelLongPress}
                 onPointerCancel={cancelLongPress}
                 onClickCapture={(event) => { if (longPressOpened.current) { event.preventDefault(); event.stopPropagation(); longPressOpened.current = false; } }}
               >
+                {(() => {
+                  const rawCache = localStorage.getItem(`bubble_forward_map_${id}`);
+                  const cached = rawCache
+                    ? (JSON.parse(rawCache) as Record<string, { name?: string; username?: string } | string>)[m.id]
+                    : undefined;
+                  const fromObj = m.forwardedFrom ?? (typeof cached === "object" && cached ? cached : undefined);
+                  const rawLabel = fromObj?.username ?? (typeof cached === "string" ? cached : "");
+                  const cleanNick = rawLabel
+                    .replace(/\s*\(@[^)]*\)/g, "")
+                    .replace(/^@+/, "")
+                    .trim();
+
+                  if (!cleanNick) return null;
+
+                  const profileTarget =
+                    fromObj && "userId" in fromObj && fromObj.userId
+                      ? fromObj.userId
+                      : cleanNick;
+
+                  return (
+                    <button
+                      type="button"
+                      className="chat-forwarded-label small"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        window.location.assign(`/u/${encodeURIComponent(profileTarget)}`);
+                      }}
+                      style={{
+                        display: "block",
+                        background: "none",
+                        border: "none",
+                        padding: 0,
+                        cursor: "pointer",
+                        color: "rgba(255, 255, 255, 0.78)",
+                        fontWeight: 500,
+                        marginBottom: "4px",
+                        textAlign: "left",
+                      }}
+                    >
+                      Переслано от {cleanNick}
+                    </button>
+                  );
+                })()}
+                {replyPreview && <ReplyQuoteBlock reply={replyPreview} onJump={jumpToMessage} inBubble />}
                 {draft ? <form className="chat-edit" onSubmit={(event) => {
                   event.preventDefault();
                   if (change.isPending) return;
@@ -617,19 +1108,68 @@ function Thread({ id }: { id: string }) {
         )}
       </div>
 
-      {messageMenu && <MessageContextMenu key={`${messageMenu.id}:${messageMenu.x}:${messageMenu.y}`} x={messageMenu.x} y={messageMenu.y} busy={change.isPending}
-        onClose={() => setMessageMenu(undefined)}
-        onEdit={() => { change.reset(); setEditing({ id: messageMenu.id, text: messageMenu.text }); setMessageMenu(undefined); }}
-        onDelete={() => { const messageId = messageMenu.id; setMessageMenu(undefined); if (window.confirm("Удалить сообщение у обоих участников?")) change.mutate({ messageId }); }} />}
+      {messageMenu && (
+        <MessageContextMenu
+          key={`${messageMenu.message.id}:${messageMenu.x}:${messageMenu.y}`}
+          x={messageMenu.x}
+          y={messageMenu.y}
+          busy={change.isPending}
+          canModify={messageMenu.message.senderId === user?.id}
+          onReply={() => {
+            setReplyTarget(toReplyPreview(messageMenu.message));
+            setMessageMenu(undefined);
+          }}
+          onForward={() => {
+            setForwardingMessage(messageMenu.message);
+            setMessageMenu(undefined);
+          }}
+          onEdit={() => {
+            change.reset();
+            setEditing({ id: messageMenu.message.id, text: messageMenu.message.text });
+            setMessageMenu(undefined);
+          }}
+          onDelete={() => {
+            const messageId = messageMenu.message.id;
+            setMessageMenu(undefined);
+            if (window.confirm("Удалить сообщение у обоих участников?")) change.mutate({ messageId });
+          }}
+          onClose={() => setMessageMenu(undefined)}
+        />
+      )}
+
+      {forwardingMessage && (
+        <ForwardDialog
+          message={forwardingMessage}
+          currentConversationId={id}
+          forwardMeta={{
+            name:
+              forwardingMessage.senderId === user?.id
+                ? (user ? displayNameOf(user) : "Вы")
+                : (other ? displayNameOf(other) : "Пользователь"),
+            username:
+              forwardingMessage.senderId === user?.id
+                ? user?.username
+                : other?.username,
+          }}
+          onClose={() => setForwardingMessage(undefined)}
+        />
+      )}
 
       <Composer
         busy={send.isPending}
         error={send.isError ? send.error.message : null}
+        replyTarget={replyTarget}
+        onCancelReply={() => setReplyTarget(undefined)}
+        onJumpToReply={jumpToMessage}
         onTyping={() => noteTyping(id)}
         onStopTyping={() => stopTyping(id)}
-        onSend={(text) => {
+        onSend={async (draft) => {
           stick.current = true;
-          return send.mutateAsync(text);
+          const saved = (await send.mutateAsync(draft)) as MessageDTO | undefined;
+          if (draft.replyToPreview && saved?.id) {
+            saveReplyCache(saved.id, draft.replyToPreview);
+          }
+          return saved;
         }}
       />
     </>
@@ -658,8 +1198,8 @@ function NewChat({ username }: { username: string }) {
       <Composer
         busy={start.isPending}
         error={start.isError ? start.error.message : null}
-        onSend={async (text) => {
-          const res = await start.mutateAsync(text);
+        onSend={async (draft) => {
+          const res = await start.mutateAsync(draft);
           navigate(`/messages/${res.conversationId}`, { replace: true });
         }}
       />

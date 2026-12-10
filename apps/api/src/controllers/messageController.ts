@@ -1,7 +1,7 @@
 import { accountRestriction } from "../services/restrictions.js";
 import type { Request, Response } from "express";
 import mongoose from "mongoose";
-import type { AvatarFrame, ConversationDTO, MessageDTO, MessagePage, RepostSource, SendMessageInput } from "@commune/shared";
+import type { AvatarFrame,  ConversationDTO,ForwardedFromDTO,MessageDTO,MessagePage, ReplyPreviewDTO, RepostSource,SendMessageInput,} from "@commune/shared";
 import { Conversation } from "../models/Conversation.js";
 import { Message } from "../models/Message.js";
 import { MessageImage } from "../models/MessageImage.js";
@@ -48,6 +48,8 @@ interface LeanMessage {
   clientMessageId?: string;
   imageIds?: unknown[];
   repost?: { post: mongoose.Types.ObjectId; comment?: mongoose.Types.ObjectId };
+  replyTo?: mongoose.Types.ObjectId | unknown;
+  forwardedFrom?: ForwardedFromDTO;
   createdAt: Date;
   editedAt?: Date;
 }
@@ -60,7 +62,61 @@ function messageText(message: { text: string; imageIds?: unknown[]; repost?: unk
   return message.text || (message.repost ? "Репост" : message.imageIds?.length ? "Фото" : "Музыка");
 }
 
-function toMessageDTO(m: LeanMessage, musicAttachments: MessageDTO["musicAttachments"] = [], repost?: MessageDTO["repost"]): MessageDTO {
+async function presentReplies(rows: LeanMessage[]) {
+  const replyIds = Array.from(
+    new Set(
+      rows
+        .map((row) => (row.replyTo ? str(row.replyTo) : ""))
+        .filter((id): id is string => Boolean(id) && mongoose.isValidObjectId(id)),
+    ),
+  );
+  const result = new Map<string, ReplyPreviewDTO>();
+  if (!replyIds.length) return result;
+
+  const originals = (await Message.find({ _id: { $in: replyIds } })
+    .select("_id sender text imageIds musicTrackIds repost")
+    .lean()) as unknown as Array<{
+    _id: unknown;
+    sender: unknown;
+    text: string;
+    imageIds?: unknown[];
+    musicTrackIds?: unknown[];
+    repost?: unknown;
+  }>;
+
+  const byId = new Map(originals.map((orig) => [str(orig._id), orig]));
+  const senderIds = Array.from(new Set(originals.map((orig) => str(orig.sender))));
+  const users = (await User.find({ _id: { $in: senderIds } })
+    .select("username displayName")
+    .lean()) as unknown as Array<{ _id: unknown; username: string; displayName?: string | null }>;
+  const senderNames = new Map(users.map((u) => [str(u._id), u.displayName || u.username]));
+
+  for (const id of replyIds) {
+    const orig = byId.get(id);
+    if (!orig) {
+      result.set(id, { id, unavailable: true });
+      continue;
+    }
+    const senderId = str(orig.sender);
+    result.set(id, {
+      id,
+      unavailable: false,
+      senderId,
+      senderName: senderNames.get(senderId) ?? "Пользователь",
+      text: orig.text,
+      hasAttachments: Boolean(orig.imageIds?.length || orig.musicTrackIds?.length || orig.repost),
+    });
+  }
+
+  return result;
+}
+
+function toMessageDTO(
+  m: LeanMessage,
+  musicAttachments: MessageDTO["musicAttachments"] = [],
+  repost?: MessageDTO["repost"],
+  replyTo?: MessageDTO["replyTo"],
+): MessageDTO {
   return {
     id: str(m._id),
     conversationId: str(m.conversation),
@@ -69,6 +125,8 @@ function toMessageDTO(m: LeanMessage, musicAttachments: MessageDTO["musicAttachm
     musicAttachments,
     imageIds: (m.imageIds ?? []).map(str),
     ...(m.repost ? { hasRepost: true, repost } : {}),
+    ...(replyTo ? { replyTo } : {}),
+    ...(m.forwardedFrom ? { forwardedFrom: m.forwardedFrom } : {}),
     ...(m.clientMessageId ? { clientMessageId: m.clientMessageId } : {}),
     createdAt: m.createdAt.toISOString(),
     ...(m.editedAt ? { editedAt: m.editedAt.toISOString() } : {}),
@@ -132,10 +190,28 @@ async function notifyByPush(convoId: string, me: string, otherId: string, text: 
 }
 
 async function saveMessage(convoId: string, me: string, otherId: string, input: SendMessageInput, source?: ValidatedRepostSource) {
-  const { text, musicTrackIds = [], clientMessageId, imageIds = [], repost } = input;
+  const { text, musicTrackIds = [], clientMessageId, imageIds = [], repost, replyToId, forwardedFrom } = input;
+  let validReplyToId: mongoose.Types.ObjectId | undefined;
+  if (replyToId) {
+    const targetReply = await Message.findOne({ _id: replyToId, conversation: convoId }).select("_id").lean();
+    if (!targetReply) throw badRequest("Reply target not found in this conversation");
+    validReplyToId = targetReply._id as mongoose.Types.ObjectId;
+  }
+
   const post = source?.post;
   const repostAncestors = post ? [...(post.repostAncestors ?? []), post._id] : undefined;
-  const message = await Message.create({ conversation: convoId, sender: me, text, musicTrackIds, clientMessageId, imageIds, repost, repostAncestors });
+  const message = await Message.create({
+    conversation: convoId,
+    sender: me,
+    text,
+    musicTrackIds,
+    clientMessageId,
+    imageIds,
+    repost,
+    repostAncestors,
+    ...(validReplyToId ? { replyTo: validReplyToId } : {}),
+    ...(forwardedFrom ? { forwardedFrom } : {}),
+  });
   const summary = messageText({ text, repost, imageIds });
   await Conversation.updateOne(
     { _id: convoId },
@@ -145,9 +221,14 @@ async function saveMessage(convoId: string, me: string, otherId: string, input: 
     },
   );
   const row = message.toObject() as unknown as LeanMessage;
-  const music = await loadPostMusic([row]);
+  const [music, replyMap, [repostPreview]] = await Promise.all([
+    loadPostMusic([row]),
+    presentReplies([row]),
+    presentReposts([row.repost], me),
+  ]);
+  const replyTo = row.replyTo ? replyMap.get(str(row.replyTo)) : undefined;
   // Live events carry no repost preview. Each participant fetches their own accessible version.
-  const dto = toMessageDTO(row, music.get(str(row._id)) ?? []);
+  const dto = toMessageDTO(row, music.get(str(row._id)) ?? [], undefined, replyTo);
   // Live delivery to the recipient, and to the sender's other tabs and devices.
   // Проверяем, не отключены ли уведомления у получателя
   const convoDoc = await Conversation.findById(convoId).select("mutedUntil").lean();
@@ -156,10 +237,9 @@ async function saveMessage(convoId: string, me: string, otherId: string, input: 
 
   // Если уведомления отключены, не отправляем пуш
   const pushPromise = isMuted ? Promise.resolve() : notifyByPush(convoId, me, otherId, summary);
-  const [, , [repostPreview]] = await Promise.all([
+  await Promise.all([
     emitToUsers([me, otherId], "message:new", { message: dto }),
     pushPromise,
-    presentReposts([row.repost], me),
     source && notifyRepost(source, me),
   ]);
   return { ...dto, ...(repostPreview ? { repost: repostPreview } : {}) };
@@ -261,12 +341,13 @@ export async function getMessages(req: Request, res: Response) {
     .select(USER_FIELDS)
     .lean()) as unknown as LeanUser | null;
   page.reverse(); // oldest first for display
-  const [music, reposts] = await Promise.all([
+  const [music, reposts, replies] = await Promise.all([
     loadPostMusic(page),
     presentReposts(page.map((row) => row.repost), me),
+    presentReplies(page),
   ]);
   const result: MessagePage & { conversation?: ConversationDTO } = {
-    items: page.map((row, index) => toMessageDTO(row, music.get(str(row._id)) ?? [], reposts[index])),
+    items: page.map((row, index) => toMessageDTO(row, music.get(str(row._id)) ?? [], reposts[index], replies.get(str(row._id)))),
     nextCursor,
   };
   if (!cursor && other) {
