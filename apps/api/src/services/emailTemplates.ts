@@ -15,7 +15,7 @@ function bubbleMail(to: string, { title, paragraphs, action, note }: Content): M
   const url = action && new URL(action.href);
   const href = url && ["https:", "http:"].includes(url.protocol) ? escapeHtml(url.href) : undefined;
   const subject = `Bubble · ${title}`;
-  const logo = escapeHtml(new URL("/bubble-logo-v3.png", process.env.CLIENT_ORIGIN || url?.origin || "http://localhost:5173").href);
+  const logo = escapeHtml(new URL("/icons/icon-192-holiday.png", process.env.CLIENT_ORIGIN || url?.origin || "http://localhost:5173").href);
   const brandFont = escapeHtml(new URL("/fonts/Coiny-Regular.ttf", process.env.CLIENT_ORIGIN || url?.origin || "http://localhost:5173").href);
   const text = [title, ...paragraphs, ...(action && href ? [`${action.label}: ${url!.href}`] : []), note, "Команда Bubble"]
     .filter(Boolean).join("\n\n");

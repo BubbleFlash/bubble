@@ -92,8 +92,8 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onOpenGam
       <header className={`header${user && !minimal ? " header-user" : ""}`}>
         <Link to="/" className="brand" aria-label="На главную Bubble">
           <picture className="header-logo">
-            <source media="(max-width: 1100px)" srcSet="/bubble-header-mobile.png" />
-            <img src="/bubble-header-beta.webp" width="384" height="174" alt="" />
+            <source media="(max-width: 1100px)" srcSet="/icons/icon-192-holiday.png" />
+            <img src="/bubble-header-beta-holiday.webp" width="384" height="174" alt="" />
           </picture>
         </Link>
 
