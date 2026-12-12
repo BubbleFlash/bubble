@@ -1,7 +1,7 @@
 /** Bubble's square logo, shared by the header and other brand placements. */
 export function BrandMark({ size = 32 }: { size?: number }) {
   return (
-    <img src="/bubble-logo-v3.png" alt="" width={size} height={size} style={{ objectFit: "contain" }} />
+    <img src="/icons/icon-192-holiday.png" alt="" width={size} height={size} style={{ objectFit: "contain" }} />
   );
 }
 

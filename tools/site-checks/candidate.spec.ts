@@ -331,7 +331,7 @@ test("desktop Beta logo and browser-local snowfall", async ({ page }) => {
 
   const desktop = page.viewportSize()!.width > 1100;
   const logo = page.getByRole("link", { name: "На главную Bubble" }).locator("img");
-  const expectedLogo = desktop ? "/bubble-header-beta.webp" : "/bubble-header-mobile.png";
+  const expectedLogo = desktop ? "/bubble-header-beta-holiday.webp" : "/icons/icon-192-holiday.png";
   await expect.poll(() => logo.evaluate((image: HTMLImageElement) =>
     image.complete && image.naturalWidth > 0 && new URL(image.currentSrc).pathname,
   )).toBe(expectedLogo);
