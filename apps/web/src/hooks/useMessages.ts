@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
-import type { ConversationDTO, MessageDTO, MessagePage, MusicTrackDTO } from "@commune/shared";
+import type { ConversationDTO, ForwardedFromDTO, MessageDTO, MessagePage, MusicTrackDTO, ReplyPreviewDTO } from "@commune/shared";
 import { api } from "../lib/api";
 import { isRealtimeConnected } from "../lib/realtime";
 import { readAcrossTabs, sharedStaleTime } from "../lib/tabQueries";
@@ -79,17 +79,27 @@ export function useThread(id: string | undefined) {
 
 /** Ids of messages that are still being sent start with this. */
 export const PENDING_PREFIX = "tmp-";
-export type MessageDraft = { text: string; tracks: MusicTrackDTO[]; clientMessageId: string; imageIds: string[] };
+export type MessageDraft = {
+  text: string;
+  tracks: MusicTrackDTO[];
+  clientMessageId: string;
+  imageIds: string[];
+  replyToId?: string;
+  replyToPreview?: ReplyPreviewDTO;
+  forwardedFrom?: ForwardedFromDTO;
+};
 const messageBody = (draft: MessageDraft) => ({
   text: draft.text,
   musicTrackIds: draft.tracks.map((track) => track.id),
   imageIds: draft.imageIds,
   clientMessageId: draft.clientMessageId,
+  ...(draft.replyToId ? { replyToId: draft.replyToId } : {}),
+  ...(draft.forwardedFrom ? { forwardedFrom: draft.forwardedFrom } : {}),
 });
 
 /**
- * Sending shows the message at once ("optimistic"), then swaps in the saved one. If sending
- * fails the temporary message is removed and the error is shown, so nothing is silently lost.
+- Sending shows the message at once ("optimistic"), then swaps in the saved one. If sending
+- fails the temporary message is removed and the error is shown, so nothing is silently lost.
  */
 export function useSendMessage(id: string) {
   const qc = useQueryClient();
@@ -109,24 +119,30 @@ export function useSendMessage(id: string) {
         clientMessageId: draft.clientMessageId,
         imageIds: draft.imageIds,
         musicAttachments: draft.tracks.map(({ id, title, artist, duration }) => ({ id, title, artist, duration, unavailable: false })),
+        ...(draft.replyToPreview ? { replyTo: draft.replyToPreview } : {}),
+        ...(draft.forwardedFrom ? { forwardedFrom: draft.forwardedFrom } : {}),
         createdAt: new Date().toISOString(),
       };
       updateLatestThreadPage(qc, id, (old) => ({
-              ...old,
-              items: [...old.items, temp],
-              conversation: old.conversation && { ...old.conversation, seenByOther: false },
+        ...old,
+        items: [...old.items, temp],
+        conversation: old.conversation && { ...old.conversation, seenByOther: false },
       }));
       return { tempId };
     },
-    onSuccess: (saved, _text, ctx) => {
+    onSuccess: (saved, draft, ctx) => {
       updateLatestThreadPage(qc, id, (old) => {
-        // The live event may already have delivered the saved message; then just drop the temp one.
-        const already = old.items.some((m) => m.id === saved.id);
+        const tempItem = old.items.find((m) => m.id === ctx?.tempId);
+        const mergedSaved: MessageDTO = {
+          ...saved,
+          replyTo: saved.replyTo ?? tempItem?.replyTo ?? draft.replyToPreview,
+        };
+        const already = old.items.some((m) => m.id === mergedSaved.id);
         const items = already
           ? old.items.filter((m) => m.id !== ctx?.tempId)
           : old.items.some((m) => m.id === ctx?.tempId)
-            ? old.items.map((m) => (m.id === ctx?.tempId ? saved : m))
-            : [...old.items, saved];
+            ? old.items.map((m) => (m.id === ctx?.tempId ? mergedSaved : m))
+            : [...old.items, mergedSaved];
         return { ...old, items };
       });
       void qc.invalidateQueries({ queryKey: ["conversations"] });

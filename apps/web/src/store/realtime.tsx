@@ -5,7 +5,7 @@ import NotificationToasts from "../components/NotificationToasts";
 import { refreshMessageQueries, updateLatestThreadPage, type ThreadPage } from "../hooks/useMessages";
 import { isRealtimeConnected, realtimeEnabled, startRealtime, stopRealtime } from "../lib/realtime";
 import { hideNotificationToasts, invalidateNotificationQueries, notificationVersion } from "../lib/notifications";
-import { isViewingConversation, playSound } from "../lib/sound";
+import { isConversationMuted, isViewingConversation, playSound } from "../lib/sound";
 import { useAuth } from "./auth";
 import { useUnreadCount } from "../hooks/useSocial";
 
@@ -91,8 +91,14 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         void invalidate(["conversations"]);
         if (message.senderId !== userId) {
           void invalidate(["unread-messages"]);
-          // A chime for someone else's message, unless you are already reading that conversation.
-          if (!isViewingConversation(message.conversationId)) void playSound("message", { userId, eventId: `message/${message.id}` });
+          const convos = qc.getQueryData<Array<{ id: string; mutedUntil?: string | null }>>(["conversations"]);
+          const cachedMute = convos?.find((c) => c.id === message.conversationId)?.mutedUntil;
+          if (
+            !isViewingConversation(message.conversationId) &&
+            !isConversationMuted(message.conversationId, cachedMute)
+          ) {
+            void playSound("message", { userId, eventId: `message/${message.id}` });
+          }
         }
       },
       onRead: ({ conversationId, readerId }) => {
