@@ -101,8 +101,12 @@ function RouteMeta() {
     }
     link.href = `${window.location.origin}${pathname}`;
 
-    // Move keyboard and screen-reader focus to the page content after navigating.
-    document.getElementById("main")?.focus({ preventScroll: true });
+    // Let routes with an input that already received initial focus keep it.
+    const main = document.getElementById("main");
+    const focused = document.activeElement;
+    if (!focused?.hasAttribute("data-route-focus") || !main?.contains(focused)) {
+      main?.focus({ preventScroll: true });
+    }
   }, [pathname]);
   return null;
 }

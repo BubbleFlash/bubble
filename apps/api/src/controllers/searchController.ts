@@ -105,11 +105,11 @@ export async function people(req: Request, res: Response) {
   res.json(body);
 }
 
-/** Posts matching the words, best match first. Only free text is searched, never paid content. */
+/** Match readable posts by text, then order by the full publication timestamp. */
 export async function posts(req: Request, res: Response) {
   const { q, page } = readQuery(res);
-  const rows = (await Post.find({ $text: { $search: q }, ...await readablePostFilter(req.userId) }, { score: { $meta: "textScore" } })
-    .sort({ score: { $meta: "textScore" } })
+  const rows = (await Post.find({ $text: { $search: q }, ...await readablePostFilter(req.userId) })
+    .sort({ createdAt: -1, _id: -1 })
     .skip((page - 1) * SEARCH_PAGE_SIZE)
     .limit(SEARCH_PAGE_SIZE + 1)
     .populate("author", AUTHOR_FIELDS)

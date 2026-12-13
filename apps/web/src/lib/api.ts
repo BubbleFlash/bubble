@@ -280,6 +280,8 @@ export async function api<T>(
       "Cancel your renewing subscription before deleting your account": "Отмените продление подписки в разделе Plus, затем повторите удаление.",
       "Email or username is already taken": "Этот адрес почты или имя пользователя уже заняты.",
       "Username is already taken": "Этот ID профиля уже занят.",
+      "That community address is already taken": "Этот адрес группы уже занят.",
+      "Public address changed. Refresh the list and try again.": "Адрес уже изменился или запись недоступна. Обновите список и попробуйте снова.",
       "Email is already taken": "Этот адрес почты уже занят.",
       "Registration is temporarily unavailable": "Регистрация на сайте временно недоступна.",
       "This account has been suspended": "Этот аккаунт заблокирован.",

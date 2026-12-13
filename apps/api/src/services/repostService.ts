@@ -55,18 +55,32 @@ export async function presentReposts(
   ]);
   const postsById = new Map(posts.filter((post) => post.author).map((post) => [String(post._id), post]));
   const commentsById = new Map(comments.filter((comment) => comment.author).map((comment) => [String(comment._id), comment]));
-  const selected = [...new Set(refs.flatMap((source) => {
-    const post = postsById.get(String(source.post));
-    return post && !source.comment ? [post] : [];
-  }))];
-  const nestedPosts = selected.filter((post) => post.repost);
+  const selectedPosts = new Set<PopulatedPost>();
+  const selectedComments = new Set<PopulatedComment>();
+  for (const source of refs) {
+    const postId = String(source.post);
+    const post = postsById.get(postId);
+    if (!post) continue;
+    if (!source.comment) {
+      selectedPosts.add(post);
+      continue;
+    }
+    const comment = commentsById.get(String(source.comment));
+    if (comment && String(comment.post) === postId) selectedComments.add(comment);
+  }
+  const originals = [...selectedPosts];
+  const quotes = [...selectedComments];
+  const nestedPosts = originals.filter((post) => post.repost);
   const [music, nested, dimensions] = await Promise.all([
-    loadPostMusic(selected),
+    loadPostMusic([
+      ...originals.map(({ _id, musicTrackIds }) => ({ _id: `post:${_id}`, musicTrackIds })),
+      ...quotes.map(({ _id, musicTrackIds }) => ({ _id: `comment:${_id}`, musicTrackIds })),
+    ]),
     presentReposts(nestedPosts.map((post) => post.repost), userId, depth - 1),
-    loadImageDimensions(selected),
+    loadImageDimensions([...originals, ...quotes]),
   ]);
   const nestedById = new Map(nestedPosts.map((post, index) => [String(post._id), nested[index]]));
-  const hidden = selected.filter((post) => post.hideAuthor && post.community);
+  const hidden = originals.filter((post) => post.hideAuthor && post.community);
   const [viewer, memberships] = userId && hidden.length ? await Promise.all([
     User.findById(userId).select("role").lean(),
     Membership.find({ user: userId, community: { $in: hidden.map((post) => post.community!._id) } }).select("community").lean(),
@@ -81,13 +95,18 @@ export async function presentReposts(
     if (source.comment) {
       const comment = commentsById.get(String(source.comment));
       if (!comment || String(comment.post) !== postId) return { kind: "unavailable" };
+      const commentId = String(comment._id);
       return {
         kind: "comment",
         postId,
-        commentId: String(comment._id),
+        commentId,
         author: toAuthor(comment.author),
         content: comment.content,
         createdAt: comment.createdAt.toISOString(),
+        adult: Boolean(post.adult),
+        imageUrls: attachmentUrls(comment),
+        imageDimensions: dimensionsFor(comment, dimensions),
+        musicAttachments: music.get(`comment:${commentId}`) ?? [],
       };
     }
     return {
@@ -101,7 +120,7 @@ export async function presentReposts(
       createdAt: post.createdAt.toISOString(),
       imageUrls: attachmentUrls(post),
       imageDimensions: dimensionsFor(post, dimensions),
-      musicAttachments: music.get(postId) ?? [],
+      musicAttachments: music.get(`post:${postId}`) ?? [],
       community: post.community ? { slug: post.community.slug, name: post.community.name, avatarUrl: post.community.avatarUrl } : undefined,
       repost: nestedById.get(postId),
     };

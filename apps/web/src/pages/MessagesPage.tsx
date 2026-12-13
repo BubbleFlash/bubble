@@ -184,6 +184,11 @@ function Composer({
     if (replyTarget) field.current?.focus();
   }, [replyTarget]);
 
+  const mobileKeyboard = usesMobileKeyboard();
+  const [keyboardEnabled, setKeyboardEnabled] = useState(!mobileKeyboard);
+  useLayoutEffect(() => {
+    field.current?.focus({ preventScroll: true });
+  }, []);
   useLayoutEffect(() => {
     const input = field.current;
     const overlay = mirror.current;
@@ -256,6 +261,7 @@ function Composer({
     const value = text.trim();
     if ((!value && !tracks.length && !images.images.length) || busy || images.busy || !images.ready || sending.current || pickerOpen) return;
     sending.current = true;
+    if (!mobileKeyboard) field.current?.focus({ preventScroll: true });
     onStopTyping?.();
     try {
       await onSend({
@@ -276,7 +282,7 @@ function Composer({
     }
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !usesMobileKeyboard()) {
+    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && !mobileKeyboard) {
       e.preventDefault();
       void submit();
     }
@@ -1241,6 +1247,29 @@ export default function MessagesPage() {
       window.removeEventListener("storage", syncMute);
     };
   }, []);
+  const threadRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const thread = threadRef.current;
+    const viewport = window.visualViewport;
+    if (!showThread || !thread || !viewport || !usesMobileKeyboard()) return;
+    const resizeThread = () => {
+      if (viewport.scale > 1.05 || window.innerHeight - viewport.height < 80) {
+        thread.style.removeProperty("--chat-visible-height");
+        return;
+      }
+      const bottom = viewport.offsetTop + viewport.height;
+      const height = Math.max(0, bottom - thread.getBoundingClientRect().top - 12);
+      thread.style.setProperty("--chat-visible-height", `${height}px`);
+    };
+    resizeThread();
+    viewport.addEventListener("resize", resizeThread);
+    viewport.addEventListener("scroll", resizeThread);
+    return () => {
+      viewport.removeEventListener("resize", resizeThread);
+      viewport.removeEventListener("scroll", resizeThread);
+      thread.style.removeProperty("--chat-visible-height");
+    };
+  }, [showThread]);
 
   return (
     <div className={`chat${showThread ? " chat-open" : ""}`}>
@@ -1315,8 +1344,15 @@ export default function MessagesPage() {
           </Link>
         ))}
       </section>
-      <section className="card chat-thread" aria-label="Диалог">
-        {id ? <Thread id={id} /> : to ? <NewChat username={to} /> : <p className="muted center">Выберите переписку слева.</p>}
+
+      <section ref={threadRef} className="card chat-thread" aria-label="Переписка">
+        {id ? (
+          <Thread id={id} key={id} />
+        ) : to && conversations.data ? (
+          <NewChat username={to} />
+        ) : (
+          <p className="muted center chat-empty">Выберите переписку, чтобы начать общение.</p>
+        )}
       </section>
     </div>
   );

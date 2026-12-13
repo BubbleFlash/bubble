@@ -4,9 +4,9 @@ import type { Response } from "express";
 import type { AuthResponse, LoginInput, RegisterInput } from "@commune/shared";
 import { env } from "../config/env.js";
 import { RefreshToken } from "../models/RefreshToken.js";
-import { ensureRegistrationUsernameIndex, User, usernameCollation } from "../models/User.js";
+import { ensureRegistrationUsernameIndex, User, usernameTaken } from "../models/User.js";
 import { assertAccountAllowed } from "./restrictions.js";
-import { AppError, conflict, unauthorized } from "../utils/errors.js";
+import { AppError, conflict, isDuplicateKey, unauthorized } from "../utils/errors.js";
 import { toAccountUser } from "../utils/serializers.js";
 import { verifyGoogleIdToken, type GoogleProfile } from "./googleAuth.js";
 import { sendVerificationEmail } from "./accountService.js";
@@ -58,16 +58,6 @@ export async function issueVerifiedRegistrationSession(res: Response, userId: un
   if (!user || user.deletionExpiresAt || user.anonymizedAt || !user.emailVerified) throw unauthorized("Account not found");
   assertAccountAllowed(user);
   return issueSession(res, user);
-}
-
-function usernameTaken(username: string) {
-  return User.exists({ username }).collation(usernameCollation);
-}
-
-function isDuplicateKey(error: unknown, field: "username" | "email") {
-  if (typeof error !== "object" || error === null) return false;
-  const duplicate = error as { code?: number; keyPattern?: Record<string, unknown> };
-  return duplicate.code === 11000 && duplicate.keyPattern?.[field] === 1;
 }
 
 export async function register(input: RegisterInput) {

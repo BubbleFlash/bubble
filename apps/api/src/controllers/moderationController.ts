@@ -331,6 +331,7 @@ export async function listUsers(req: Request, res: Response) {
       $or: [
         { username: { $regex: search, $options: "i" } },
         { displayName: { $regex: search, $options: "i" } },
+        ...(!junior && /^[a-f0-9]{24}$/i.test(query.q) ? [{ _id: id(query.q) }] : []),
       ],
     }),
   })

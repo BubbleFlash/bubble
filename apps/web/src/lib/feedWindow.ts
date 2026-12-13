@@ -81,9 +81,9 @@ function previewHeight(text: string, width: number) {
   return 16 + (youtubeId(href) ? Math.max(202, Math.min(560, width) * 9 / 16) : 110);
 }
 
-function photoHeight(pictures: string[], width: number, dimensions: PostDTO["imageDimensions"], mobile: boolean) {
+function photoHeight(pictures: string[], width: number, dimensions: PostDTO["imageDimensions"], mobile: boolean, mobileCarouselFrom?: number) {
   if (!pictures.length) return 0;
-  if (pictures.length === 1 || isGalleryCarousel(pictures.length, mobile))
+  if (pictures.length === 1 || isGalleryCarousel(pictures.length, mobile, mobileCarouselFrom))
     return Math.min(540, width / galleryRatio(pictures[0]!, dimensions)) + 10;
   return Math.ceil(pictures.length / 2) * 184 + 6;
 }
@@ -92,11 +92,10 @@ function repostHeight(repost: RepostPreviewDTO | undefined, width: number, mobil
   if (!repost) return 0;
   if (repost.kind === "link" || repost.kind === "unavailable") return 45;
   const previewWidth = Math.max(0, width - 26);
-  const media = previewHeight(repost.content, previewWidth);
-  return 150 + media + (repost.kind === "post"
-    ? photoHeight(repost.imageUrls, previewWidth, repost.imageDimensions, mobile) +
-      repost.musicAttachments.length * 55 + repostHeight(repost.repost, previewWidth, mobile)
-    : 0);
+  return 150 + previewHeight(repost.content, previewWidth) +
+    photoHeight(repost.imageUrls ?? [], previewWidth, repost.imageDimensions, mobile, repost.kind === "comment" ? 2 : undefined) +
+    (repost.musicAttachments?.length ?? 0) * 55 +
+    (repost.kind === "post" ? repostHeight(repost.repost, previewWidth, mobile) : 0);
 }
 
 function estimate(post: PostDTO, width: number, mobile: boolean) {

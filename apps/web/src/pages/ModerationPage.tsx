@@ -4,7 +4,7 @@ import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api, API_BASE, getAccessToken, tryRefresh, withQuery } from "../lib/api";
 import { useAuth } from "../store/auth";
 import { REASON_LABELS } from "../components/ReportForm";
-import { canAccessModeration, type AvatarFrame, type MusicAttachmentDTO, type ReportReason, type Role } from "@commune/shared";
+import { canAccessModeration, type AdminCommunityAddressDTO, type AvatarFrame, type MusicAttachmentDTO, type ReportReason, type Role } from "@commune/shared";
 import Avatar from "../components/Avatar";
 import { LinkedText } from "../components/LinkContent";
 import ImageGallery from "../components/ImageGallery";
@@ -407,6 +407,80 @@ function Pager({
         </button>
       )}
     </div>
+  );
+}
+
+function PublicAddressForm({ value, label, onSave }: {
+  value: string;
+  label: string;
+  onSave: (previous: string, value: string) => Promise<void>;
+}) {
+  const [previous, setPrevious] = useState<string>();
+  const save = useMutation({
+    mutationFn: (next: string) => onSave(previous!, next),
+    onSuccess: () => setPrevious(undefined),
+  });
+  if (previous === undefined) return (
+    <button type="button" className="btn btn-outline" onClick={() => {
+      save.reset();
+      setPrevious(value);
+    }}>Изменить {label}</button>
+  );
+  return (
+    <form className="moderation-buttons" onSubmit={(event) => {
+      event.preventDefault();
+      const next = String(new FormData(event.currentTarget).get("address")).trim();
+      if (next !== previous && !save.isPending) save.mutate(next);
+    }}>
+      <label>
+        Новый {label}{" "}
+        <input name="address" defaultValue={previous} required minLength={3} maxLength={24} pattern="[A-Za-z0-9_]{3,24}" />
+      </label>
+      <button className="btn" disabled={save.isPending}>Сохранить</button>
+      <button type="button" className="btn btn-outline" disabled={save.isPending} onClick={() => setPrevious(undefined)}>Отменить</button>
+      {save.error && <p className="error" role="alert">{save.error.message}</p>}
+    </form>
+  );
+}
+
+function CommunityAddresses() {
+  const cache = useQueryClient();
+  const [q, setQuery] = useState("");
+  const [cursor, setCursor] = useState<string>();
+  const [saved, setSaved] = useState<{ slug: string; name: string }>();
+  const groups = useQuery({
+    queryKey: ["moderation", "community-addresses", q, cursor],
+    queryFn: ({ signal }) => api<Page<AdminCommunityAddressDTO>>(withQuery("/admin/communities", { q, cursor }), { signal }),
+  });
+  return (
+    <>
+      <form className="moderation-buttons" onSubmit={(event) => {
+        event.preventDefault();
+        setQuery(String(new FormData(event.currentTarget).get("search")).trim());
+        setCursor(undefined);
+        setSaved(undefined);
+      }}>
+        <label>Название, адрес или внутренний ID группы <input name="search" maxLength={48} defaultValue={q} /></label>
+        <button className="btn">Найти</button>
+      </form>
+      {saved && <p role="status">Новый адрес группы «{saved.name}» — <Link to={`/c/${saved.slug}`}>/c/{saved.slug}</Link>.</p>}
+      {groups.isLoading && <p>Загрузка…</p>}
+      {groups.error && <p className="error" role="alert">{groups.error.message}</p>}
+      {groups.data?.items.length === 0 && <p>Группы не найдены.</p>}
+      {groups.data?.items.map((group) => (
+        <article className="card moderation-card" key={group.id}>
+          <strong>{group.name} · /c/{group.slug}</strong>
+          <p>Внутренний ID группы <code>{group.id}</code></p>
+          {group.owner && <p>Владелец {group.owner.displayName || group.owner.username} · @{group.owner.username} · <code>{group.owner.id}</code></p>}
+          <PublicAddressForm value={group.slug} label="адрес группы" onSave={async (previous, slug) => {
+            const result = await api<{ slug: string }>(`/admin/communities/${group.id}/slug`, { method: "PATCH", body: { previous, slug } });
+            setSaved({ slug: result.slug, name: group.name });
+            void cache.invalidateQueries();
+          }} />
+        </article>
+      ))}
+      <Pager cursor={cursor} next={groups.data?.nextCursor} setCursor={setCursor} />
+    </>
   );
 }
 
@@ -839,7 +913,7 @@ function Content({ send }: { send: Send }) {
 }
 
 export default function ModerationPage() {
-  const { user } = useAuth();
+  const { user, setUser, isCurrentAccount } = useAuth();
   const [params, setParams] = useSearchParams();
   const cache = useQueryClient();
   const [section, setSection] = useState("Жалобы");
@@ -874,7 +948,7 @@ export default function ModerationPage() {
         <ModerationHelp junior={junior} />
       </div>
       <nav className="tabs feed-tabs moderation-tabs" aria-label="Панель модерации">
-        {["Жалобы", "Пользователи", ...(junior ? [] : ["Контент", "Журнал", "Игры"]), ...(user.role === "admin" ? ["Регистрация", "Тестовый доступ", "Дневник", "Тексты", "Лимиты", "Сбор"] : [])].map((name) => (
+        {["Жалобы", "Пользователи", ...(junior ? [] : ["Контент", "Журнал", "Игры"]), ...(user.role === "admin" ? ["Адреса групп", "Регистрация", "Тестовый доступ", "Дневник", "Тексты", "Лимиты", "Сбор"] : [])].map((name) => (
           <button
             key={name}
             className={"tab" + (currentSection === name ? " active" : "")}
@@ -905,6 +979,7 @@ export default function ModerationPage() {
       )}
       {currentSection === "Журнал" && <HistoryList />}
       {currentSection === "Игры" && <GameCatalogSettings key={user.id} />}
+      {section === "Адреса групп" && user.role === "admin" && <CommunityAddresses key={user.id} />}
       {section === "Регистрация" && user.role === "admin" && <RegistrationSettings />}
       {section === "Тестовый доступ" && user.role === "admin" && <TestGateSettings />}
       {section === "Лимиты" && user.role === "admin" && <RateLimitSettings />}
@@ -942,6 +1017,15 @@ export default function ModerationPage() {
                 <p>
                   {{ admin: "Администратор", moderator: "Модератор", juniorModerator: "Младший модератор", user: "Пользователь" }[detail.data.role ?? "user"]}
                 </p>
+                {user.role === "admin" && (
+                  <PublicAddressForm key={selected._id} value={detail.data.username} label="ID профиля" onSave={async (previous, username) => {
+                    const result = await api<{ username: string }>(`/admin/users/${selected._id}/username`, {
+                      method: "PATCH", body: { previous, username },
+                    });
+                    if (user.id === selected._id && isCurrentAccount(user.id)) setUser({ ...user, username: result.username });
+                    void cache.invalidateQueries();
+                  }} />
+                )}
                 {(
                   [
                     ["Блокировка", detail.data.accountRestriction],
@@ -1018,6 +1102,7 @@ export default function ModerationPage() {
                     {account.displayName || account.username} · @{account.username}
                   </button>
                 </div>
+                {user.role === "admin" && <p>Внутренний ID <code>{account._id}</code></p>}
                 {account.accountRestriction && <p>Аккаунт заблокирован</p>}
                 {account.publishingRestriction && <p>Публикации запрещены</p>}
               </article>

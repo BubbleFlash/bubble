@@ -21,12 +21,12 @@ const samples = [
 
 await mkdir(output, { recursive: true });
 await Promise.all([
-  copyFile(resolve("../web/public/bubble-logo-v3.png"), join(output, "bubble-logo-v3.png")),
+  copyFile(resolve("../web/public/icons/icon-192-holiday.png"), join(output, "icon-192-holiday.png")),
   copyFile(resolve("../web/public/fonts/Coiny-Regular.ttf"), join(output, "Coiny-Regular.ttf")),
 ]);
 await Promise.all(samples.flatMap(([name, message]) => [
   writeFile(join(output, `${name}.html`), message.html
-    .replace(/https?:\/\/[^"']+\/bubble-logo-v3\.png/g, "./bubble-logo-v3.png")
+    .replace(/https?:\/\/[^"']+\/icons\/icon-192-holiday\.png/g, "./icon-192-holiday.png")
     .replace(/https?:\/\/[^"']+\/fonts\/Coiny-Regular\.ttf/g, "./Coiny-Regular.ttf")),
   writeFile(join(output, `${name}.txt`), message.text),
 ]));

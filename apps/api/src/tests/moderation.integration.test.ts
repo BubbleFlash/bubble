@@ -49,6 +49,49 @@ integration("moderation on isolated MongoDB", () => {
     await mongoose.disconnect();
   });
 
+  it("rejects duplicate group addresses and lets admins repair a legacy collision by internal ID", async () => {
+    const slug = "legacy_collision";
+    const [original, duplicate] = await Community.create([
+      { slug, name: "Original group", creator: ids.user },
+      { slug, name: "Duplicate group", creator: ids.reporter },
+    ]);
+    expect((await post("moderator", "/communities", { slug: slug.toUpperCase(), name: "New group" })).status).toBe(409);
+
+    const collisions = await app.get("/api/admin/communities").query({ q: slug }).set(auth("admin"));
+    expect(collisions.status).toBe(200);
+    expect(collisions.body.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: String(original!._id), owner: expect.objectContaining({ id: String(ids.user) }) }),
+      expect.objectContaining({ id: String(duplicate!._id), owner: expect.objectContaining({ id: String(ids.reporter) }) }),
+    ]));
+    const path = `/api/admin/communities/${duplicate!._id}/slug`;
+    const update = { previous: slug, slug: "repaired_group" };
+    expect((await app.patch(path).set(auth("moderator")).send(update)).status).toBe(403);
+    expect((await app.patch(path).set(auth("admin")).send(update)).body).toEqual({ slug: update.slug });
+    expect((await app.patch(path).set(auth("admin")).send(update)).status).toBe(409);
+    expect((await app.get(`/api/communities/${slug}`).set(auth("user"))).body.id).toBe(String(original!._id));
+    expect((await app.get(`/api/communities/${update.slug}`).set(auth("reporter"))).body).toMatchObject({
+      id: String(duplicate!._id), myRole: "owner",
+    });
+
+    const claim = { slug: "simultaneous_claim", name: "Simultaneous group" };
+    const results = await Promise.all([post("moderator", "/communities", claim), post("user", "/communities", claim)]);
+    expect(results.map(({ status }) => status).sort()).toEqual([201, 409]);
+  });
+
+  it("changes a public username by internal ID and rejects an occupied name regardless of case", async () => {
+    const target = await User.create({ username: "original_name", email: "rename@example.invalid", passwordHash: "test" });
+    const path = `/api/admin/users/${target._id}/username`;
+    const rename = { previous: target.username, username: "repaired_user" };
+    expect((await app.patch(path).set(auth("moderator")).send(rename)).status).toBe(403);
+    expect((await app.patch(path).set(auth("admin")).send({ ...rename, username: "USER" })).status).toBe(409);
+    expect((await app.patch(path).set(auth("admin")).send(rename)).body).toEqual({ username: rename.username });
+    expect(await User.findById(target._id).select("+registrationUsernameProtected").lean()).toMatchObject({
+      username: rename.username, registrationUsernameProtected: true, sessionVersion: 0,
+    });
+    expect((await app.get(`/api/users/${target.username}`).set(auth("admin"))).status).toBe(404);
+    expect((await app.get(`/api/users/${rename.username}`).set(auth("admin"))).body).toMatchObject({ id: String(target._id) });
+  });
+
   it("publishes game links for guests and restricts additions to staff", async () => {
     const path = "/moderation/games";
     const game = { name: "Новая игра", url: "https://games.example.test/play" };

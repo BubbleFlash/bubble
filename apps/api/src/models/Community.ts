@@ -5,6 +5,7 @@ const communitySchema = new Schema(
   {
     // URL-safe, lowercase, unique: /c/<slug>
     slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
+    slugProtected: { type: Boolean, select: false },
     name: { type: String, required: true, trim: true, maxlength: 48 },
     description: { type: String, default: "", maxlength: 280 },
     avatarUrl: { type: String, default: null },
@@ -34,4 +35,23 @@ const communitySchema = new Schema(
 // "Most popular first" lists.
 communitySchema.index({ memberCount: -1, _id: -1 });
 
+// Existing duplicate addresses must stay editable while new claims are protected.
+const slugIndex = { slug: 1, slugProtected: 1 } as const;
+const slugIndexOptions = {
+  name: "unique_protected_community_slug",
+  unique: true,
+  partialFilterExpression: { slugProtected: true },
+};
+communitySchema.index(slugIndex, slugIndexOptions);
+
 export const Community = model("Community", communitySchema);
+
+let slugIndexReady: Promise<string> | undefined;
+
+export function ensureCommunitySlugIndex() {
+  slugIndexReady ??= Community.collection.createIndex(slugIndex, slugIndexOptions).catch((error: unknown) => {
+    slugIndexReady = undefined;
+    throw error;
+  });
+  return slugIndexReady;
+}
