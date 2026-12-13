@@ -453,20 +453,25 @@ function ForwardDialog({
   const [error, setError] = useState<string | null>(null);
 
   const buildForwardedFrom = (): ForwardedFromDTO => {
-    if (forwardMeta?.name) {
-      return {
-        userId: message.senderId,
-        username: forwardMeta.username ? `${forwardMeta.name} (@${forwardMeta.username})` : forwardMeta.name,
-      };
-    }
-    const senderName =
-      message.senderId === user?.id
-        ? (user ? displayNameOf(user) : "Вы")
-        : "Пользователь";
+    const rawUsername =
+      forwardMeta?.username ??
+      (message.senderId === user?.id ? user?.username : undefined) ??
+      "";
+    const cleanUsername = rawUsername.replace(/[^a-zA-Z0-9_]/g, "") || "user";
+
     return {
       userId: message.senderId,
-      username: senderName,
+      username: cleanUsername,
     };
+  };
+
+  const buildForwardLabel = (): string => {
+    if (forwardMeta?.name) {
+      return forwardMeta.username ? `${forwardMeta.name} (@${forwardMeta.username})` : forwardMeta.name;
+    }
+    return message.senderId === user?.id
+      ? (user ? displayNameOf(user) : "Вы")
+      : "Пользователь";
   };
 
   const handleForward = async (targetConversationId: string) => {
@@ -486,7 +491,7 @@ function ForwardDialog({
       })) as { id?: string } | undefined;
 
       if (created?.id) {
-        const label = buildForwardedFrom().username;
+        const label = buildForwardLabel();
         try {
           const storageKey = `bubble_forward_map_${targetConversationId}`;
           const raw = localStorage.getItem(storageKey);
