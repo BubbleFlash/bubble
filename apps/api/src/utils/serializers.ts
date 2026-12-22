@@ -89,6 +89,7 @@ export interface PopulatedNotification {
   comment?: Types.ObjectId | null;
   postComment?: boolean;
   repostedComment?: boolean | null;
+  friendRequestAccepted?: boolean | null;
   read: boolean;
   createdAt: Date;
 }
@@ -228,6 +229,7 @@ export function toNotificationDTO(n: PopulatedNotification): NotificationDTO {
     ...(n.comment ? { commentId: n.comment.toString() } : {}),
     ...(n.postComment ? { postComment: true } : {}),
     ...(n.repostedComment ? { repostedComment: true } : {}),
+    ...(n.friendRequestAccepted ? { friendRequestAccepted: true } : {}),
     read: n.read,
     createdAt: n.createdAt.toISOString(),
   };

@@ -105,10 +105,13 @@ describe("follow relationship API", () => {
     expect(notifications.notify).toHaveBeenCalledTimes(1);
   });
 
-  it("notifies a new one-way request, but not a repeated request or a mutual acceptance", async () => {
+  it("notifies the sender of mutual acceptance only once and distinguishes one-way requests", async () => {
     pairs.add(`${other}:${me}`);
     expect((await request(app).put("/api/users/alice/follow").set(auth)).status).toBe(200);
-    expect(notifications.notify).not.toHaveBeenCalled();
+    await request(app).put("/api/users/alice/follow").set(auth);
+    expect(notifications.notify).toHaveBeenCalledTimes(1);
+    expect(notifications.notify).toHaveBeenCalledWith({ user: other, actor: String(me), type: "follow", friendRequestAccepted: true });
+    vi.mocked(notifications.notify).mockClear();
     pairs.clear();
     await request(app).put("/api/users/alice/follow").set(auth);
     await request(app).put("/api/users/alice/follow").set(auth);

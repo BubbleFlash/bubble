@@ -793,6 +793,7 @@ export interface NotificationDTO {
   commentId?: string;
   postComment?: boolean;
   repostedComment?: boolean;
+  friendRequestAccepted?: boolean;
   read: boolean;
   createdAt: string;
 }
