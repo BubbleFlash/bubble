@@ -27,7 +27,7 @@ import WallpaperTile from "../components/WallpaperTile";
 import WallpaperWorkshop from "../components/WallpaperWorkshop";
 import WallpaperTileActions from "../components/WallpaperTileActions";
 import WallpaperReportDialog from "../components/WallpaperReportDialog";
-import { useWallpaperReaction, useWallpapers } from "../hooks/useWallpapers";
+import { useWallpaperReaction, useWallpaperRemoval, useWallpapers } from "../hooks/useWallpapers";
 import { useUploadImage } from "../hooks/useUpload";
 import { api, assetUrl } from "../lib/api";
 import {
@@ -175,6 +175,7 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
   const [workshopOpen, setWorkshopOpen] = useState(false);
   const [report, setReport] = useState<{ item: WallpaperDTO; trigger: HTMLButtonElement }>();
   const reaction = useWallpaperReaction(user.id);
+  const removal = useWallpaperRemoval(user.id);
   const favorites = useWallpapers(user.id, "favorites");
   const [changes, setChanges] = useState<Partial<SiteAppearance>>({});
   const [hideProfileFontsDraft, setHideProfileFontsDraft] = useState<boolean>();
@@ -375,6 +376,7 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
             <div className="wallpaper-favorites">
               <h3>Избранное</h3>
               {reaction.error && <p role="alert">{reaction.error.message}</p>}
+              {removal.error && <p role="alert">{removal.error.message}</p>}
               {favorites.isPending && <p role="status">Загружаем избранное…</p>}
               {favorites.isError && (
                 <button type="button" className="btn" onClick={() => void favorites.refetch()}>
@@ -397,6 +399,7 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
                     <WallpaperTileActions
                       item={item}
                       reaction={reaction}
+                      removal={removal}
                       onReport={(trigger) => setReport({ item, trigger })}
                     />
                   </WallpaperTile>

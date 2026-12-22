@@ -3,6 +3,7 @@ import type { Request, Response } from "express";
 import { Types, type PipelineStage } from "mongoose";
 import {
   unnamedWallpaper,
+  WALLPAPER_DELETE_WINDOW_MS,
   wallpaperNameSchema,
   type WallpaperDTO,
   type WallpaperPage,
@@ -12,9 +13,9 @@ import type { z } from "zod";
 import { Follow } from "../models/Follow.js";
 import { User } from "../models/User.js";
 import { Wallpaper, WallpaperReaction, WallpaperReport } from "../models/Wallpaper.js";
-import { visibleContent } from "../models/moderationFields.js";
+import { moderationEvent, visibleContent } from "../models/moderationFields.js";
 import { deleteUploadIfUnused } from "../services/uploadService.js";
-import { badRequest, conflict, notFound } from "../utils/errors.js";
+import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
 import { escapeRegex } from "../utils/regex.js";
 import { idParam } from "../utils/params.js";
 import { storeUploadedImage } from "./uploadController.js";
@@ -56,7 +57,7 @@ export async function list(req: Request, res: Response) {
   const pageSize = view === "favorites" ? 8 : 15;
   const pipeline: PipelineStage[] = [];
   if (q) pipeline.push({ $match: { name: { $regex: escapeRegex(q), $options: "i" } } });
-  pipeline.push({ $match: visibleContent });
+  pipeline.push({ $match: { ...visibleContent, withdrawnAt: { $exists: false } } });
 
   const usedImages = new Set<string>();
   if (view === "friends") {
@@ -122,6 +123,7 @@ export async function list(req: Request, res: Response) {
     $project: {
       imageUrl: 1,
       name: 1,
+      createdAt: 1,
       likeCount: 1,
       username: "$owner.username",
       displayName: "$owner.displayName",
@@ -136,18 +138,23 @@ export async function list(req: Request, res: Response) {
     username: string;
     displayName?: string;
     name?: string;
+    createdAt?: Date;
   };
   const [result] = await Wallpaper.aggregate<{ rows: Row[]; count: { total: number }[] }>([
     ...pipeline,
     { $facet: { rows, count: [{ $count: "total" }] } },
   ]);
+  const now = Date.now();
   const response: WallpaperPage = {
-    items: (result?.rows ?? []).map(({ _id, username, displayName, name, ...row }) => ({
+    items: (result?.rows ?? []).map(({ _id, username, displayName, name, createdAt, ...row }) => ({
       ...row,
       id: _id.toString(),
       author: displayName || username,
       name: name || unnamedWallpaper,
       usedByFriends: usedImages.has(row.imageUrl),
+      ...(row.mine && createdAt && createdAt.getTime() <= now &&
+        createdAt.getTime() + WALLPAPER_DELETE_WINDOW_MS > now &&
+        { deleteUntil: createdAt.getTime() + WALLPAPER_DELETE_WINDOW_MS }),
     })),
     totalPages: Math.ceil((result?.count[0]?.total ?? 0) / pageSize),
   };
@@ -167,9 +174,28 @@ export async function publish(req: Request, res: Response) {
   res.status(201).json({ url: imageUrl });
 }
 
+export async function remove(req: Request, res: Response) {
+  const now = new Date();
+  const changed = await Wallpaper.updateOne(
+    {
+      _id: idParam(req, "id"),
+      author: req.userId,
+      createdAt: { $gt: new Date(now.getTime() - WALLPAPER_DELETE_WINDOW_MS), $lte: now },
+      withdrawnAt: { $exists: false },
+      ...visibleContent,
+    },
+    {
+      $set: { withdrawnAt: now },
+      $push: { moderationEvents: moderationEvent(req.userId!, req.userRole!, "withdrawn", "Удалено автором") },
+    },
+  );
+  if (!changed.matchedCount) throw forbidden("You can only delete your own wallpaper within five minutes of publishing");
+  res.status(204).end();
+}
+
 async function availableWallpaper(req: Request) {
-  const wallpaper = await Wallpaper.findById(idParam(req, "id")).select("author moderationState").lean();
-  if (!wallpaper || visibleContent.moderationState.$nin.includes(wallpaper.moderationState ?? "") ||
+  const wallpaper = await Wallpaper.findById(idParam(req, "id")).select("author moderationState withdrawnAt").lean();
+  if (!wallpaper || wallpaper.withdrawnAt || visibleContent.moderationState.$nin.includes(wallpaper.moderationState ?? "") ||
       !(await User.exists({ _id: wallpaper.author, ...usableAccountFilter() }))) {
     throw notFound("Wallpaper not found");
   }

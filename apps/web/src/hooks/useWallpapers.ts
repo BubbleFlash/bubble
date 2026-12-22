@@ -47,3 +47,11 @@ export function useWallpaperReaction(userId: string) {
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["wallpapers", userId] }),
   });
 }
+
+export function useWallpaperRemoval(userId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api<void>(`/wallpapers/${id}`, { method: "DELETE" }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["wallpapers", userId] }),
+  });
+}
