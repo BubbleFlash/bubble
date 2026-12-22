@@ -15,6 +15,8 @@ import { useUploadImage } from "../hooks/useUpload";
 import { validateImage } from "../lib/images";
 import { useAuth } from "../store/auth";
 import ProfileFriends from "../components/ProfileFriends";
+import { usePersonalBlock } from "../hooks/useInteraction";
+import { showInteractionDenial } from "../lib/api";
 import FeedMuteButton from "../components/FeedMuteButton";
 
 export default function ProfilePage() {
@@ -23,6 +25,7 @@ export default function ProfilePage() {
   const profile = useProfile(username, Boolean(username), true);
   const posts = useUserPosts(username);
   const follow = useToggleFollow(username);
+  const personal = usePersonalBlock(username);
   const update = useUpdateProfile();
   const upload = useUploadImage("avatar");
   const ban = useBanUser(username);
@@ -55,9 +58,13 @@ export default function ProfilePage() {
       : { icon: "person_add", label: "Добавить в друзья" };
   const photoBusy = upload.isPending || update.isPending;
   const isAdmin = me?.role === "admin";
+  const isStaff = isAdmin || me?.role === "moderator";
+  const personalBlockLabel = p.blockedByMe
+    ? (isStaff ? "Разблокировать для себя" : "Разблокировать пользователя")
+    : (isStaff ? "Заблокировать для себя" : "Заблокировать пользователя");
 
   const suspend = () => {
-    if (!window.confirm(`Заблокировать ${displayNameOf(p)}? Пользователь выйдет из аккаунта и не сможет публиковать записи.`))
+    if (!window.confirm(`Забанить ${displayNameOf(p)}? Пользователь выйдет из аккаунта и не сможет публиковать записи.`))
       return;
     const removePosts = window.confirm("Также удалить все записи пользователя?");
     ban.mutate(removePosts);
@@ -118,11 +125,13 @@ export default function ProfilePage() {
             )
           ) : (
             <div className="row">
-              <ProfileAction icon="mail" label="Сообщение" to={`/messages?to=${encodeURIComponent(p.username)}`} />
+              {p.interactionDenied ? <ProfileAction icon="mail" label="Сообщение" onClick={() => showInteractionDenial(p.interactionDenied!)} /> : <ProfileAction icon="mail" label="Сообщение" to={`/messages?to=${encodeURIComponent(p.username)}`} />}
+              <ProfileAction icon={p.blockedByMe ? "lock_open" : "block"} label={personalBlockLabel} disabled={personal.isPending} onClick={() => { if (p.blockedByMe || window.confirm("Заблокировать пользователя? Дружба и подписки будут удалены.")) personal.mutate(!p.blockedByMe); }} />
               <ProfileAction
                 {...friendship}
                 className={p.followedByMe ? "btn btn-outline" : "btn"}
                 onClick={() => {
+                  if (p.interactionDenied) return showInteractionDenial(p.interactionDenied);
                   if (p.followedByMe && p.followsMe && !window.confirm("Удалить пользователя из друзей? Вы отпишетесь от него.")) return;
                   follow.mutate(!p.followedByMe);
                 }}
@@ -180,16 +189,18 @@ export default function ProfilePage() {
           </p>
         )}
 
+        {p.interactionDenied && <p className="muted">Личное взаимодействие ограничено.</p>}
+        {personal.isError && <p className="error">{personal.error.message}</p>}
         {follow.isError && <p className="error">{follow.error.message}</p>}
 
         {p.banned && <p className="suspended">Этот аккаунт заблокирован.</p>}
         {isAdmin && !isMe && p.role !== "admin" && (
           <div className="row">
             {p.banned ? (
-              <ProfileAction icon="lock_open" label="Разблокировать пользователя"
+              <ProfileAction icon="shield-check" label="Разбанить пользователя"
                 onClick={() => unban.mutate()} disabled={unban.isPending} />
             ) : (
-              <ProfileAction icon="block" label="Заблокировать пользователя" className="btn btn-danger"
+              <ProfileAction icon="shield-ban" label="Забанить пользователя" className="btn btn-danger"
                 onClick={suspend} disabled={ban.isPending} />
             )}
           </div>

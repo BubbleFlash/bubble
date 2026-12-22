@@ -4,7 +4,7 @@ import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api, API_BASE, getAccessToken, tryRefresh, withQuery } from "../lib/api";
 import { useAuth } from "../store/auth";
 import { REASON_LABELS } from "../components/ReportForm";
-import { canAccessModeration, type AdminCommunityAddressDTO, type AvatarFrame, type MusicAttachmentDTO, type ReportReason, type Role } from "@commune/shared";
+import { canAccessModeration, type AdminCommunityAddressDTO, type AvatarFrame, type MusicAttachmentDTO, type PollInput, type ReportReason, type Role } from "@commune/shared";
 import Avatar from "../components/Avatar";
 import { LinkedText } from "../components/LinkContent";
 import ImageGallery from "../components/ImageGallery";
@@ -62,6 +62,7 @@ type Report = {
   target?: {
     _id: string;
     content?: string;
+    poll?: PollInput;
     name?: string;
     imageUrl?: string;
     imageUrls?: string[];
@@ -72,6 +73,12 @@ type Report = {
     deletionPending?: boolean;
   };
 };
+function PollContent({ poll }: { poll: PollInput }) {
+  return <section className="poll-card" aria-label="Опрос">
+    <strong>{poll.question}</strong>
+    <ul>{poll.options.map((option, index) => <li key={index}>{option}</li>)}</ul>
+  </section>;
+}
 type History = {
   kind: string;
   target: string;
@@ -766,9 +773,10 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
                   </div>
                 </div>
               )}
-              {reportKind !== "wallpaper" && <p className="post-body">
+              {reportKind !== "wallpaper" && (!report.target?.poll || report.target.content) && <p className="post-body">
                 <LinkedText text={report.target?.content || report.snapshot?.content || "Текст недоступен"} />
               </p>}
+              {report.target?.poll && <PollContent poll={report.target.poll} />}
               {contentState !== "published" && reportKind === "wallpaper" && report.target?.imageUrl && <ModeratedImages postId={report.post} kind="wallpaper" count={1} />}
               {contentState === "published" &&
                 Boolean(report.target?.imageUrls?.length || report.target?.imageUrl) && (
@@ -869,6 +877,7 @@ function Content({ send }: { send: Send }) {
               </div>
             )}
             {item.content && <p><LinkedText text={item.content} /></p>}
+            {item.poll && <PollContent poll={item.poll} />}
             {item.kind === "wallpaper" && item.name && <p>{item.name}</p>}
             {item.kind === "wallpaper" && item.imageUrl && <ModeratedImages postId={item._id} kind="wallpaper" count={1} />}
             {item.kind === "post" && Boolean(item.imageUrls?.length || item.imageUrl) && (
@@ -877,7 +886,7 @@ function Content({ send }: { send: Send }) {
             {item.musicAttachments && item.musicAttachments.length > 0 && (
               <MusicAttachments attachments={item.musicAttachments} source={"moderation:" + item._id} />
             )}
-            {!item.content && !item.name && !item.imageUrls?.length && !item.imageUrl && !item.musicAttachments?.length && (
+            {!item.content && !item.name && !item.imageUrls?.length && !item.imageUrl && !item.musicAttachments?.length && !item.poll && (
               <p className="muted">Содержимое недоступно.</p>
             )}
             <div className="moderation-buttons">

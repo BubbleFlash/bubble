@@ -17,6 +17,7 @@ export function communityPermissions(community: CommunityAccess): CommunityPermi
     publish: community.permissions?.publish ?? DEFAULT_COMMUNITY_PERMISSIONS.publish,
     managePosts: community.permissions?.managePosts ?? DEFAULT_COMMUNITY_PERMISSIONS.managePosts,
     editAppearance: community.permissions?.editAppearance ?? DEFAULT_COMMUNITY_PERMISSIONS.editAppearance,
+    manageBans: community.permissions?.manageBans ?? "owner",
   };
 }
 

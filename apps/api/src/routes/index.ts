@@ -27,8 +27,11 @@ import {
   profileMusicQuerySchema,
   newsQuerySchema,
   sendMessageSchema,
+  pollVoteSchema,
+  pollVotersQuerySchema,
   communityListSchema,
   communityMemberListSchema,
+  communityBanSchema,
   communityMemberRoleSchema,
   communityMemberNoteSchema,
   communityTeamVisibilitySchema,
@@ -386,6 +389,9 @@ router.post(
   requireActive,
   asyncHandler(users.toggleFollow),
 );
+router.get("/users/me/blocks", requireAuth, asyncHandler(users.listBlockedUsers));
+router.put("/users/:username/block", requireAuth, requireActive, asyncHandler(users.blockUser));
+router.delete("/users/:username/block", requireAuth, requireActive, asyncHandler(users.blockUser));
 router.put("/users/:username/follow", requireAuth, requireActive, asyncHandler(users.follow));
 router.delete("/users/:username/follow", requireAuth, requireActive, asyncHandler(users.unfollow));
 router.delete("/users/:username/friend-request", requireAuth, requireActive, asyncHandler(users.declineFriendRequest));
@@ -461,6 +467,9 @@ router.put("/communities/:slug/posts/:id/pin", requireAuth, requireActive, async
 router.delete("/communities/:slug/posts/:id/pin", requireAuth, requireActive, asyncHandler(communities.pinPost));
 router.patch("/communities/:slug", requireAuth, requireActive, validate(updateCommunitySchema), asyncHandler(communities.update));
 router.put("/communities/:slug/permissions", requireAuth, requireActive, validate(communityPermissionsSchema), asyncHandler(communities.updatePermissions));
+router.get("/communities/:slug/bans", requireAuth, asyncHandler(communities.listBans));
+router.put("/communities/:slug/bans/:userId", requireAuth, requireActive, validate(communityBanSchema), asyncHandler(communities.changeBan));
+router.delete("/communities/:slug/bans/:userId", requireAuth, requireActive, asyncHandler(communities.changeBan));
 router.get("/communities/:slug/members", requireAuth, validate(communityMemberListSchema, "query"), asyncHandler(communities.members));
 router.get("/communities/:slug/managers", requireAuth, validate(communityMemberListSchema, "query"), asyncHandler(communities.managers));
 router.get("/communities/:slug/team", requireAuth, validate(communityMemberListSchema, "query"), asyncHandler(communities.team));
@@ -490,8 +499,9 @@ router.get(
   validate(paginationSchema, "query"),
   asyncHandler(posts.listPosts),
 );
+// A poll-specific creation URL lets older API versions reject the write instead of dropping the attachment.
 router.post(
-  "/posts",
+  ["/posts", "/posts/poll"],
   requireAuth,
   validate(createPostSchema),
   requireActive,
@@ -514,6 +524,10 @@ router.delete("/posts/:id", requireAuth, requireActive, asyncHandler(posts.delet
 router.post("/posts/:id/like", requireAuth, requireActive, asyncHandler(posts.setPostLike));
 router.put("/posts/:id/like", requireAuth, requireActive, asyncHandler(posts.setPostLike));
 router.delete("/posts/:id/like", requireAuth, requireActive, asyncHandler(posts.setPostLike));
+router.put("/posts/:id/poll/vote", requireAuth, requireActive, validate(pollVoteSchema), asyncHandler(posts.votePoll));
+router.delete("/posts/:id/poll/vote", requireAuth, requireActive, asyncHandler(posts.votePoll));
+router.patch("/posts/:id/poll", requireAuth, requireActive, asyncHandler(posts.votePoll));
+router.get("/posts/:id/poll/voters", requireAuth, validate(pollVotersQuerySchema, "query"), asyncHandler(posts.pollVoters));
 router.post("/posts/:id/view", requireAuth, viewLimiter, asyncHandler(posts.trackView));
 router.get("/posts/:id/comments", requireAuth, asyncHandler(posts.listComments));
 router.post(
@@ -635,7 +649,7 @@ router.get("/messages/unread-count", requireAuth, asyncHandler(messages.unreadCo
 router.post("/messages/images", requireAuth, uploadLimiter, parseImageUpload, requireActive, asyncHandler(messages.uploadImage));
 router.get("/messages/images/:imageId", requireAuth, asyncHandler(messages.imageUrl));
 router.post(
-  "/messages/with/:username",
+  ["/messages/with/:username", "/messages/with/:username/poll"],
   requireAuth,
   validate(sendMessageSchema),
   requireActive,
@@ -651,9 +665,13 @@ router.get(
 // After /messages/with/:username, so a user named "read" can still be messaged.
 router.post("/messages/:id/read", requireAuth, readLimiter, asyncHandler(messages.markRead));
 router.patch("/messages/:id/items/:messageId", requireAuth, requireActive, validate(editMessageSchema), asyncHandler(messages.editMessage));
+router.put("/messages/:id/items/:messageId/poll/vote", requireAuth, requireActive, validate(pollVoteSchema), asyncHandler(messages.votePoll));
+router.delete("/messages/:id/items/:messageId/poll/vote", requireAuth, requireActive, asyncHandler(messages.votePoll));
+router.patch("/messages/:id/items/:messageId/poll", requireAuth, requireActive, asyncHandler(messages.votePoll));
+router.get("/messages/:id/items/:messageId/poll/voters", requireAuth, validate(pollVotersQuerySchema, "query"), asyncHandler(messages.pollVoters));
 router.delete("/messages/:id/items/:messageId", requireAuth, requireActive, asyncHandler(messages.deleteMessage));
 router.post(
-  "/messages/:id",
+  ["/messages/:id", "/messages/:id/poll"],
   requireAuth,
   validate(sendMessageSchema),
   requireActive,

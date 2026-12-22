@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState } f
 import type { RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useAuth } from "../store/auth";
+import EmojiPickerLoading from "./EmojiPickerLoading";
 
 const EmojiPicker = lazy(() => import("./EmojiPicker"));
 
@@ -65,7 +66,7 @@ export default function EmojiInputButton({ field, value, onChange, maxLength, di
   return <>
     <button ref={button} type="button" className="emoji-input-button" disabled={disabled} aria-label="Выбрать эмодзи" title="Выбрать эмодзи" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen((current) => !current)}><EmojiIcon /></button>
     {open && user && root && createPortal(<div ref={popover} className="emoji-input-popover" style={position}>
-      <Suspense fallback={<div className="chat-emoji aero-panel" role="status">Загрузка эмодзи…</div>}>
+      <Suspense fallback={<EmojiPickerLoading id={id} onClose={() => { setOpen(false); button.current?.focus(); }} />}>
         <EmojiPicker id={id} userId={user.id} onSelect={insert} onClose={() => { setOpen(false); button.current?.focus(); }} />
       </Suspense>
     </div>, root)}

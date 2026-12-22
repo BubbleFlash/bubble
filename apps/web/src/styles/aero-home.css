@@ -78,6 +78,26 @@ html:has(.feed-window),
 .aero-home .composer .composer-footer .composer-controls { flex-wrap: wrap; gap: 4px; }
 .aero-home .composer .composer-footer .composer-controls .post-visibility { gap: 4px; }
 .aero-home .composer .composer-attachment { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 36px; width: 36px; height: 36px; min-width: 36px; min-height: 36px; padding: 0; }
+.aero-home .composer .post-audience { position: relative; flex: none; }
+.aero-home .composer .post-audience__trigger { display: flex; align-items: center; gap: 4px; white-space: nowrap; min-height: 36px; padding: 0 6px; }
+.aero-home .composer .post-audience__menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  display: grid;
+  gap: 4px;
+  min-width: 154px;
+  padding: 6px;
+  border: 1px solid var(--aero-color-border-strong);
+  border-radius: 6px;
+  background: var(--aero-gradient-panel);
+  box-shadow: 0 4px 10px var(--aero-color-shadow);
+}
+.aero-home .composer .post-audience__menu label { display: flex; align-items: center; gap: 8px; padding: 8px 6px; white-space: nowrap; cursor: pointer; border-radius: 4px; }
+.aero-home .composer .post-audience__menu label:hover { background: var(--aero-gradient-button-hover); }
+.aero-home :is(.composer, .chat-form) textarea { scrollbar-width: none; }
+.aero-home :is(.composer, .chat-form) textarea::-webkit-scrollbar { display: none; }
 .aero-home .composer textarea {
   --composer-min-height: 56px;
   --composer-max-height: min(55dvh, 480px);
@@ -558,6 +578,23 @@ html:has(.feed-window),
 .aero-home :is(.header-search input, .composer textarea, .inline-comments textarea):focus-visible {
   outline: 1px dotted var(--aero-color-focus); outline-offset: -4px;
 }
+/* Keep the frame outside the scrolling textarea's native paint layer. */
+.aero-home .composer .image-drop-field > textarea {
+  border-color: transparent;
+}
+.aero-home .composer .image-drop-field::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 1px solid var(--aero-color-border);
+  border-radius: var(--aero-radius-control);
+  pointer-events: none;
+  transition: border-color var(--aero-motion-duration);
+}
+.aero-home .composer .image-drop-field:has(> textarea:focus)::after {
+  border-color: var(--aero-color-border-strong);
+}
 .aero-home .inline-comments textarea { font-family: inherit; font-size: inherit; }
 .aero-home .inline-comments form { display: grid; gap: 8px; }
 .aero-home .inline-comments form > .btn { justify-self: end; }
@@ -749,19 +786,19 @@ html:has(.aero-home) {
   overflow-y: scroll;
   scrollbar-gutter: stable;
 }
-:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body)::-webkit-scrollbar { width: 16px; }
-:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body)::-webkit-scrollbar-track {
+:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body, .aero-home dialog, .aero-home dialog *)::-webkit-scrollbar { width: 16px; }
+:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body, .aero-home dialog, .aero-home dialog *)::-webkit-scrollbar-track {
   background: var(--aero-color-scrollbar-track);
   border-left: 1px solid var(--aero-color-border);
 }
-:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body)::-webkit-scrollbar-thumb {
+:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body, .aero-home dialog, .aero-home dialog *)::-webkit-scrollbar-thumb {
   min-height: 40px;
   border: 1px solid var(--aero-color-border);
   border-radius: 4px;
   background: var(--aero-gradient-scrollbar);
   box-shadow: inset 0 1px white;
 }
-:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body)::-webkit-scrollbar-thumb:hover {
+:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body, .aero-home dialog, .aero-home dialog *)::-webkit-scrollbar-thumb:hover {
   border-color: var(--aero-color-border-strong);
   background: var(--aero-gradient-scrollbar-hover);
 }
@@ -770,8 +807,11 @@ html[data-aero-no-scroll]:has(.aero-home)::-webkit-scrollbar-thumb {
   border-color: transparent;
   box-shadow: none;
 }
+@supports selector(::-webkit-scrollbar) {
+  .aero-home :is(dialog, dialog *) { scrollbar-color: auto; scrollbar-width: auto; }
+}
 @supports not selector(::-webkit-scrollbar) {
-  :is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body) {
+  :is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body, .aero-home dialog, .aero-home dialog *) {
     scrollbar-color: var(--aero-color-scrollbar-thumb) var(--aero-color-canvas);
   }
   html[data-aero-no-scroll]:has(.aero-home) { scrollbar-color: transparent var(--aero-color-scrollbar-track); }

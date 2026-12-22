@@ -1,10 +1,11 @@
+import { interactionText, showInteractionDenial } from "../lib/api";
 import { useProfile } from "../hooks/useSocial";
 import { displayNameOf } from "@commune/shared";
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { RowsSkeleton, ThreadSkeleton } from "../components/Skeleton";
 import type { FormEvent, KeyboardEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { MESSAGE_MAX_LENGTH, type MusicTrackDTO } from "@commune/shared";
+import { MESSAGE_MAX_LENGTH, pollInputSchema, type PollInput, type MusicTrackDTO } from "@commune/shared";
 import Avatar from "../components/Avatar";
 import MusicAttachmentPicker from "../components/MusicAttachmentPicker";
 import MusicAttachments from "../components/MusicAttachments";
@@ -13,11 +14,14 @@ import RepostCard from "../components/RepostCard";
 import EmojiText from "../components/EmojiText";
 import MessageContextMenu from "../components/MessageContextMenu";
 import { EmojiIcon } from "../components/EmojiInputButton";
+import EmojiPickerLoading from "../components/EmojiPickerLoading";
 import { LinkedText, LinkPreview, splitLinks } from "../components/LinkContent";
 import { useImageDraft } from "../hooks/useImageDraft";
 import { useImageDrop } from "../hooks/useImageDrop";
 import ImageDropHint from "../components/ImageDropHint";
 import Icon from "../components/Icon";
+import PollEditor, { PollAttachment } from "../components/PollEditor";
+import PollCard from "../components/PollCard";
 import SendButton from "../components/SendButton";
 import PlusBadge from "../components/PlusBadge";
 import { timeAgo } from "../components/PostCard";
@@ -66,6 +70,8 @@ function Composer({
   const mirror = useRef<HTMLDivElement>(null);
   const emojiButton = useRef<HTMLButtonElement>(null);
   const emojiId = useId();
+  const [poll, setPoll] = useState<PollInput>();
+  const [pollEditorOpen, setPollEditorOpen] = useState(false);
   const [tracks, setTracks] = useState<MusicTrackDTO[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
@@ -151,14 +157,15 @@ function Composer({
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
     const value = text.trim();
-    if ((!value && !tracks.length && !images.images.length) || busy || images.busy || !images.ready || sending.current || pickerOpen) return;
+    if ((poll && !pollInputSchema.safeParse(poll).success) || (!value && !tracks.length && !images.images.length && !poll) || busy || images.busy || !images.ready || sending.current || pickerOpen || pollEditorOpen) return;
     sending.current = true;
     if (!mobileKeyboard) field.current?.focus({ preventScroll: true });
     onStopTyping?.();
     try {
-      await onSend({ text: value, tracks, imageIds: images.images.map((image) => image.url!), clientMessageId: createId() });
+      await onSend({ text: value, tracks, imageIds: images.images.map((image) => image.url!), clientMessageId: createId(), poll });
       setText("");
       setTracks([]);
+      setPoll(undefined);
       images.clear();
     } catch {
       // Keep the draft available for correction or retry.
@@ -193,6 +200,7 @@ function Composer({
           <button type="button" className="btn btn-ghost" disabled={busy} aria-label={`Убрать ${track.title}`} onClick={() => setTracks((current) => current.filter((item) => item.id !== track.id))}>×</button>
         </div>)}
       </div>}
+      {poll && <PollAttachment value={poll} onEdit={() => setPollEditorOpen(true)} onRemove={() => setPoll(undefined)} disabled={busy} />}
       <div className="chat-form-row">
         <div className="image-drop-field">
         {text && <div ref={mirror} className="chat-form__mirror" aria-hidden="true"><EmojiText key={fontRevision} text={text} measureFont={inputFont} />{"\n"}</div>}
@@ -260,11 +268,12 @@ function Composer({
           {attachmentsOpen && <div id={attachmentsId} className="chat-attachments__menu" role="group" aria-label="Выберите вложение">
             <button type="button" disabled={busy || images.images.length >= 10} onClick={() => { setAttachmentsOpen(false); imageInput.current?.click(); }}><Icon name="image" size={18} /> Фото</button>
             <button type="button" disabled={busy} onClick={() => { setAttachmentsOpen(false); setPickerOpen(true); }}><Icon name="music" size={18} /> Музыка</button>
+            <button type="button" disabled={busy} aria-haspopup="dialog" onClick={() => { attachmentsButton.current?.focus(); setAttachmentsOpen(false); setPollEditorOpen(true); }}><Icon name="chart" size={18} /> Опрос</button>
           </div>}
         </div>
         </div>
         </div>
-        <SendButton disabled={busy || images.busy || !images.ready || (!text.trim() && !tracks.length && !images.images.length)}
+        <SendButton disabled={busy || images.busy || !images.ready || (poll && !pollInputSchema.safeParse(poll).success) || (!text.trim() && !tracks.length && !images.images.length && !poll)}
           onPointerDown={(event) => {
             if (mobileKeyboard && document.activeElement === field.current) event.preventDefault();
           }} />
@@ -274,11 +283,12 @@ function Composer({
           {text.length}/{MESSAGE_MAX_LENGTH}
         </span>
       )}
-      {emojiOpen && user && <Suspense fallback={<div className="chat-emoji aero-panel" role="status">Загрузка эмодзи…</div>}>
+      {emojiOpen && user && <Suspense fallback={<EmojiPickerLoading id={emojiId} onClose={() => { setEmojiOpen(false); emojiButton.current?.focus(); }} />}>
         <EmojiPicker id={emojiId} userId={user.id} onSelect={insertEmoji} onClose={() => { setEmojiOpen(false); emojiButton.current?.focus(); }} />
       </Suspense>}
     </form>
     {pickerOpen && <MusicAttachmentPicker selected={tracks} onChange={setTracks} onClose={() => setPickerOpen(false)} />}
+    {pollEditorOpen && <PollEditor initial={poll} onSave={(value) => { setPoll(value); setPollEditorOpen(false); }} onClose={() => setPollEditorOpen(false)} />}
     </>
   );
 }
@@ -299,10 +309,13 @@ function Thread({ id }: { id: string }) {
   useEffect(() => () => cancelLongPress(), []);
 
   // Live: join this conversation's room for typing and online status.
-  useEffect(() => joinConversation(id), [id]);
   const latest = thread.data?.pages[0];
+  const denial = latest?.conversation?.interactionDenied;
+  const blocked = Boolean(denial);
+  useEffect(() => { if (blocked) { setEditing(undefined); setMessageMenu(undefined); } }, [blocked]);
+  useEffect(() => { if (!blocked) return joinConversation(id); }, [id, blocked]);
   const otherId = latest?.conversation?.other.id;
-  const typing = useRealtime((s) => s.typing[id] === true);
+  const typing = useRealtime((s) => s.typing[id] === true) && !denial;
   const online = useRealtime((s) => otherId ? s.presence[otherId] : undefined) ?? latest?.conversation?.other.online ?? false;
 
   const messages = useMemo(() => {
@@ -410,7 +423,7 @@ function Thread({ id }: { id: string }) {
                 setMessageMenu({ id: m.id, text: m.text, x: rect.right, y: rect.top });
               }}
             >
-              <div className={`bubble${m.hasRepost || m.musicAttachments?.length || m.imageIds?.length || splitLinks(m.text).some((part) => part.href) ? " bubble--music" : ""}`}
+              <div className={`bubble${m.hasRepost || m.poll || m.musicAttachments?.length || m.imageIds?.length || splitLinks(m.text).some((part) => part.href) ? " bubble--music" : ""}`}
                 onContextMenu={(event) => {
                   if (!mine || pending || draft) return;
                   event.preventDefault();
@@ -437,13 +450,14 @@ function Thread({ id }: { id: string }) {
                 }}>
                   <textarea value={draft.text} maxLength={MESSAGE_MAX_LENGTH} aria-label="Текст сообщения" autoFocus onChange={(event) => setEditing({ id: m.id, text: event.target.value })} />
                   <div className="chat-message-actions">
-                    <button className="btn" disabled={change.isPending || (!draft.text.trim() && !m.imageIds?.length && !m.musicAttachments?.length && !m.hasRepost)}>Сохранить</button>
+                    <button className="btn" disabled={change.isPending || (!draft.text.trim() && !m.imageIds?.length && !m.musicAttachments?.length && !m.hasRepost && !m.poll)}>Сохранить</button>
                     <button className="btn btn-ghost chat-edit__cancel" type="button" disabled={change.isPending} onClick={() => { change.reset(); setEditing(undefined); }}>Отмена</button>
                   </div>
                 </form> : m.text && <><span><MessageText text={m.text} /></span><LinkPreview text={m.text} /></>}
                 {(m.imageIds?.length ?? 0) > 0 && <MessageImages ids={m.imageIds!} />}
                 {(m.musicAttachments?.length ?? 0) > 0 && <MusicAttachments attachments={m.musicAttachments!} source={`message:${m.senderId}:${m.clientMessageId ?? m.id}`} />}
                 {m.repost && <RepostCard preview={m.repost} source={`message-repost:${m.id}`} />}
+                {m.poll && <PollCard poll={m.poll} target={{ kind: "message", id: m.id, conversationId: id }} disabled={pending} denial={denial} />}
                 {m.hasRepost && !m.repost && <p className="muted">Загрузка репоста…</p>}
                 <time
                   className="bubble-time"
@@ -473,12 +487,12 @@ function Thread({ id }: { id: string }) {
         )}
       </div>
 
-      {messageMenu && <MessageContextMenu key={`${messageMenu.id}:${messageMenu.x}:${messageMenu.y}`} x={messageMenu.x} y={messageMenu.y} busy={change.isPending}
+      {messageMenu && !denial && <MessageContextMenu key={`${messageMenu.id}:${messageMenu.x}:${messageMenu.y}`} x={messageMenu.x} y={messageMenu.y} busy={change.isPending}
         onClose={() => setMessageMenu(undefined)}
         onEdit={() => { change.reset(); setEditing({ id: messageMenu.id, text: messageMenu.text }); setMessageMenu(undefined); }}
         onDelete={() => { const messageId = messageMenu.id; setMessageMenu(undefined); if (window.confirm("Удалить сообщение у обоих участников?")) change.mutate({ messageId }); }} />}
 
-      <Composer
+      {denial ? <div className="chat-form"><button className="btn btn-ghost" type="button" onClick={() => showInteractionDenial(denial)}>{interactionText(denial)}</button></div> : <Composer
         busy={send.isPending}
         error={send.isError ? send.error.message : null}
         onTyping={() => noteTyping(id)}
@@ -487,7 +501,7 @@ function Thread({ id }: { id: string }) {
           stick.current = true;
           return send.mutateAsync(text);
         }}
-      />
+      />}
     </>
   );
 }
@@ -511,14 +525,14 @@ function NewChat({ username }: { username: string }) {
       <div className="chat-messages">
         <p className="muted center">{name && `Поздоровайтесь с ${name}. `} Соблюдайте правила общения: пользователи могут пожаловаться на нарушения.</p>
       </div>
-      <Composer
+      {recipient?.interactionDenied ? <div className="chat-form"><button className="btn btn-ghost" type="button" onClick={() => showInteractionDenial(recipient.interactionDenied!)}>{interactionText(recipient.interactionDenied)}</button></div> : <Composer
         busy={start.isPending}
         error={start.isError ? start.error.message : null}
         onSend={async (text) => {
           const res = await start.mutateAsync(text);
           navigate(`/messages/${res.conversationId}`, { replace: true });
         }}
-      />
+      />}
     </>
   );
 }

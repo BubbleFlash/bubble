@@ -17,7 +17,7 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
       void recordError({ source: "api", message: err.message, status: 503, category: "mail",
         route: `${req.method} ${req.baseUrl}${req.route?.path ?? req.path}`, requestId: String(req.id ?? "") });
     }
-    return res.status(err.status).json({ error: err.message, restriction: err.restriction });
+    return res.status(err.status).json({ error: err.message, restriction: err.restriction, interactionDenied: err.interactionDenied });
   }
   // Malformed JSON body
   if (err instanceof SyntaxError && "body" in err) {

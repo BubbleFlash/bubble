@@ -1,13 +1,16 @@
 import { accountRestriction } from "../services/restrictions.js";
 import type { Request, Response } from "express";
 import mongoose from "mongoose";
-import type { AvatarFrame, ConversationDTO, MessageDTO, MessagePage, RepostSource, SendMessageInput } from "@commune/shared";
+import type { AvatarFrame, ConversationDTO, MessageDTO, MessagePage, PollDTO, PollVotersQuery, RepostSource, SendMessageInput } from "@commune/shared";
 import { Conversation } from "../models/Conversation.js";
 import { Message } from "../models/Message.js";
 import { MessageImage } from "../models/MessageImage.js";
 import { randomBytes } from "node:crypto";
 import { detectImageType } from "../utils/images.js";
 import { createDownloadUrl, uploadObject } from "../services/storageService.js";
+import { cancelPollVote, closePoll, deletePollVotes, initialPoll, listPollVoters, newPoll, pollResult, pollScope, presentPolls, voteInPoll } from "../services/polls.js";
+import { locked } from "../services/writeLocks.js";
+import { pairScope, personalBlock, postScope, permitPost, requirePair } from "../services/interactionAccess.js";
 import { loadPostMusic, validateMusicTrackIds } from "../services/postMusic.js";
 import { presentReposts, validateRepostSource, type ValidatedRepostSource } from "../services/repostService.js";
 import { notifyRepost } from "../services/notificationService.js";
@@ -46,6 +49,7 @@ interface LeanMessage {
   musicTrackIds?: unknown[];
   clientMessageId?: string;
   imageIds?: unknown[];
+  poll?: import("../services/polls.js").StoredPoll;
   repost?: { post: mongoose.Types.ObjectId; comment?: mongoose.Types.ObjectId };
   createdAt: Date;
   editedAt?: Date;
@@ -55,11 +59,11 @@ const str = (v: unknown) => String(v);
 const pairKey = (a: string, b: string) => [a, b].sort().join(":");
 const newestFirst = { createdAt: -1, _id: -1 } as const;
 
-function messageText(message: { text: string; imageIds?: unknown[]; repost?: unknown }) {
-  return message.text || (message.repost ? "Репост" : message.imageIds?.length ? "Фото" : "Музыка");
+function messageText(message: { text: string; imageIds?: unknown[]; repost?: unknown; poll?: { question: string } }) {
+  return message.text || (message.poll ? `Опрос: ${message.poll.question}` : message.repost ? "Репост" : message.imageIds?.length ? "Фото" : "Музыка");
 }
 
-function toMessageDTO(m: LeanMessage, musicAttachments: MessageDTO["musicAttachments"] = [], repost?: MessageDTO["repost"]): MessageDTO {
+function toMessageDTO(m: LeanMessage, musicAttachments: MessageDTO["musicAttachments"] = [], repost?: MessageDTO["repost"], poll?: PollDTO): MessageDTO {
   return {
     id: str(m._id),
     conversationId: str(m.conversation),
@@ -67,6 +71,7 @@ function toMessageDTO(m: LeanMessage, musicAttachments: MessageDTO["musicAttachm
     text: m.text,
     musicAttachments,
     imageIds: (m.imageIds ?? []).map(str),
+    ...(m.poll ? { poll: poll ?? initialPoll(m.poll) } : {}),
     ...(m.repost ? { hasRepost: true, repost } : {}),
     ...(m.clientMessageId ? { clientMessageId: m.clientMessageId } : {}),
     createdAt: m.createdAt.toISOString(),
@@ -129,12 +134,12 @@ async function notifyByPush(convoId: string, me: string, otherId: string, text: 
   });
 }
 
-async function saveMessage(convoId: string, me: string, otherId: string, input: SendMessageInput, source?: ValidatedRepostSource) {
+async function saveMessage(convoId: string, me: string, otherId: string, input: SendMessageInput, poll: ReturnType<typeof newPoll>, source?: ValidatedRepostSource) {
   const { text, musicTrackIds = [], clientMessageId, imageIds = [], repost } = input;
   const post = source?.post;
   const repostAncestors = post ? [...(post.repostAncestors ?? []), post._id] : undefined;
-  const message = await Message.create({ conversation: convoId, sender: me, text, musicTrackIds, clientMessageId, imageIds, repost, repostAncestors });
-  const summary = messageText({ text, repost, imageIds });
+  const message = await Message.create({ conversation: convoId, sender: me, text, musicTrackIds, clientMessageId, imageIds, repost, repostAncestors, poll });
+  const summary = messageText({ text, repost, imageIds, poll });
   await Conversation.updateOne(
     { _id: convoId },
     {
@@ -146,14 +151,19 @@ async function saveMessage(convoId: string, me: string, otherId: string, input: 
   const music = await loadPostMusic([row]);
   // Live events carry no repost preview. Each participant fetches their own accessible version.
   const dto = toMessageDTO(row, music.get(str(row._id)) ?? []);
-  // Live delivery to the recipient, and to the sender's other tabs and devices.
+  const senderDto = row.poll ? { ...dto, poll: await pollResult("message", row, me) } : dto;
+  // A poll author can see results earlier than the recipient, so deliver separate projections.
+  const delivery = row.poll ? Promise.all([
+    emitToUsers([me], "message:new", { message: senderDto }),
+    emitToUsers([otherId], "message:new", { message: dto }),
+  ]) : emitToUsers([me, otherId], "message:new", { message: dto });
   const [, , [repostPreview]] = await Promise.all([
-    emitToUsers([me, otherId], "message:new", { message: dto }),
+    delivery,
     notifyByPush(convoId, me, otherId, summary),
     presentReposts([row.repost], me),
     source && notifyRepost(source, me),
   ]);
-  return { ...dto, ...(repostPreview ? { repost: repostPreview } : {}) };
+  return { ...senderDto, ...(repostPreview ? { repost: repostPreview } : {}) };
 }
 
 /** GET /messages: your conversations, most recent first. */
@@ -170,7 +180,7 @@ export async function listConversations(req: Request, res: Response) {
       pipeline: [
         { $sort: newestFirst },
         { $limit: 1 },
-        { $project: { text: 1, imageIds: 1, repost: 1, sender: 1, createdAt: 1 } },
+        { $project: { text: 1, imageIds: 1, repost: 1, "poll.question": 1, sender: 1, createdAt: 1 } },
       ],
       as: "last",
     } },
@@ -215,7 +225,8 @@ async function markConversationRead(convo: LeanConversation, me: string, otherId
     { $set: { [counter]: 0 } },
   );
   if (result.modifiedCount) {
-    await emitToUsers([otherId, me], "message:read", { conversationId, readerId: me });
+    const blocked = await personalBlock(me, otherId);
+    await emitToUsers(blocked ? [me] : [otherId, me], "message:read", { conversationId, readerId: me });
   }
 }
 
@@ -250,16 +261,20 @@ export async function getMessages(req: Request, res: Response) {
     .select(USER_FIELDS)
     .lean()) as unknown as LeanUser | null;
   page.reverse(); // oldest first for display
-  const [music, reposts] = await Promise.all([
+  const denial = await personalBlock(me, otherId);
+  const [music, reposts, polls] = await Promise.all([
     loadPostMusic(page),
     presentReposts(page.map((row) => row.repost), me),
+    presentPolls("message", page, me),
   ]);
+  if (denial) for (const poll of polls.values()) { poll.canVote = false; poll.canClose = false; }
   const result: MessagePage & { conversation?: ConversationDTO } = {
-    items: page.map((row, index) => toMessageDTO(row, music.get(str(row._id)) ?? [], reposts[index])),
+    items: page.map((row, index) => toMessageDTO(row, music.get(str(row._id)) ?? [], reposts[index], polls.get(str(row._id)))),
     nextCursor,
   };
   if (!cursor && other) {
     result.conversation = toConversationDTO(convo, me, other, page.at(-1));
+    result.conversation.interactionDenied = denial;
     result.conversation.other.online = (await onlineUsers([otherId])).has(otherId);
   }
   res.json(result);
@@ -285,51 +300,93 @@ async function clearLegacyPreview(convo: LeanConversation, message: Pick<LeanMes
 
 export async function editMessage(req: Request, res: Response) {
   const { convo, otherId, filter, message } = await ownMessage(req);
-  const { text } = req.body as { text: string };
-  if (!text && !message.imageIds?.length && !message.musicTrackIds?.length && !message.repost) {
-    throw badRequest("Write a message or attach a file");
-  }
-  if (text !== message.text) {
-    const result = await Message.updateOne(filter, { $set: { text, editedAt: new Date() } });
-    if (!result.matchedCount) throw notFound("Message not found");
-    await clearLegacyPreview(convo, message);
-    await emitToUsers([req.userId!, otherId], "message:changed", { conversationId: str(convo._id) });
-  }
-  res.status(204).end();
+  await locked([pairScope(req.userId!, otherId)], async () => {
+    await requirePair(req.userId!, otherId);
+    const { text } = req.body as { text: string };
+    if (!text && !message.imageIds?.length && !message.musicTrackIds?.length && !message.repost && !message.poll) {
+      throw badRequest("Write a message or attach a file");
+    }
+    if (text !== message.text) {
+      const result = await Message.updateOne(filter, { $set: { text, editedAt: new Date() } });
+      if (!result.matchedCount) throw notFound("Message not found");
+      await clearLegacyPreview(convo, message);
+      await emitToUsers([req.userId!, otherId], "message:changed", { conversationId: str(convo._id) });
+    }
+    res.status(204).end();
+  });
+}
+
+export async function votePoll(req: Request, res: Response) {
+  const me = req.userId!;
+  const { convo, otherId } = await loadConversation(req.params.id, me);
+  const id = req.params.messageId;
+  if (!mongoose.isObjectIdOrHexString(id)) throw notFound("Message not found");
+  const filter = { _id: id, conversation: convo._id, "poll.question": { $exists: true } };
+  await locked([pairScope(me, otherId), pollScope("message", id)], async () => {
+    await requirePair(me, otherId);
+    const message = await Message.findOne(filter).lean();
+    if (!message?.poll) throw notFound("Poll not found");
+    const poll = req.method === "DELETE" ? await cancelPollVote("message", message, me)
+      : req.method === "PATCH" ? await closePoll("message", message, me)
+      : await voteInPoll("message", message, me, req.body.options ?? [req.body.option]);
+    if (!await Message.exists(filter)) {
+      await deletePollVotes("message", message._id);
+      throw notFound("Poll not found");
+    }
+    await emitToUsers([me, otherId], "message:changed", { conversationId: str(convo._id) });
+    res.json(poll);
+  });
+}
+
+export async function pollVoters(req: Request, res: Response) {
+  const { convo } = await loadConversation(req.params.id, req.userId!);
+  const id = req.params.messageId;
+  if (!mongoose.isObjectIdOrHexString(id)) throw notFound("Message not found");
+  const message = await Message.findOne({ _id: id, conversation: convo._id }).lean();
+  if (!message) throw notFound("Message not found");
+  res.json(await listPollVoters("message", message, req.userId!, res.locals.query as PollVotersQuery));
 }
 
 export async function deleteMessage(req: Request, res: Response) {
   const { convo, otherId, filter, message } = await ownMessage(req);
-  const deleted = await Message.deleteOne(filter);
-  if (deleted.deletedCount) {
-    const counter = `unread.${otherId}`;
-    const unread = convo.unread?.[otherId] ?? 0;
-    const newerFromSender = unread ? await Message.countDocuments({
-      conversation: convo._id,
-      sender: req.userId!,
-      $or: [{ createdAt: { $gt: message.createdAt } }, { createdAt: message.createdAt, _id: { $gt: message._id } }],
-    }) : 0;
-    await Promise.all([
-      clearLegacyPreview(convo, message),
-      unread > newerFromSender && Conversation.updateOne(
-        { _id: convo._id, [counter]: unread, lastMessageAt: convo.lastMessageAt },
-        { $inc: { [counter]: -1 } },
-      ),
-    ]);
-    await emitToUsers([req.userId!, otherId], "message:changed", { conversationId: str(convo._id) });
-  }
-  res.status(204).end();
+  await locked([pairScope(req.userId!, otherId), pollScope("message", message._id)], async () => {
+    await requirePair(req.userId!, otherId);
+    const deleted = await Message.deleteOne(filter);
+    if (deleted.deletedCount) {
+      const counter = `unread.${otherId}`;
+      const unread = convo.unread?.[otherId] ?? 0;
+      const newerFromSender = unread ? await Message.countDocuments({
+        conversation: convo._id,
+        sender: req.userId!,
+        $or: [{ createdAt: { $gt: message.createdAt } }, { createdAt: message.createdAt, _id: { $gt: message._id } }],
+      }) : 0;
+      await Promise.all([
+        message.poll && deletePollVotes("message", message._id),
+        clearLegacyPreview(convo, message),
+        unread > newerFromSender && Conversation.updateOne(
+          { _id: convo._id, [counter]: unread, lastMessageAt: convo.lastMessageAt },
+          { $inc: { [counter]: -1 } },
+        ),
+      ]);
+      await emitToUsers([req.userId!, otherId], "message:changed", { conversationId: str(convo._id) });
+    }
+    res.status(204).end();
+  });
 }
 
 /** POST /messages/:id: reply in an existing conversation. */
 export async function send(req: Request, res: Response) {
   const me = req.userId!;
   const { convo, otherId } = await loadConversation(req.params.id, me);
-  const other = await User.findById(otherId).select("banned accountRestriction deletionExpiresAt anonymizedAt").lean();
-  if (!other || other.deletionExpiresAt || other.anonymizedAt || accountRestriction(other)) throw forbidden("You can't message this account");
   const input = req.body as SendMessageInput;
   const source = await validateMessageAttachments(me, input);
-  res.status(201).json(await saveMessage(str(convo._id), me, otherId, input, source));
+  await locked([pairScope(me, otherId), ...(source ? [postScope(source.post, me)] : [])], async () => {
+    await requirePair(me, otherId);
+    if (source) await permitPost(source.post, me);
+    const other = await User.findById(otherId).select("banned accountRestriction deletionExpiresAt anonymizedAt").lean();
+    if (!other || other.deletionExpiresAt || other.anonymizedAt || accountRestriction(other)) throw forbidden("You can't message this account");
+    res.status(201).json(await saveMessage(str(convo._id), me, otherId, input, newPoll(input.poll), source));
+  });
 }
 
 /** POST /messages/with/:username: send to a person, creating the conversation if needed. */
@@ -339,19 +396,23 @@ export async function start(req: Request, res: Response) {
   const targetId = str(target._id);
   if (targetId === me) throw badRequest("You can't message yourself");
   if (accountRestriction(target)) throw forbidden("You can't message this account");
-
   const input = req.body as SendMessageInput;
   const source = await validateMessageAttachments(me, input);
-  const key = pairKey(me, targetId);
-  if (env.NODE_ENV !== "test" && !await Conversation.exists({ key }) && !await allowAccountAction(req, res, "chat-create", targetId)) return;
-  const convo = (await Conversation.findOneAndUpdate(
-    { key },
-    { $setOnInsert: { key, participants: [me, targetId], lastMessageAt: new Date() } },
-    { upsert: true, new: true },
-  ).lean()) as unknown as LeanConversation;
+  await locked([pairScope(me, targetId), ...(source ? [postScope(source.post, me)] : [])], async () => {
+    await requirePair(me, targetId);
+    if (source) await permitPost(source.post, me);
+    const key = pairKey(me, targetId);
+    if (env.NODE_ENV !== "test" && !await Conversation.exists({ key }) && !await allowAccountAction(req, res, "chat-create", targetId)) return;
+    const poll = newPoll(input.poll);
+    const convo = (await Conversation.findOneAndUpdate(
+      { key },
+      { $setOnInsert: { key, participants: [me, targetId], lastMessageAt: new Date() } },
+      { upsert: true, new: true },
+    ).lean()) as unknown as LeanConversation;
 
-  const message = await saveMessage(str(convo._id), me, targetId, input, source);
-  res.status(201).json({ conversationId: str(convo._id), message });
+    const message = await saveMessage(str(convo._id), me, targetId, input, poll, source);
+    res.status(201).json({ conversationId: str(convo._id), message });
+  });
 }
 
 async function validateMessageAttachments(userId: string, { musicTrackIds = [], imageIds = [], repost }: {

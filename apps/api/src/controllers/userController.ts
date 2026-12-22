@@ -1,6 +1,9 @@
 import type { Request, Response } from "express";
 import mongoose from "mongoose";
 import { fontUploadUrlSchema, usernameSchema, type UpdateAppearanceInput } from "@commune/shared";
+import { UserBlock } from "../models/InteractionBlock.js";
+import { blockId, pairBlocks, pairScope, personalDenial, requirePair } from "../services/interactionAccess.js";
+import { locked } from "../services/writeLocks.js";
 import { Follow } from "../models/Follow.js";
 import { Notification } from "../models/Notification.js";
 import { emitToUsers } from "../services/realtime.js";
@@ -39,19 +42,21 @@ export async function onlineProfiles(req: Request, res: Response) {
 }
 
 async function buildProfile(user: Awaited<ReturnType<typeof findByUsername>>, viewerId: string) {
-  const [followerCount, followingCount, follows, followedBy, online] = await Promise.all([
+  const [followerCount, followingCount, follows, followedBy, online, blocks] = await Promise.all([
     Follow.countDocuments({ following: user._id }),
     Follow.countDocuments({ follower: user._id }),
     Follow.exists({ follower: viewerId, following: user._id }),
     Follow.exists({ follower: user._id, following: viewerId, requestDeclined: { $ne: true } }),
     onlineUsers([user._id.toString()]),
+    pairBlocks(viewerId, user._id),
   ]);
   return { ...toProfileDTO(
     user,
     { followerCount, followingCount },
     Boolean(follows),
     Boolean(followedBy),
-  ), online: !accountRestriction(user) && online.has(user._id.toString()) };
+  ), online: !accountRestriction(user) && online.has(user._id.toString()),
+    ...(blocks.length ? { interactionDenied: personalDenial, blockedByMe: blocks.some(block => String(block.blocker) === viewerId) } : {}) };
 }
 
 export async function me(req: Request, res: Response) {
@@ -177,38 +182,74 @@ export async function toggleFollow(req: Request, res: Response) {
   const user = await findByUsername(req.params.username);
   if (user._id.toString() === req.userId) throw badRequest("You can't follow yourself");
 
-  const removed = await Follow.findOneAndDelete({ follower: req.userId, following: user._id });
-  if (!removed) {
-    try {
-      await Follow.create({ follower: req.userId, following: user._id });
-      await notify({ user: user._id, actor: req.userId!, type: "follow" });
-    } catch (err) {
-      // A concurrent request already created the follow; treat as success.
-      if ((err as { code?: number }).code !== 11000) throw err;
+  await locked([pairScope(req.userId, user._id)], async () => {
+    await requirePair(req.userId!, user._id);
+    const removed = await Follow.findOneAndDelete({ follower: req.userId, following: user._id });
+    if (!removed) {
+      try {
+        await Follow.create({ follower: req.userId, following: user._id });
+        await notify({ user: user._id, actor: req.userId!, type: "follow" });
+      } catch (err) {
+        // A concurrent request already created the follow; treat as success.
+        if ((err as { code?: number }).code !== 11000) throw err;
+      }
     }
-  }
-  res.json(await buildProfile(user, req.userId!));
+    res.json(await buildProfile(user, req.userId!));
+  });
 }
 
 /** Idempotent creation; the unique pair index arbitrates concurrent inserts. */
 export async function follow(req: Request, res: Response) {
   const user = await findByUsername(req.params.username);
   if (user._id.toString() === req.userId) throw badRequest("You can't follow yourself");
-  try {
-    await Follow.create({ follower: req.userId, following: user._id });
-    if (!(await Follow.exists({ follower: user._id, following: req.userId }))) {
-      await notify({ user: user._id, actor: req.userId!, type: "follow" });
+  await locked([pairScope(req.userId, user._id)], async () => {
+    await requirePair(req.userId!, user._id);
+    try {
+      await Follow.create({ follower: req.userId, following: user._id });
+      if (!(await Follow.exists({ follower: user._id, following: req.userId }))) {
+        await notify({ user: user._id, actor: req.userId!, type: "follow" });
+      }
+    } catch (err) {
+      if ((err as { code?: number }).code !== 11000) throw err;
     }
-  } catch (err) {
-    if ((err as { code?: number }).code !== 11000) throw err;
-  }
-  res.json(await buildProfile(user, req.userId!));
+    res.json(await buildProfile(user, req.userId!));
+  });
 }
 
 export async function unfollow(req: Request, res: Response) {
   const user = await findByUsername(req.params.username);
   await Follow.findOneAndDelete({ follower: req.userId, following: user._id });
   res.json(await buildProfile(user, req.userId!));
+}
+
+export async function blockUser(req: Request, res: Response) {
+  const me = req.userId!;
+  const target = await findByUsername(req.params.username);
+  const other = String(target._id);
+  if (me === other) throw badRequest("You can't block yourself");
+  await locked([pairScope(me, other)], async () => {
+    const _id = blockId(me, other);
+    const pairs = [{ follower: me, following: other }, { follower: other, following: me }];
+    if (req.method === "DELETE") {
+      // Finish the relationship cleanup even if a previous block request failed partway.
+      if (await UserBlock.exists({ _id })) await Follow.deleteMany({ $or: pairs });
+      await UserBlock.deleteOne({ _id });
+    } else {
+      await UserBlock.updateOne({ _id }, { $setOnInsert: { blocker: me, blocked: other } }, { upsert: true });
+      await Follow.deleteMany({ $or: pairs });
+      await Notification.deleteMany({ type: "follow", $or: [{ user: me, actor: other }, { user: other, actor: me }] });
+    }
+    await emitToUsers([me, other], "notification:new");
+    await emitToUsers([me, other], "interaction:changed", { peerIds: [me, other] });
+    res.json(await buildProfile(target, me));
+  });
+}
+export async function listBlockedUsers(req: Request, res: Response) {
+  const after = typeof req.query.after === "string" ? req.query.after : undefined;
+  const rows = await UserBlock.find({ blocker: req.userId, ...(after ? { _id: { $gt: after } } : {}) }).sort({ _id: 1 }).limit(51).lean();
+  const blocks = rows.slice(0, 50);
+  const users = await User.find({ _id: { $in: blocks.map(b => b.blocked) } }).select("username displayName avatarUrl").lean();
+  res.json({ items: users.map(u => ({ id: String(u._id), username: u.username, displayName: u.displayName, avatarUrl: u.avatarUrl })), nextCursor: rows.length > 50 ? blocks.at(-1)!._id : null });
 }
 
 export async function declineFriendRequest(req: Request, res: Response) {

@@ -51,8 +51,14 @@ export class Membership {
     }
   }
 
-  async participants(conversationId: string): Promise<string[] | null> {
-    const hit = this.cache.get(conversationId);
+  invalidate() { this.cache.clear(); }
+
+  async canInteract(conversationId: string, userId: string) {
+    return (await this.participants(conversationId, true))?.includes(userId) ?? false;
+  }
+
+  async participants(conversationId: string, fresh = false): Promise<string[] | null> {
+    const hit = fresh ? undefined : this.cache.get(conversationId);
     if (hit && hit.expires > Date.now()) return hit.participants;
 
     try {

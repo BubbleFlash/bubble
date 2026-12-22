@@ -1,6 +1,7 @@
 import { contentModerationFields } from "./moderationFields.js";
 import { Schema, model } from "mongoose";
 import { COMMUNITY_POST_LENGTH, postVisibilitySchema } from "@commune/shared";
+import { pollSchema } from "./poll.js";
 import { repostSource } from "./repostSource.js";
 
 const postSchema = new Schema(
@@ -17,6 +18,7 @@ const postSchema = new Schema(
     hideAuthor: { type: Boolean, default: false },
     adult: { type: Boolean, default: false },
     visibility: { type: String, enum: postVisibilitySchema.options, default: "public" },
+    poll: { type: pollSchema },
     repost: { type: repostSource },
     // Oldest first. These ids survive deletion of an ancestor so descendants remain countable.
     repostAncestors: { type: [Schema.Types.ObjectId], default: undefined, index: true },

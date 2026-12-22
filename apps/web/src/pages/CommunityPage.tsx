@@ -74,7 +74,7 @@ function CommunityView({ slug }: { slug: string }) {
   const c = community.data;
   const busy = join.isPending || leave.isPending;
   const showEdit = editing && c.actions.editAppearance;
-  const canOpenManagement = c.actions.manageMembers;
+  const canOpenManagement = c.actions.manageMembers || c.actions.manageBans;
 
   function editAppearance(community: CommunityDTO) {
     setManaging(false);

@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
-import type { ConversationDTO, MessageDTO, MessagePage, MusicTrackDTO } from "@commune/shared";
+import { DEFAULT_POLL_RESULTS_VISIBILITY, type ConversationDTO, type MessageDTO, type MessagePage, type MusicTrackDTO, type PollInput } from "@commune/shared";
 import { api } from "../lib/api";
 import { isRealtimeConnected } from "../lib/realtime";
 import { readAcrossTabs, sharedStaleTime } from "../lib/tabQueries";
@@ -79,12 +79,13 @@ export function useThread(id: string | undefined) {
 
 /** Ids of messages that are still being sent start with this. */
 export const PENDING_PREFIX = "tmp-";
-export type MessageDraft = { text: string; tracks: MusicTrackDTO[]; clientMessageId: string; imageIds: string[] };
+export type MessageDraft = { text: string; tracks: MusicTrackDTO[]; clientMessageId: string; imageIds: string[]; poll?: PollInput };
 const messageBody = (draft: MessageDraft) => ({
   text: draft.text,
   musicTrackIds: draft.tracks.map((track) => track.id),
   imageIds: draft.imageIds,
   clientMessageId: draft.clientMessageId,
+  ...(draft.poll ? { poll: draft.poll } : {}),
 });
 
 /**
@@ -97,10 +98,12 @@ export function useSendMessage(id: string) {
   const key = ["thread", id];
   return useMutation({
     mutationFn: (draft: MessageDraft) =>
-      api<MessageDTO>(`/messages/${id}`, { method: "POST", body: messageBody(draft) }),
+      api<MessageDTO>(`/messages/${id}${draft.poll ? "/poll" : ""}`, { method: "POST", body: messageBody(draft) }),
     onMutate: async (draft) => {
       await qc.cancelQueries({ queryKey: key });
       const tempId = `${PENDING_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`;
+      const resultsVisibility = draft.poll?.resultsVisibility ?? DEFAULT_POLL_RESULTS_VISIBILITY;
+      const resultsVisible = resultsVisibility !== "afterClose";
       const temp: MessageDTO = {
         id: tempId,
         conversationId: id,
@@ -108,6 +111,11 @@ export function useSendMessage(id: string) {
         text: draft.text,
         clientMessageId: draft.clientMessageId,
         imageIds: draft.imageIds,
+        ...(draft.poll ? { poll: {
+          question: draft.poll.question, options: draft.poll.options.map(text => resultsVisible ? { text, votes: 0, percent: 0 } : { text }),
+          ...(resultsVisible ? { totalVotes: 0 } : {}), myVote: null, multiple: draft.poll.multiple, anonymous: draft.poll.anonymous,
+          resultsVisibility, resultsVisible, closesAt: draft.poll.closesAt,
+        } } : {}),
         musicAttachments: draft.tracks.map(({ id, title, artist, duration }) => ({ id, title, artist, duration, unavailable: false })),
         createdAt: new Date().toISOString(),
       };
@@ -165,7 +173,7 @@ export function useStartChat(username: string) {
   return useMutation({
     mutationFn: (draft: MessageDraft) =>
       api<{ conversationId: string; message: MessageDTO }>(
-        `/messages/with/${encodeURIComponent(username)}`,
+        `/messages/with/${encodeURIComponent(username)}${draft.poll ? "/poll" : ""}`,
         {
           method: "POST",
           body: messageBody(draft),

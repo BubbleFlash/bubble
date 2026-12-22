@@ -31,7 +31,7 @@ export default function CommunityPostEditor({ post, onClose, retained }: { post:
   const musicCount = music.length + newMusic.length;
   const imageCount = images.length + imageDraft.images.length;
   const valid = (content.trim() === post.content || content.trim().length <= maxLength)
-    && Boolean(content.trim() || imageCount || musicCount || post.repost)
+    && Boolean(content.trim() || imageCount || musicCount || post.repost || post.poll)
     && imageDraft.ready && !imageDraft.busy;
   const contentChanged = content.trim() !== post.content;
   const imagesChanged = images.length !== (post.imageUrls?.length || Number(Boolean(post.imageUrl))) || Boolean(imageDraft.images.length);

@@ -82,7 +82,7 @@ export async function listContent(req: Request, res: Response) {
       ] } }] : []),
       { $sort: { moderationOrder: -1, _id: -1 } },
       { $limit: 31 },
-      { $project: { content: 1, moderationState: 1, moderationReviewPending: 1, purgedAt: 1, deletionPending: 1, author: 1, createdAt: 1, imageUrl: 1, imageUrls: 1, musicTrackIds: 1, post: 1, name: 1, moderationOrder: 1 } },
+      { $project: { content: 1, moderationState: 1, moderationReviewPending: 1, purgedAt: 1, deletionPending: 1, author: 1, createdAt: 1, imageUrl: 1, imageUrls: 1, musicTrackIds: 1, poll: 1, post: 1, name: 1, moderationOrder: 1 } },
     ]);
     await model.populate(rows, { path: "author", select: "username displayName avatarUrl avatarFrame" });
     return rows.map((row) => ({ ...row, ...(type === "wallpaper" && row.purgedAt ? { imageUrl: undefined } : {}), kind: type }));
@@ -246,7 +246,7 @@ export async function listReports(req: Request, res: Response) {
           const target =
             reportKind === "post"
               ? await Post.findById(row.post)
-                  .select("author content imageUrl imageUrls createdAt moderationState purgedAt deletionPending moderationReviewPending")
+                  .select("author content imageUrl imageUrls poll createdAt moderationState purgedAt deletionPending moderationReviewPending")
                   .lean()
               : reportKind === "comment"
                 ? await Comment.findById(commentId)

@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-import { DEFAULT_COMMUNITY_PERMISSIONS, SITE_TEAM_DEFAULT_NOTE, SITE_TEAM_DEFAULT_ORDER, SITE_TEAM_DEFAULT_TITLES, rateLimitDefaults, type RateLimitSettingsDTO, type SiteTeamSettingsDTO } from "@commune/shared";
+import { DEFAULT_COMMUNITY_PERMISSIONS, POLL_MAX_OPTIONS, SITE_TEAM_DEFAULT_NOTE, SITE_TEAM_DEFAULT_ORDER, SITE_TEAM_DEFAULT_TITLES, rateLimitDefaults, type RateLimitSettingsDTO, type SiteTeamSettingsDTO } from "@commune/shared";
 import type { AccountUser, ClientNetworkEvent, CommentDTO, CreateCommentInput, MetricsReport, MusicUploadJob, NetworkReport, NotificationDTO, NotificationNewEvent, PostDTO, ReadNotificationsInput, UserSummaryDTO } from "@commune/shared";
 
 const createdAt = "2026-11-17T00:00:00Z";
@@ -73,6 +73,7 @@ async function installFixtures(
       developers: [], artists: [], testers: [], moderators: [], administrators: [],
     } } });
     if (path === "/music/picker") return route.fulfill({ json: { tracks: [], nextCursor: null } });
+    if (path === "/music/uploads") return route.fulfill({ json: [] });
     if (path === "/posts/fixture-0") return route.fulfill({ json: posts[0] });
     if (path === "/music/library/status") return route.fulfill({ json: { ids: [] } });
     if (path === "/link-preview") return route.fulfill({ json: { preview: null } });
@@ -86,6 +87,409 @@ async function installFixtures(
   });
   return () => refreshes;
 }
+
+test("polls can be composed and voted on in posts and messages", async ({ page, browserName }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const postId = "poll-post";
+  const messageId = "poll-message";
+  const conversation = { id: "poll-thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 0, seenByOther: true };
+  const targetDate = new Date();
+  targetDate.setDate(targetDate.getDate() + 2);
+  targetDate.setHours(18, 45, 0, 0);
+  const dateLabel = targetDate.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" });
+  const closesAt = targetDate.toISOString();
+  const draft = { question: "Что выбрать?", options: ["Чай", "Кофе"], closesAt, resultsVisibility: "afterVote" as const };
+  const empty = { closesAt, question: draft.question, options: draft.options.map(text => ({ text, votes: 0, percent: 0 })), totalVotes: 0, myVote: null, resultsVisibility: draft.resultsVisibility, resultsVisible: true };
+  const voted = { ...empty, options: [{ text: "Чай", votes: 0, percent: 0 }, { text: "Кофе", votes: 1, percent: 100 }], totalVotes: 1, myVote: 1, resultsVisible: true };
+  let savedPost: PostDTO | undefined;
+  let savedMessage: import("@commune/shared").MessageDTO | undefined;
+  let supportsPolls = false;
+  let legacyWrites = 0;
+  await page.route(/\/api\/posts(?:\?.*)?$/, (route) => {
+    if (route.request().method() === "POST") {
+      legacyWrites++;
+      return route.fulfill({ status: 201, json: { ...posts[0], content: route.request().postDataJSON().content } });
+    }
+    return route.fulfill({ json: { items: savedPost ? [savedPost] : [], nextCursor: null } });
+  });
+  await page.route("**/api/posts/poll", (route) => {
+    if (!supportsPolls) return route.fulfill({ status: 404, json: { error: "Route not found: POST /api/posts/poll" } });
+    expect(route.request().postDataJSON()).toMatchObject({ content: "123", poll: draft, adult: true, visibility: "friends" });
+    savedPost = { ...posts[0]!, id: postId, content: "123", musicAttachments: [], poll: empty };
+    return route.fulfill({ status: 201, json: savedPost });
+  });
+  await page.route(`**/api/posts/${postId}/poll/vote`, (route) => {
+    if (route.request().method() === "DELETE") {
+      savedPost = { ...savedPost!, poll: empty };
+      return route.fulfill({ json: empty });
+    }
+    expect(route.request().postDataJSON()).toEqual({ options: [1] });
+    savedPost = { ...savedPost!, poll: voted };
+    return route.fulfill({ json: voted });
+  });
+  await page.route("**/api/messages", (route) => route.fulfill({ json: [conversation] }));
+  await page.route("**/api/messages/poll-thread", (route) => {
+    if (route.request().method() === "POST") {
+      legacyWrites++;
+      return route.fulfill({ status: 201, json: { id: messageId, conversationId: conversation.id, senderId: viewer.id, text: route.request().postDataJSON().text, createdAt } });
+    }
+    return route.fulfill({ json: { conversation, items: savedMessage ? [savedMessage] : [], nextCursor: null } });
+  });
+  await page.route("**/api/messages/poll-thread/poll", (route) => {
+    if (!supportsPolls) return route.fulfill({ status: 404, json: { error: "Route not found: POST /api/messages/poll-thread/poll" } });
+    expect(route.request().postDataJSON()).toMatchObject({ text: "123", poll: draft });
+    savedMessage = { id: messageId, conversationId: conversation.id, senderId: viewer.id, text: "123", createdAt, poll: empty };
+    return route.fulfill({ status: 201, json: savedMessage });
+  });
+  await page.route(`**/api/messages/poll-thread/items/${messageId}/poll/vote`, (route) => {
+    if (route.request().method() === "DELETE") {
+      savedMessage = { ...savedMessage!, poll: empty };
+      return route.fulfill({ json: empty });
+    }
+    expect(route.request().postDataJSON()).toEqual({ options: [1] });
+    savedMessage = { ...savedMessage!, poll: voted };
+    return route.fulfill({ json: voted });
+  });
+  await page.route("**/api/messages/poll-thread/read", (route) => route.fulfill({ status: 204 }));
+
+  const verifyModalFrame = async (dialog: Locator) => {
+    await expect(dialog.locator(":scope > .aero-dialog-frame__titlebar")).toHaveCSS("height", "26px");
+    const titlebar = (await dialog.locator(":scope > .aero-dialog-frame__titlebar").boundingBox())!;
+    const title = (await dialog.locator(":scope > .aero-dialog-frame__titlebar h2").boundingBox())!;
+    expect(Math.abs(title.y + title.height / 2 - titlebar.y - titlebar.height / 2)).toBeLessThan(2);
+  };
+  const fillPoll = async () => {
+    const modal = page.getByRole("dialog", { name: "Создание опроса" });
+    await expect(modal).toBeVisible();
+    await verifyModalFrame(modal);
+    await expect(modal.getByRole("checkbox", { name: "Скрыть результаты до завершения" })).not.toBeChecked();
+    const modalBounds = await modal.boundingBox();
+    await modal.getByRole("textbox", { name: "Вопрос" }).fill(draft.question);
+    const addAnswer = modal.getByRole("textbox", { name: "Добавить ответ", exact: true });
+    await expect(addAnswer).toHaveCount(1);
+    await expect(modal.locator(".poll-editor__option input")).toHaveCount(1);
+    await modal.getByRole("textbox", { name: "Вопрос" }).press("Enter");
+    await expect(addAnswer).toBeFocused();
+    await addAnswer.fill(draft.options[0]!);
+    await modal.getByRole("textbox", { name: "Вариант 1", exact: true }).press("Enter");
+    await expect(addAnswer).toBeFocused();
+    const attach = modal.getByRole("button", { name: "Прикрепить опрос" });
+    await expect(attach).toBeDisabled();
+    await expect(addAnswer).toHaveCount(1);
+    await addAnswer.fill(draft.options[1]!);
+    await modal.getByRole("textbox", { name: "Вариант 2", exact: true }).press("Enter");
+    await expect(addAnswer).toBeFocused();
+    await addAnswer.press("Enter");
+    await expect(modal).toBeVisible();
+    await addAnswer.fill("Лишний ответ");
+    await expect(modal.locator(".poll-editor__option input")).toHaveCount(4);
+    await modal.getByRole("textbox", { name: "Вариант 3", exact: true }).clear();
+    await modal.getByRole("textbox", { name: "Вопрос" }).focus();
+    await expect(modal.locator(".poll-editor__option input")).toHaveCount(3);
+    await expect(addAnswer).toHaveCount(1);
+    await modal.getByRole("button", { name: /Завершение опроса/ }).click();
+    const deadlineDialog = page.getByRole("dialog", { name: "Завершение опроса", exact: true });
+    await verifyModalFrame(deadlineDialog);
+    const saveDeadline = deadlineDialog.getByRole("button", { name: "Сохранить" });
+    await expect(saveDeadline).toBeInViewport({ ratio: 1 });
+    await expect(deadlineDialog.getByRole("button", { name: "Без срока" })).toBeInViewport({ ratio: 1 });
+    const editorHeight = await modal.locator(".poll-editor").evaluate(el => el.scrollHeight);
+    await deadlineDialog.getByRole("button", { name: "Выбрать дату" }).click();
+    const calendar = page.getByRole("dialog", { name: "Календарь" });
+    await expect(calendar).toBeVisible();
+    await verifyModalFrame(calendar);
+    expect(await modal.locator(".poll-editor").evaluate(el => el.scrollHeight)).toBe(editorHeight);
+    const calendarBounds = await calendar.boundingBox();
+    for (let month = 0; month < 3; month++) {
+      await calendar.getByRole("button", { name: "Следующий месяц" }).click();
+      expect(await calendar.boundingBox()).toEqual(calendarBounds);
+    }
+    for (let month = 0; month < 3; month++) {
+      await calendar.getByRole("button", { name: "Предыдущий месяц" }).click();
+      expect(await calendar.boundingBox()).toEqual(calendarBounds);
+    }
+    const now = new Date();
+    const todayLabel = now.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" });
+    const today = calendar.getByRole("button", { name: todayLabel, exact: true });
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const yesterdayLabel = yesterday.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" });
+    const pastDay = calendar.getByRole("button", { name: yesterdayLabel, exact: true });
+    if (await pastDay.count()) {
+      await expect(pastDay).toBeDisabled();
+      await expect(pastDay).toHaveCSS("opacity", "0.45");
+      await expect(pastDay).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    }
+    const previousMonth = calendar.getByRole("button", { name: "Предыдущий месяц" });
+    if (await previousMonth.isDisabled()) {
+      await expect(previousMonth).toHaveCSS("opacity", "0.45");
+      await expect(previousMonth).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    }
+    if (await today.count() && await today.isEnabled() && now.getHours() > 0) {
+      await today.click();
+      const hourField = deadlineDialog.getByRole("spinbutton", { name: "Часы" });
+      await hourField.fill("00");
+      await deadlineDialog.getByRole("spinbutton", { name: "Минуты" }).fill("00");
+      await expect(saveDeadline).toBeDisabled();
+      await hourField.press("ArrowDown");
+      await expect(hourField).toHaveValue("23");
+      await expect(saveDeadline).toBeEnabled();
+      await deadlineDialog.getByRole("button", { name: "Выбрать дату" }).click();
+    }
+    const day = calendar.getByRole("button", { name: dateLabel, exact: true });
+    if (!await day.count()) await calendar.getByRole("button", { name: "Следующий месяц" }).click();
+    await day.click();
+    await expect(calendar).toHaveCount(0);
+    const hourField = deadlineDialog.getByRole("spinbutton", { name: "Часы" });
+    const minuteField = deadlineDialog.getByRole("spinbutton", { name: "Минуты" });
+    await hourField.fill("00");
+    await minuteField.fill("35");
+    await hourField.hover();
+    await page.mouse.wheel(0, 100);
+    await expect(hourField).toHaveValue("23");
+    await expect(minuteField).toHaveValue("35");
+    await page.mouse.wheel(0, -100);
+    await expect(hourField).toHaveValue("00");
+    await expect(minuteField).toHaveValue("35");
+    await hourField.fill("23");
+    await minuteField.fill("55");
+    await minuteField.press("ArrowUp");
+    await expect(hourField).toHaveValue("00");
+    await expect(minuteField).toHaveValue("05");
+    await minuteField.press("ArrowDown");
+    await expect(hourField).toHaveValue("23");
+    await expect(minuteField).toHaveValue("55");
+    await hourField.fill("17");
+    await minuteField.fill("35");
+    await hourField.hover();
+    await page.mouse.wheel(0, -100);
+    await expect(hourField).toHaveValue("18");
+    await minuteField.hover();
+    await page.mouse.wheel(0, -100);
+    await expect(minuteField).toHaveValue("45");
+    await minuteField.press("ArrowDown");
+    await expect(minuteField).toHaveValue("35");
+    await minuteField.press("ArrowUp");
+    await expect(minuteField).toHaveValue("45");
+    if (browserName === "chromium" && (page.viewportSize()?.width ?? 1280) < 600) {
+      await minuteField.scrollIntoViewIfNeeded();
+      const box = (await minuteField.boundingBox())!;
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const session = await page.context().newCDPSession(page);
+      try {
+        await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+        await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + 32 }] });
+        await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await expect(minuteField).toHaveValue("35");
+        await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+        await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - 32 }] });
+        await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await expect(minuteField).toHaveValue("45");
+      } finally { await session.detach(); }
+    }
+    await saveDeadline.click();
+    await expect(deadlineDialog).toHaveCount(0);
+    expect(await modal.boundingBox()).toEqual(modalBounds);
+    await expect(attach).toBeEnabled();
+    await attach.click();
+    await expect(modal).toHaveCount(0);
+    await expect(page.locator(".poll-attachment")).toContainText(draft.question);
+  };
+  const verifyDraft = async () => {
+    await page.getByRole("button", { name: "Редактировать опрос" }).click();
+    const modal = page.getByRole("dialog", { name: "Редактирование опроса" });
+    await expect(modal.getByRole("textbox", { name: "Вопрос" })).toHaveValue(draft.question);
+    await modal.getByRole("button", { name: /Завершение опроса/ }).click();
+    const deadlineDialog = page.getByRole("dialog", { name: "Завершение опроса", exact: true });
+    await expect(deadlineDialog.getByRole("button", { name: "Выбрать дату" })).toHaveAttribute("title", dateLabel);
+    await expect(deadlineDialog.getByRole("spinbutton", { name: "Часы" })).toHaveValue("18");
+    await expect(deadlineDialog.getByRole("spinbutton", { name: "Минуты" })).toHaveValue("45");
+    await deadlineDialog.getByRole("button", { name: "Выбрать дату" }).click();
+    await expect(page.getByRole("dialog", { name: "Календарь" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "Календарь" })).toHaveCount(0);
+    await expect(deadlineDialog).toBeVisible();
+    await deadlineDialog.getByRole("button", { name: "Без срока" }).click();
+    await expect(modal.getByRole("button", { name: /Завершение опроса/ })).toContainText("Без срока");
+    await modal.getByRole("textbox", { name: "Вопрос" }).fill("Несохранённое изменение");
+    await modal.getByRole("button", { name: "Отмена" }).click();
+    await expect(page.locator(".poll-attachment")).toContainText(draft.question);
+  };
+  const vote = async (card: Locator) => {
+    await expect(card).toContainText(draft.question);
+    await expect(card.locator(".poll-card__stats")).toHaveCount(2);
+    await expect(card.getByRole("button", { name: /Кофе/ })).toContainText("0%");
+    await card.getByRole("button", { name: /Кофе/ }).click();
+    await expect(card.getByRole("button", { name: /Кофе/ })).toHaveAttribute("aria-pressed", "true");
+    await expect(card.getByRole("button", { name: /Кофе/ })).toContainText("100%");
+    await expect(card.getByRole("button", { name: /Чай/ })).toContainText("0%");
+    await expect(card.getByRole("button", { name: /Чай/ })).toBeDisabled();
+    await card.getByRole("button", { name: "Действия с опросом" }).click();
+    await card.getByRole("button", { name: "Отменить голос" }).click();
+    await expect(card.getByRole("button", { name: /Кофе/ })).toBeEnabled();
+    await card.getByRole("button", { name: /Кофе/ }).click();
+    await expect(card.getByRole("button", { name: /Кофе/ })).toHaveAttribute("aria-pressed", "true");
+  };
+  await page.goto(origin);
+  await page.getByRole("textbox", { name: "Написать запись" }).fill("123");
+  const addPoll = page.getByRole("button", { name: "Опрос", exact: true });
+  const pollButtonBox = await addPoll.boundingBox();
+  const audience = page.getByRole("button", { name: "Видимость записи: Для всех" });
+  const visibilityBox = await audience.boundingBox();
+  await expect(addPoll).toHaveText("");
+  await expect(page.locator(".composer-row > *")).toHaveCount(1);
+  expect(pollButtonBox).not.toBeNull();
+  expect(visibilityBox).not.toBeNull();
+  expect(pollButtonBox!.x + pollButtonBox!.width <= visibilityBox!.x || pollButtonBox!.y + pollButtonBox!.height <= visibilityBox!.y).toBe(true);
+  await audience.click();
+  const menu = page.getByRole("group", { name: "Видимость записи" });
+  expect((await menu.boundingBox())!.x).toBeCloseTo(visibilityBox!.x, 0);
+  await menu.getByText("Только друзья", { exact: true }).click();
+  await menu.getByText("18+", { exact: true }).click();
+  await expect(menu.getByRole("checkbox", { name: "Только друзья" })).toBeChecked();
+  await expect(menu.getByRole("checkbox", { name: "Фото 18+" })).toBeChecked();
+  await page.getByRole("button", { name: "Видимость записи: Друзья · 18+" }).click();
+  await expect(menu).toHaveCount(0);
+  await addPoll.click();
+  const firstModal = page.getByRole("dialog", { name: "Создание опроса" });
+  await firstModal.getByRole("textbox", { name: "Вопрос" }).fill("Отменённый опрос");
+  const firstBounds = await firstModal.boundingBox();
+  for (let count = 1; count <= POLL_MAX_OPTIONS; count++) await firstModal.getByRole("textbox", { name: "Добавить ответ", exact: true }).fill(`Ответ ${count}`);
+  await expect(firstModal.getByRole("textbox", { name: "Добавить ответ", exact: true })).toHaveCount(0);
+  await firstModal.getByRole("checkbox", { name: "Скрыть результаты до завершения" }).check();
+  await expect(firstModal.getByRole("checkbox", { name: "Скрыть результаты до завершения" })).toBeChecked();
+  const modalScrollbar = await firstModal.locator(".poll-editor").evaluate(el => CSS.supports("selector(::-webkit-scrollbar)") ? getComputedStyle(el, "::-webkit-scrollbar-thumb").backgroundImage : getComputedStyle(el).scrollbarColor);
+  expect(modalScrollbar).not.toBe("none");
+  expect(modalScrollbar).not.toBe("auto");
+  const width = await firstModal.locator(".poll-editor").evaluate(el => CSS.supports("selector(::-webkit-scrollbar)") ? getComputedStyle(el, "::-webkit-scrollbar").width : undefined);
+  if (width !== undefined) expect(width).toBe("16px");
+  expect(await firstModal.boundingBox()).toEqual(firstBounds);
+  await expect(firstModal.getByRole("button", { name: "Отмена" })).toBeInViewport();
+  await expect(firstModal.getByRole("button", { name: "Прикрепить опрос" })).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await expect(firstModal).toHaveCount(0);
+  await expect(page.locator(".poll-attachment")).toHaveCount(0);
+  await addPoll.click();
+  await fillPoll();
+  const publish = page.getByRole("button", { name: "Опубликовать" });
+  const attachment = page.locator(".composer > .poll-attachment");
+  await expect(attachment).toHaveCSS("margin-top", "8px");
+  await expect(attachment).toHaveCSS("margin-bottom", "8px");
+  await publish.click();
+  await expect(page.getByText("Сервер пока не поддерживает опросы. Обновите API и повторите отправку.")).toBeVisible();
+  await verifyDraft();
+  await expect(page.getByRole("textbox", { name: "Написать запись" })).toHaveValue("123");
+  expect(legacyWrites).toBe(0);
+  supportsPolls = true;
+  await publish.click();
+  await expect(page.getByRole("button", { name: "Видимость записи: Для всех" })).toBeVisible();
+  const post = page.locator(`[data-post-id="${postId}"]`).getByRole("region", { name: "Опрос" });
+  await vote(post);
+
+  supportsPolls = false;
+  await page.goto(`${origin}/messages/poll-thread`);
+  const messageDraft = page.getByRole("textbox", { name: "Сообщение", exact: true });
+  await messageDraft.fill(Array.from({ length: 40 }, (_, index) => `Строка ${index}`).join("\n"));
+  await expect.poll(() => messageDraft.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  await expect(messageDraft).toHaveCSS("scrollbar-width", "none");
+  await messageDraft.press("Control+Home");
+  await messageDraft.hover();
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => messageDraft.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await messageDraft.fill("123");
+  await page.getByRole("button", { name: "Вложения" }).click();
+  await page.getByRole("button", { name: "Опрос", exact: true }).click();
+  await fillPoll();
+  const send = page.getByRole("button", { name: "Отправить" });
+  await send.click();
+  await expect(page.getByText("Сервер пока не поддерживает опросы. Обновите API и повторите отправку.")).toBeVisible();
+  await verifyDraft();
+  await expect(page.getByRole("textbox", { name: "Сообщение", exact: true })).toHaveValue("123");
+  expect(legacyWrites).toBe(0);
+  supportsPolls = true;
+  await send.click();
+  const message = page.locator(`#message-${messageId}`).getByRole("region", { name: "Опрос" });
+  await vote(message);
+});
+
+test("open poll voters appear in a stable modal grouped into answer tabs", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const postId = "open-poll-voters";
+  const conversation = { id: "voter-thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 0, seenByOther: true };
+  const names = ["Чай", "Кофе", "Вода", ...Array.from({ length: 7 }, (_, index) => `Вариант ${index + 4}`)];
+  const poll = { question: "Напитки", options: names.map((text, index) => ({ text, votes: index === 0 ? 51 : index === 1 ? 2 : 0, percent: 0 })),
+    totalVotes: 52, myVote: null, anonymous: false, resultsVisibility: "always" as const, resultsVisible: true, canViewVoters: true };
+  const posted = { ...posts[0]!, id: postId, musicAttachments: [], poll };
+  const message = { id: "voter-message", conversationId: conversation.id, senderId: viewer.id, text: "", createdAt, poll };
+  const tea = Array.from({ length: 51 }, (_, index) => ({
+    id: `tea-${index}`, username: `tea_voter_${index}`, displayName: index === 0 ? "Мария" : `Гость ${index}`,
+    avatarUrl: index === 0 ? "/fixture-voter-avatar.svg" : null, options: index === 0 ? [0, 1] : [0],
+  }));
+  const coffee = [tea[0]!, { id: "coffee-1", username: "coffee_voter", displayName: "Алексей", avatarUrl: null, options: [1] }];
+  const requests: { path: string; option: string | null; after: string | null }[] = [];
+  await page.route("**/fixture-voter-avatar.svg*", route => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#438ac0"/></svg>' }));
+  await page.route(/\/api\/posts(?:\?.*)?$/, route => route.fulfill({ json: { items: [posted], nextCursor: null } }));
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  await page.route("**/api/messages/voter-thread", route => route.fulfill({ json: { conversation, items: [message], nextCursor: null } }));
+  await page.route("**/api/messages/voter-thread/read", route => route.fulfill({ status: 204 }));
+  await page.route(url => url.pathname.endsWith("/poll/voters"), route => {
+    const url = new URL(route.request().url());
+    const option = url.searchParams.get("option");
+    const after = url.searchParams.get("after");
+    requests.push({ path: url.pathname, option, after });
+    const items = option === "0" ? after ? tea.slice(50) : tea.slice(0, 50) : option === "1" ? coffee : [];
+    return route.fulfill({ json: { items, nextCursor: option === "0" && !after ? "tea-50" : null } });
+  });
+
+  async function open(card: Locator) {
+    await card.getByRole("button", { name: "Действия с опросом" }).click();
+    await card.getByRole("button", { name: "Посмотреть голоса" }).click();
+    const modal = page.getByRole("dialog", { name: "Проголосовавшие" });
+    await expect(modal).toBeVisible();
+    await expect(modal.locator(":scope > .aero-dialog-frame__titlebar")).toHaveCSS("height", "26px");
+    await expect(modal.getByRole("tab", { name: "Чай" })).toHaveAttribute("aria-selected", "true");
+    return modal;
+  }
+  await page.goto(origin);
+  const card = page.locator(`[data-post-id="${postId}"]`).getByRole("region", { name: "Опрос" });
+  const modal = await open(card);
+  const bounds = await modal.boundingBox();
+  const panel = modal.getByRole("tabpanel");
+  await expect(panel.getByRole("link", { name: "Мария", exact: true })).toHaveAttribute("href", "/u/tea_voter_0");
+  await expect(panel.getByRole("link", { name: "Мария", exact: true }).locator("img.avatar")).toHaveCount(1);
+  await panel.getByRole("link", { name: "Мария", exact: true }).hover();
+  await expect(panel.getByRole("link", { name: "Мария", exact: true })).toHaveCSS("background-image", "none");
+  await expect(panel.getByRole("link", { name: "Мария", exact: true })).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(panel.getByRole("link", { name: "Гость 1", exact: true }).locator(".avatar-fallback")).toHaveCount(1);
+  await expect(panel.getByRole("link")).toHaveCount(50);
+  await modal.getByRole("button", { name: "Показать ещё" }).click();
+  await expect(panel.getByRole("link")).toHaveCount(51);
+  expect(requests.some(req => req.option === "0" && req.after === "tea-50")).toBe(true);
+  await modal.getByRole("tab", { name: "Кофе" }).click();
+  await expect(panel.getByRole("link")).toHaveCount(2);
+  await expect(panel.getByRole("link", { name: "Мария" })).toBeVisible();
+  await expect(panel.getByRole("link", { name: "Алексей" })).toBeVisible();
+  await expect(panel.getByRole("link", { name: "Гость 1", exact: true })).toHaveCount(0);
+  expect(await modal.boundingBox()).toEqual(bounds);
+  await modal.getByRole("tab", { name: "Кофе" }).press("End");
+  await expect(modal.getByRole("tab", { name: "Вариант 10" })).toHaveAttribute("aria-selected", "true");
+  await expect(panel).toContainText("За этот вариант пока никто не проголосовал.");
+  expect(await modal.boundingBox()).toEqual(bounds);
+  await modal.getByRole("tab", { name: "Вариант 10" }).press("Home");
+  await expect(modal.getByRole("tab", { name: "Чай" })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Escape");
+  await expect(modal).toHaveCount(0);
+  await expect(card).toBeVisible();
+
+  await page.goto(origin + "/messages/voter-thread");
+  const messageModal = await open(page.locator("#message-voter-message").getByRole("region", { name: "Опрос" }));
+  await messageModal.getByRole("tab", { name: "Кофе" }).click();
+  await expect(messageModal.getByRole("link", { name: "Алексей" })).toBeVisible();
+  expect(requests.some(req => req.path === "/api/messages/voter-thread/items/voter-message/poll/voters" && req.option === "1")).toBe(true);
+  await messageModal.getByRole("button", { name: "Закрыть", exact: true }).click();
+  await expect(messageModal).toHaveCount(0);
+});
 
 async function moveCaretToEnd(field: Locator) {
   await field.evaluate((element: HTMLTextAreaElement) => {
@@ -1638,6 +2042,62 @@ test("music picker scrollbar and active track follow the configured theme", asyn
   await expect(playing).not.toHaveCSS("background-image", rowBefore);
 });
 
+test("emoji picker loading uses its final layout until the sprite is ready", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const allowModule = Promise.withResolvers<void>();
+  const allowSprite = Promise.withResolvers<void>();
+  const spriteRequested = Promise.withResolvers<void>();
+  await page.route(/\/assets\/EmojiPicker-[^/]+\.js$/, async route => { await allowModule.promise; await route.continue(); });
+  await page.route(/\/assets\/20-[^/]+\.png$/, async route => { spriteRequested.resolve(); await allowSprite.promise; await route.continue(); });
+  await page.goto(origin);
+  const entry = page.getByRole("textbox", { name: "Написать запись" });
+  await entry.fill("Текст");
+  await page.getByRole("button", { name: "Выбрать эмодзи" }).click();
+  const panel = page.getByRole("region", { name: "Панель эмодзи" });
+  try {
+    await expect(panel).toBeVisible();
+    await expect(panel).toHaveAttribute("aria-busy", "true");
+    await expect(panel.locator(".chat-emoji__loading-cell")).toHaveCount(120);
+    const loadingBounds = await panel.boundingBox();
+    allowModule.resolve();
+    await spriteRequested.promise;
+    await expect(panel).toHaveAttribute("aria-busy", "true");
+    expect(await panel.boundingBox()).toEqual(loadingBounds);
+    await expect(panel.getByRole("button", { name: "Закрыть эмодзи" })).toBeVisible();
+    allowSprite.resolve();
+    await expect(panel.getByRole("searchbox", { name: "Поиск эмодзи" })).toBeVisible();
+    await expect(panel).not.toHaveAttribute("aria-busy", "true");
+    expect(await panel.boundingBox()).toEqual(loadingBounds);
+    await panel.locator(".chat-emoji__grid button").first().click();
+    await expect(entry).not.toHaveValue("Текст");
+  } finally { allowModule.resolve(); allowSprite.resolve(); }
+});
+
+test("profile distinguishes personal blocks from site bans by role and icon", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  let role: AccountUser["role"] = "user";
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: { accessToken: "fixture", user: { ...viewer, role } } }));
+  await page.route("**/api/users/author", route => route.fulfill({ json: { ...posts[0]!.author, role: "user", bio: "", createdAt, followedByMe: false, followsMe: false, blockedByMe: false, banned: false } }));
+  await page.route("**/api/users/author/posts*", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.goto(origin + "/u/author");
+  const block = page.getByRole("button", { name: "Заблокировать пользователя", exact: true });
+  await expect(block).toBeVisible();
+  await expect(page.getByRole("button", { name: "Забанить пользователя" })).toHaveCount(0);
+  role = "admin";
+  await page.reload();
+  const personal = page.getByRole("button", { name: "Заблокировать для себя" });
+  const ban = page.getByRole("button", { name: "Забанить пользователя" });
+  await expect(personal).toBeVisible();
+  await expect(ban).toBeVisible();
+  expect(await personal.locator("svg path").getAttribute("d")).not.toBe(await ban.locator("svg path").getAttribute("d"));
+  role = "moderator";
+  await page.reload();
+  await expect(personal).toBeVisible();
+  await expect(ban).toHaveCount(0);
+});
+
 test("grow post and comment drafts and restore their initial height", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -1651,6 +2111,35 @@ test("grow post and comment drafts and restore their initial height", async ({ p
   await post.click();
   await post.fill(text);
   await expect.poll(() => height(post)).toBeGreaterThan(postHeight);
+  await post.fill(Array.from({ length: 60 }, (_, index) => `Строка ${index}`).join("\n"));
+  await expect.poll(() => post.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  await expect(post).toHaveCSS("scrollbar-width", "none");
+  await post.press("Control+Home");
+  await post.hover();
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => post.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  const frame = page.locator(".composer .image-drop-field");
+  const frameStyle = await frame.evaluate(el => {
+    const style = getComputedStyle(el, "::after");
+    return [style.position, style.inset, style.borderRightWidth, style.borderRightColor, style.pointerEvents];
+  });
+  expect(frameStyle.slice(0, 3)).toEqual(["absolute", "0px", "1px"]);
+  expect(frameStyle[3]).not.toBe("rgba(0, 0, 0, 0)");
+  expect(frameStyle[4]).toBe("none");
+  const wheelScroll = await post.evaluate(el => el.scrollTop);
+  await post.press("Control+End");
+  await expect.poll(() => post.evaluate(el => el.scrollTop)).toBeGreaterThan(wheelScroll);
+  await expect.poll(() => post.evaluate(el => (el as HTMLTextAreaElement).selectionEnd === (el as HTMLTextAreaElement).value.length)).toBe(true);
+  await expect.poll(() => frame.evaluate(el => getComputedStyle(el, "::after").borderRightColor)).toBe(frameStyle[3]);
+  await post.fill("\n".repeat(60));
+  await expect.poll(() => post.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  const frameBounds = await frame.boundingBox();
+  await post.press("Control+Home");
+  await post.hover();
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => post.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect(await frame.boundingBox()).toEqual(frameBounds);
+  await expect.poll(() => frame.evaluate(el => getComputedStyle(el, "::after").borderRightColor)).toBe(frameStyle[3]);
   await post.fill("");
   await expect.poll(() => height(post)).toBe(postHeight);
 
@@ -3343,6 +3832,73 @@ function fixtureWav() {
   wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write("data", 36); wav.writeUInt32LE(frameCount, 40);
   return wav;
 }
+
+test("music upload from the post picker keeps the draft and exposes the finished track", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const existing = { ...posts[0]!.musicAttachments[0]!, id: "track-existing", title: "Existing", artist: "Library" };
+  const uploaded = { ...existing, id: "track-uploaded", title: "New song", artist: "Artist" };
+  const uploadId = "0123456789abcdef01234567";
+  let job: MusicUploadJob | undefined;
+  let completed = false;
+  let wrote = false;
+  let transferred = false;
+  await page.route("**/api/music/uploads/sign", route => {
+    expect(route.request().postDataJSON()).toMatchObject({ title: uploaded.title, artist: uploaded.artist, mimeType: "audio/wav" });
+    return route.fulfill({ json: { uploadId, url: origin + "/fixture-picker-upload" } });
+  });
+  await page.route("**/fixture-picker-upload", route => {
+    expect(route.request().method()).toBe("PUT");
+    transferred = true;
+    return route.fulfill({ status: 200, body: "" });
+  });
+  await page.route("**/api/music/uploads/complete", route => {
+    expect(transferred).toBe(true);
+    expect(route.request().postDataJSON()).toEqual({ uploadId, background: true });
+    job = { id: uploadId, title: uploaded.title, artist: uploaded.artist, stage: "queued" };
+    return route.fulfill({ status: 202, json: { processing: true } });
+  });
+  await page.route("**/api/music/uploads", route => route.fulfill({ json: job ? [job] : [] }));
+  await page.route(url => url.pathname === "/api/music/picker", route => route.fulfill({
+    json: { tracks: [existing, ...(completed ? [uploaded] : [])], nextCursor: null },
+  }));
+  await page.route(/\/api\/posts(?:\?.*)?$/, route => {
+    if (route.request().method() !== "POST") return route.fulfill({ json: { items: posts, nextCursor: null } });
+    expect(route.request().postDataJSON()).toMatchObject({ content: "Черновик с музыкой", musicTrackIds: [existing.id, uploaded.id] });
+    wrote = true;
+    return route.fulfill({ status: 201, json: { ...posts[0], id: "uploaded-music-post", content: "Черновик с музыкой", musicAttachments: [existing, uploaded] } });
+  });
+  await page.goto(origin);
+  const caption = page.getByRole("textbox", { name: "Написать запись" });
+  await caption.fill("Черновик с музыкой");
+  await page.getByRole("button", { name: "Прикрепить музыку" }).click();
+  const picker = page.getByRole("dialog", { name: "Выбрать музыку" });
+  await picker.getByRole("checkbox", { name: "Выбрать Library — Existing" }).check();
+  await picker.getByRole("button", { name: "Вся музыка" }).click();
+  await picker.getByRole("button", { name: "Загрузить музыку" }).click();
+  const dialog = page.getByRole("dialog", { name: "Загрузить музыку" });
+  await expect(dialog.locator(":scope > .aero-dialog-frame__titlebar")).toHaveCSS("height", "26px");
+  await dialog.getByLabel("Аудиофайл").setInputFiles({ name: "Artist - New song.wav", mimeType: "audio/wav", buffer: fixtureWav() });
+  await expect(dialog.getByLabel("Название")).toHaveValue("New song");
+  await expect(dialog.getByLabel("Исполнитель")).toHaveValue("Artist");
+  await dialog.getByRole("button", { name: "Загрузить", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.getByRole("button", { name: "Моя библиотека" })).toHaveAttribute("aria-pressed", "true");
+  await expect(picker.getByText("Выбрано 1/10")).toBeVisible();
+  const processing = picker.getByRole("article", { name: "Artist — New song" });
+  await expect(processing.getByRole("status")).toHaveText("Ожидает обработки");
+  completed = true;
+  job = undefined;
+  await expect(processing).toHaveCount(0);
+  await picker.getByRole("checkbox", { name: "Выбрать Artist — New song" }).check();
+  await expect(picker.getByText("Выбрано 2/10")).toBeVisible();
+  await picker.getByRole("button", { name: "Готово" }).click();
+  await expect(caption).toHaveValue("Черновик с музыкой");
+  await expect(page.locator(".composer .music-attachments")).toContainText("New song");
+  expect(wrote).toBe(false);
+  await page.getByRole("button", { name: "Опубликовать" }).click();
+  await expect.poll(() => wrote).toBe(true);
+});
 
 test("music upload preserves multiple jobs through reload and updates each card", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;

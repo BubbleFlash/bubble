@@ -7,6 +7,8 @@ import { Message } from "../models/Message.js";
 import { notFound } from "../utils/errors.js";
 import { toAuthor, type PopulatedComment, type PopulatedPost } from "../utils/serializers.js";
 import { AUTHOR_FIELDS, COMMUNITY_FIELDS, loadPost, readablePostFilter } from "./postAccess.js";
+import { interactionMap, permitPost, postScope } from "./interactionAccess.js";
+import { presentPolls } from "./polls.js";
 import { loadPostMusic } from "./postMusic.js";
 import { attachmentUrls, dimensionsFor, loadImageDimensions } from "./imageDimensions.js";
 import { User } from "../models/User.js";
@@ -23,6 +25,7 @@ export interface ValidatedRepostSource {
 
 export async function validateRepostSource(source: RepostSource, userId: string): Promise<ValidatedRepostSource> {
   const post = await loadPost(source.post, userId);
+  await permitPost(post, userId);
   if (!source.comment) return { post };
   const comment = await Comment.findOne({ _id: source.comment, post: post._id, ...visibleContent }).select("author").lean();
   if (!comment) throw notFound("Comment not found");
@@ -71,13 +74,15 @@ export async function presentReposts(
   const originals = [...selectedPosts];
   const quotes = [...selectedComments];
   const nestedPosts = originals.filter((post) => post.repost);
-  const [music, nested, dimensions] = await Promise.all([
+  const [music, nested, dimensions, polls, denials] = await Promise.all([
     loadPostMusic([
       ...originals.map(({ _id, musicTrackIds }) => ({ _id: `post:${_id}`, musicTrackIds })),
       ...quotes.map(({ _id, musicTrackIds }) => ({ _id: `comment:${_id}`, musicTrackIds })),
     ]),
     presentReposts(nestedPosts.map((post) => post.repost), userId, depth - 1),
     loadImageDimensions([...originals, ...quotes]),
+    presentPolls("post", originals, userId),
+    interactionMap(userId, originals),
   ]);
   const nestedById = new Map(nestedPosts.map((post, index) => [String(post._id), nested[index]]));
   const hidden = originals.filter((post) => post.hideAuthor && post.community);
@@ -109,6 +114,9 @@ export async function presentReposts(
         musicAttachments: music.get(`comment:${commentId}`) ?? [],
       };
     }
+    const denial = userId ? denials.get(postScope(post, userId)) : undefined;
+    const poll = polls.get(postId);
+    if (poll && denial) { poll.canVote = false; poll.canClose = false; }
     return {
       kind: "post",
       hideAuthor: Boolean(post.hideAuthor && post.community),
@@ -121,6 +129,8 @@ export async function presentReposts(
       imageUrls: attachmentUrls(post),
       imageDimensions: dimensionsFor(post, dimensions),
       musicAttachments: music.get(`post:${postId}`) ?? [],
+      ...(poll ? { poll } : {}),
+      ...(denial ? { interactionDenied: denial } : {}),
       community: post.community ? { slug: post.community.slug, name: post.community.name, avatarUrl: post.community.avatarUrl } : undefined,
       repost: nestedById.get(postId),
     };

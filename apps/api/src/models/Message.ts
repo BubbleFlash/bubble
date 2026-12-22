@@ -1,5 +1,6 @@
 import { Schema, model } from "mongoose";
 import { MESSAGE_MAX_LENGTH } from "@commune/shared";
+import { pollSchema } from "./poll.js";
 import { repostSource } from "./repostSource.js";
 
 const messageSchema = new Schema({
@@ -14,6 +15,7 @@ const messageSchema = new Schema({
     },
   },
   imageIds: { type: [{ type: Schema.Types.ObjectId, ref: "MessageImage" }], default: [] },
+  poll: { type: pollSchema },
   repost: { type: repostSource },
   repostAncestors: { type: [Schema.Types.ObjectId], default: undefined },
   clientMessageId: { type: String },

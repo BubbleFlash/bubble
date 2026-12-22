@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient, type InfiniteData, type QueryKey } from "@tanstack/react-query";
 import type { MessageDTO, NotificationDTO, Page } from "@commune/shared";
+import InteractionToasts from "../components/InteractionToasts";
+import { refreshInteractionQueries } from "../hooks/useInteraction";
 import NotificationToasts from "../components/NotificationToasts";
 import { refreshMessageQueries, updateLatestThreadPage, type ThreadPage } from "../hooks/useMessages";
 import { isRealtimeConnected, realtimeEnabled, startRealtime, stopRealtime } from "../lib/realtime";
@@ -87,7 +89,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           }
           return next;
         });
-        if (fetching || message.hasRepost) void invalidate(key, true);
+        if (fetching || message.hasRepost || message.poll) void invalidate(key, true);
         void invalidate(["conversations"]);
         if (message.senderId !== userId) {
           void invalidate(["unread-messages"]);
@@ -108,6 +110,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         );
         void invalidate(["conversations"]);
       },
+      onInteractionChanged: () => { void refreshInteractionQueries(qc); },
       onMessageChanged: ({ conversationId }) => {
         if (document.visibilityState === "visible") void refreshMessageQueries(qc, conversationId);
         else {
@@ -170,6 +173,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         }
       },
       onResync: () => {
+        void refreshInteractionQueries(qc);
         // Events sent while the connection was down are gone, so ask the server what changed.
         for (const key of [
           "thread",
@@ -194,6 +198,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   return (
     <>
       {children}
+      {userId && <InteractionToasts key={userId} appearance={user?.appearance} />}
       {userId && <NotificationToasts
         appearance={user?.appearance}
         items={toasts.filter((toast) => toast.userId === userId).map(({ item }) => item)}

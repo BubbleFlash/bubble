@@ -1,3 +1,4 @@
+import PollCard from "../components/PollCard";
 import { displayNameOf } from "@commune/shared";
 import { Fragment } from "react";
 import { Link } from "react-router-dom";
@@ -71,7 +72,8 @@ export default function ExplorePage() {
               {post.content && <PostText text={post.content} />}
               {(post.imageUrls?.length || post.imageUrl) && <PostImages images={post.imageUrls?.length ? post.imageUrls : [post.imageUrl!]} adult={post.adult} dimensions={post.imageDimensions} alt={`Изображение пользователя ${displayNameOf(post.author)}`} />}
               {post.musicAttachments?.map((track) => <p className="muted" key={track.id}>{track.unavailable ? "Трек недоступен" : `${track.artist} — ${track.title}`}</p>)}
-              {post.repost && <RepostCard preview={post.repost} source={`explore:${post.id}`} guest={!user} />}
+              {post.poll && <PollCard poll={post.poll} target={{ kind: "post", id: post.id }} disabled />}
+              {post.repost && <RepostCard preview={post.repost} source={`explore:${post.id}`} guest={!user} pollReadOnly />}
               {post.community && post.author.id && <p className="muted community-post-author"><Link to={`/u/${post.author.username}`}>{displayNameOf(post.author)}</Link>{post.hideAuthor && <span title="Автор скрыт для остальных пользователей" aria-label="Автор скрыт для остальных пользователей"> <Icon name="eye-off" size={15} /></span>}</p>}
               <p className="post-foot muted">
                 <span className="metric">

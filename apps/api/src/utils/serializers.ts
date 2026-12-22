@@ -57,6 +57,7 @@ export interface PopulatedPost {
   imageUrl?: string | null;
   imageUrls?: string[];
   musicTrackIds?: Types.ObjectId[];
+  poll?: import("../services/polls.js").StoredPoll;
   priceCents?: number | null;
   community?: (CommunityAccess & { slug: string; name: string; avatarUrl?: string | null }) | null;
   visibility?: PostDTO["visibility"];
@@ -278,6 +279,7 @@ export function toCommunityDTO(c: CommunityLike, myRole: CommunityRole | null): 
       publish: meetsCommunityRole(myRole, permissions.publish),
       editAppearance: meetsCommunityRole(myRole, permissions.editAppearance),
       manageMembers: meetsCommunityRole(myRole, "admin"),
+      manageBans: meetsCommunityRole(myRole, permissions.manageBans ?? "owner"),
     },
     createdAt: c.createdAt.toISOString(),
   };
