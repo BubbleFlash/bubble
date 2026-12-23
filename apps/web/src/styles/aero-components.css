@@ -704,6 +704,12 @@
 .image-gallery--carousel .gallery-image { height: auto; max-height: 540px; }
 .image-gallery--3 .image-gallery__item:first-child { grid-row: span 2; }
 .image-gallery--3 .image-gallery__item:first-child .gallery-image { height: 364px; }
+.image-gallery--landscape { align-items: flex-start; }
+.image-gallery--landscape:not(.image-gallery--3) { display: flex; flex-wrap: wrap; }
+.image-gallery--landscape.image-gallery--3 { grid-template-columns: minmax(0, 1fr) var(--gallery-secondary-column); }
+.image-gallery--landscape .image-gallery__item { flex: 0 0 var(--gallery-item-width); }
+.image-gallery--landscape .gallery-image,
+.image-gallery--landscape.image-gallery--3 .image-gallery__item:first-child .gallery-image { height: auto; }
 .image-gallery--carousel { position: relative; display: block; overflow: hidden; border-radius: var(--gallery-radius); touch-action: pan-y; }
 .image-gallery--carousel .image-gallery__item { width: 100%; }
 .image-gallery__feedback { pointer-events: none; }
@@ -1223,14 +1229,15 @@
 .community-post-editor { display: grid; gap: 8px; }
 .community-post-editor textarea { display: block; width: 100%; margin-top: 4px; resize: vertical; }
 .community-post-editor__actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.community-head .profile-top { flex-wrap: nowrap; gap: 12px; }
-.community-head__actions { flex: 0 0 auto; flex-wrap: nowrap; }
+.community-head .profile-top { flex-wrap: wrap; gap: 12px; }
+.community-head__actions { flex: 0 0 auto; flex-wrap: wrap; max-width: 100%; margin-left: auto; }
 .community-name { min-width: 0; overflow-wrap: anywhere; }
 .community-result .avatar { flex: none; }
-.community-head .profile-id { flex: 1 1 auto; min-width: 0; flex-wrap: nowrap; }
+.community-head .profile-id { flex: 1 1 14rem; min-width: 0; flex-wrap: nowrap; }
 .community-head .profile-id input { max-width: 100%; }
+.community-head .profile-id p { overflow-wrap: anywhere; }
 .community-head__name { max-width: 100%; overflow-wrap: anywhere; }
-.community-head__name--long { font-size: clamp(16px, 2vw, 20px); line-height: 1.2; }
+.community-head__name--long { font-size: clamp(1rem, 2vw, 1.25rem); line-height: 1.2; }
 .community-management {
   width: min(690px, calc(100% - 20px));
   height: min(620px, calc(100dvh - 20px));

@@ -193,6 +193,156 @@ test("portrait photos are fitted and rounded in grids and carousels", async ({ p
   }
 });
 
+test("306 mobile drawer uses the desktop icons and opens friends and communities", async ({ page }) => {
+  test.skip(page.viewportSize()!.width > 1100, "Mobile drawer only");
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.goto(origin);
+  const drawer = page.getByRole("dialog", { name: "Меню" });
+  for (const [label, path, icon] of [
+    ["Друзья", "/friends", "friends"], ["Группы", "/communities", "communities"],
+  ]) {
+    await page.locator(".bottom-menu-toggle").click();
+    const link = drawer.getByRole("link", { name: label, exact: true });
+    await expect.soft(link.locator("img")).toHaveAttribute("src", `/icons/navigation/${icon}.png`, { timeout: 1000 });
+    await link.click();
+    await expect(page).toHaveURL(origin + path);
+    await expect(page.getByRole("heading", { name: label, exact: true })).toBeVisible();
+  }
+});
+
+test("306 landscape photo galleries fit the actual photos in posts", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const photos = Array.from({ length: 5 }, (_, i) => `/fixture-landscape/${i}.svg`);
+  const sizes = photos.map((_, i) => ({ width: 900, height: i % 2 ? 300 : 450 }));
+  const imageDimensions = Object.fromEntries(photos.map((url, i) => [url, sizes[i]!]));
+  const landscapePost = { ...posts[0]!, id: "landscape-2", imageUrls: photos.slice(0, 2), imageDimensions, musicAttachments: [] };
+  const release = Promise.withResolvers<void>();
+  await page.route("**/fixture-landscape/*.svg", async route => {
+    await release.promise;
+    const { width, height } = imageDimensions[new URL(route.request().url()).pathname]!;
+    return route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="teal"/></svg>` });
+  });
+  await page.route("**/api/posts?*", route => route.fulfill({ json: {
+    items: [1, 2, 3, 4, 5].map(count => ({ ...posts[0]!, id: `landscape-${count}`, imageUrls: photos.slice(0, count), imageDimensions, musicAttachments: [] }))
+      .concat([{ ...posts[0]!, id: "landscape-legacy", imageUrls: photos.slice(0, 2), imageDimensions: {}, musicAttachments: [] }]), nextCursor: null,
+  } }));
+  const group = { id: "group", slug: "group", name: "Тестовое сообщество", createdAt, description: "",
+    memberCount: 1, joinedByMe: true, myRole: "owner", permissions: DEFAULT_COMMUNITY_PERMISSIONS,
+    actions: { publish: true, editAppearance: true, manageMembers: true } };
+  await page.route("**/api/posts/landscape-2", route => route.fulfill({ json: landscapePost }));
+  await page.route("**/api/communities/group", route => route.fulfill({ json: group }));
+  await page.route("**/api/communities/group/team", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/communities/group/posts", route => route.fulfill({ json: { items: [{ ...landscapePost, community: group }], nextCursor: null } }));
+  await page.goto(origin, { waitUntil: "domcontentloaded" });
+  const twoPhotos = page.locator('[data-post-id="landscape-2"] .image-gallery');
+  let reservedHeight: number;
+  try {
+    await twoPhotos.scrollIntoViewIfNeeded();
+    const bounds = (await twoPhotos.boundingBox())!;
+    reservedHeight = bounds.height;
+    expect(reservedHeight).toBeCloseTo((bounds.width - 4) / 5, 0);
+  } finally {
+    release.resolve();
+  }
+
+  for (const [id, count] of [["1", 1], ["2", 2], ["3", 3], ["4", 4], ["5", 5], ["legacy", 2]] as const) {
+    const gallery = page.locator(`[data-post-id="landscape-${id}"] .image-gallery`);
+    await gallery.scrollIntoViewIfNeeded();
+    const images = gallery.locator(".image-gallery__item:not([hidden]) img");
+    const carousel = count >= (page.viewportSize()!.width <= 600 ? 3 : 5);
+    await expect(images).toHaveCount(carousel ? 1 : count);
+    for (const image of await images.all()) {
+      await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(900);
+      await expect(image.locator("..")).not.toHaveClass(/gallery-image--waiting/);
+      await expect.poll(() => image.evaluate(img => img.parentElement!.getBoundingClientRect().height - img.getBoundingClientRect().height)).toBeLessThan(2);
+    }
+    const bounds = (await gallery.boundingBox())!;
+    if (id === "2") expect(bounds.height).toBeCloseTo(reservedHeight, 0);
+    if (carousel) {
+      await gallery.getByRole("button", { name: "Следующее фото" }).click();
+      await expect(gallery.locator(".image-gallery__count")).toHaveText(`2 / ${count}`);
+      await expect.poll(() => images.first().evaluate(img => img.parentElement!.getBoundingClientRect().height - img.getBoundingClientRect().height)).toBeLessThan(2);
+      expect((await gallery.boundingBox())!.height).toBeCloseTo(bounds.height, 0);
+      await gallery.getByRole("button", { name: "Предыдущее фото" }).click();
+      await expect(gallery.locator(".image-gallery__count")).toHaveText(`1 / ${count}`);
+    } else if (count > 1) {
+      const expectedHeight = count === 4 ? (bounds.width - 4) / 5 * 2 + 4 : count === 3 ? (bounds.width + 0.8) / 3.2 : (bounds.width - 4) / 5;
+      expect(bounds.height).toBeCloseTo(expectedHeight, 0);
+    }
+    await gallery.getByRole("button", { name: `Открыть изображение 1 из ${count}` }).click();
+    await expect(page.getByRole("dialog", { name: "Просмотр изображения" })).toBeVisible();
+    await page.keyboard.press("Escape");
+  }
+  const initialViewport = page.viewportSize()!;
+  const threePhotos = page.locator('[data-post-id="landscape-3"] .image-gallery');
+  // WebKit can exclude the styled scrollbar from the media-query width.
+  const mediaGutter = await page.evaluate(() => matchMedia(`(width: ${innerWidth}px)`).matches ? 0 : innerWidth - document.documentElement.clientWidth);
+  for (const width of [600, 601]) {
+    await page.setViewportSize({ width: width + mediaGutter, height: initialViewport.height });
+    await threePhotos.scrollIntoViewIfNeeded();
+    await expect.poll(() => page.evaluate(size => matchMedia(`(width: ${size}px)`).matches, width)).toBe(true);
+    await expect(threePhotos.locator(".image-gallery__item:not([hidden])")).toHaveCount(width === 600 ? 1 : 3);
+    const bounds = (await threePhotos.boundingBox())!;
+    expect(bounds.height).toBeCloseTo(width === 600 ? bounds.width / 3 : (bounds.width + 0.8) / 3.2, 0);
+  }
+  await page.setViewportSize(initialViewport);
+  for (const path of ["/posts/landscape-2", "/c/group"]) {
+    await page.goto(origin + path);
+    const gallery = page.locator('[data-post-id="landscape-2"] .image-gallery');
+    await expect(gallery).toBeVisible();
+    const { width, height } = (await gallery.boundingBox())!;
+    expect(height).toBeCloseTo((width - 4) / 5, 0);
+  }
+});
+
+test("306 group header keeps the title readable with three actions and larger text", async ({ page }) => {
+  test.skip(page.viewportSize()!.width > 1100, "Narrow group header only");
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const group = { id: "header-group", slug: "header-group", name: "Очень длинное название любимой тестовой группы", createdAt, description: "",
+    memberCount: 123, joinedByMe: true, myRole: "admin", permissions: DEFAULT_COMMUNITY_PERMISSIONS,
+    actions: { publish: true, editAppearance: true, manageMembers: true } };
+  await page.route("**/api/communities/header-group", route => route.fulfill({ json: group }));
+  await page.route("**/api/communities/header-group/team", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/communities/header-group/posts", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  for (const width of [320, 360, 480, 481]) {
+    await page.setViewportSize({ width, height: 850 });
+    await page.goto(`${origin}/c/header-group`);
+    const title = page.getByRole("heading", { name: group.name, exact: true });
+    const buttons = page.locator(".community-head__actions button");
+    await expect(title).toBeVisible();
+    await expect(buttons).toHaveCount(3);
+    const normalSize = await title.evaluate(element => parseFloat(getComputedStyle(element).fontSize));
+    for (const fontSize of ["100%", "150%"]) {
+      await page.evaluate(size => { document.documentElement.style.fontSize = size; }, fontSize);
+      expect.soft((await title.boundingBox())!.width, `${width}px at ${fontSize} text`).toBeGreaterThanOrEqual(100);
+      expect.soft(await title.evaluate(element => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const bounds = element.closest(".community-head")!.getBoundingClientRect();
+        return [...range.getClientRects()].every(line => line.left >= bounds.left - 1 && line.right <= bounds.right + 1);
+      })).toBe(true);
+      const boxes = await Promise.all((await buttons.all()).map(button => button.boundingBox()));
+      for (const box of boxes) {
+        expect.soft(box!.width).toBeGreaterThanOrEqual(44);
+        expect.soft(box!.height).toBeGreaterThanOrEqual(44);
+        expect.soft(box!.x).toBeGreaterThanOrEqual(0);
+        expect.soft(box!.x + box!.width).toBeLessThanOrEqual(width);
+      }
+      for (let i = 1; i < boxes.length; i++) {
+        const previous = boxes[i - 1]!, current = boxes[i]!;
+        expect.soft(current.x >= previous.x + previous.width || current.y >= previous.y + previous.height).toBe(true);
+      }
+      expect.soft(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+    expect.soft(await title.evaluate(element => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThan(normalSize);
+    await page.getByRole("button", { name: "Управление группой", exact: true }).click();
+    await expect(page.locator(".community-management")).toBeVisible();
+  }
+});
+
 test("back to top stays above the growing reply form", async ({ page }, info) => {
   test.skip(!info.project.use.hasTouch);
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
