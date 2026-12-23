@@ -607,13 +607,37 @@ test("open junior moderation, hide a reported post and apply and lift a publishi
     accessToken: "fixture", user: { ...viewer, role: "juniorModerator" },
   } }));
   const reportId = "a1b2c3d4e5f6789012345679";
+  const dismissedId = "a1b2c3d4e5f6789012345680";
+  const commentId = "a1b2c3d4e5f6789012345681";
+  const wallpaperId = "a1b2c3d4e5f6789012345682";
   let hidden = false;
-  await page.route(/\/api\/moderation\/reports\?/, (route) => route.fulfill({ json: {
-    items: [{
+  await page.route(/\/api\/moderation\/reports\?/, (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const reports = [{
       _id: reportId, kind: "post", post: "fixture-0", reason: "spam", status: "open", author: target,
       target: { _id: "fixture-0", content: "Запись по жалобе", moderationState: hidden ? "hidden" : "published", moderationReviewPending: hidden },
-    }], nextCursor: null,
-  } }));
+    }, {
+      _id: dismissedId, kind: "post", post: "fixture-dismissed", reason: "spam", status: "dismissed", author: target,
+      reporter: { username: viewer.username }, decision: "Нарушение не обнаружено",
+      target: { _id: "fixture-dismissed", content: "Отклонённая запись", moderationState: "published" },
+    }, {
+      _id: commentId, kind: "comment", post: "fixture-comment", reason: "spam", status: "resolved", author: target,
+      decision: "Комментарий проверен", target: { _id: "fixture-comment", content: "Проверенный комментарий", moderationState: "hidden" },
+    }, {
+      _id: wallpaperId, kind: "wallpaper", post: "fixture-wallpaper", reason: "spam", status: "resolved", author: target,
+      decision: "Фон скрыт", target: { _id: "fixture-wallpaper", name: "Фон по жалобе", imageUrl: "/uploads/fixture.png", moderationState: "hidden" },
+    }, {
+      _id: "a1b2c3d4e5f6789012345683", kind: "comment", post: "fixture-open-comment", reason: "spam", status: "open", author: target,
+      target: { _id: "fixture-open-comment", content: "Открытый комментарий", moderationState: "published" },
+    }];
+    return route.fulfill({ json: { items: reports.filter(report =>
+      (query.get("kind") === "all" || query.get("kind") === report.kind) &&
+      (query.get("status") === "all" || query.get("status") === report.status) &&
+      (!query.has("report") || query.get("report") === report._id)), nextCursor: null } });
+  });
+  await page.route(`**/api/moderation/content/wallpaper/fixture-wallpaper/images/0?report=${wallpaperId}`, route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="blue"/></svg>',
+  }));
   await page.route("**/api/moderation/content/post/fixture-0", (route) => {
     const body = route.request().postDataJSON();
     expect(body).toMatchObject({ state: "hidden", reportId });
@@ -639,6 +663,36 @@ test("open junior moderation, hide a reported post and apply and lift a publishi
   await expect(page.getByRole("heading", { name: "Панель модерации" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Журнал", exact: true })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Контент", exact: true })).toHaveCount(0);
+  const typeFilter = page.getByRole("combobox", { name: "Тип", exact: true });
+  const statusFilter = page.getByRole("combobox", { name: "Статус", exact: true });
+  await expect(typeFilter).toHaveValue("all");
+  await expect(statusFilter).toHaveValue("open");
+  await expect(page.getByText("Открытый комментарий")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Скрыть до проверки" })).toHaveCount(1);
+  await statusFilter.selectOption("dismissed");
+  await expect(page.getByText("Отклонённая запись")).toBeVisible();
+  await expect(page.getByText("Решение · Нарушение не обнаружено")).toBeVisible();
+  await expect(page.getByText("Отклонённая", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Скрыть до проверки" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Отклонить", exact: true })).toHaveCount(0);
+  await typeFilter.selectOption("comment");
+  await expect(page.getByText("Жалоб в этом разделе нет.")).toBeVisible();
+  await statusFilter.selectOption("resolved");
+  await expect(page.getByText("Решение · Комментарий проверен")).toBeVisible();
+  await typeFilter.selectOption("wallpaper");
+  await expect(page.getByText("Решение · Фон скрыт")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Открыть изображение 1 из 1" })).toBeVisible();
+  await expect(page.getByText("Не удалось загрузить вложения.")).toHaveCount(0);
+  await typeFilter.selectOption("all");
+  await statusFilter.selectOption("all");
+  await expect(page.getByText("Отклонённая запись")).toBeVisible();
+  await expect(page.getByText("Проверенный комментарий")).toBeVisible();
+  await expect(page.getByText("Открытый комментарий")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Скрыть до проверки" })).toHaveCount(1);
+  await page.goto(`${origin}/moderation?kind=comment&report=${commentId}`);
+  await expect(page.getByText("Решение · Комментарий проверен")).toBeVisible();
+  await expect(page.getByText("Отклонённая запись")).toHaveCount(0);
+  await page.getByRole("button", { name: "Все жалобы" }).click();
   await page.getByRole("button", { name: "Скрыть до проверки" }).click();
   const hideDialog = page.getByRole("dialog", { name: "Скрыть до проверки" });
   await hideDialog.getByLabel("Причина").selectOption({ index: 1 });

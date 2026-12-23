@@ -290,6 +290,79 @@ integration("moderation on isolated MongoDB", () => {
     expect(final?.moderationEvents?.map((event) => event.actorRole)).toEqual(["juniorModerator", "moderator"]);
   });
 
+  it("lets junior moderators read every report type and decision while limiting their actions", async () => {
+    const [closedPost, openPost] = await Post.create([
+      { author: ids.user, content: "Отклонённая жалоба" },
+      { author: ids.user, content: "Открытая жалоба" },
+    ]);
+    const closedReport = await Report.create({ post: closedPost!._id, reporter: ids.junior, reason: "spam" });
+    const openReport = await Report.create({ post: openPost!._id, reporter: ids.junior, reason: "spam" });
+    const comment = await Comment.create({ post: closedPost!._id, author: ids.user, content: "Комментарий" });
+    const commentReport = await CommentReport.create({ post: closedPost!._id, comment: comment._id, reporter: ids.junior, reason: "spam" });
+    const imageUrl = "/uploads/" + randomUUID().replaceAll("-", "") + ".png";
+    const [wallpaper, otherWallpaper] = await Wallpaper.create([
+      { author: ids.user, name: "Фон по жалобе", imageUrl },
+      { author: ids.user, name: "Другой фон", imageUrl: "/uploads/" + randomUUID().replaceAll("-", "") + ".png" },
+    ]);
+    const wallpaperReport = await WallpaperReport.create({ wallpaper: wallpaper!._id, reporter: ids.junior, reason: "spam" });
+    const legacyReport = await WallpaperReport.create({ wallpaper: otherWallpaper!._id, reporter: ids.junior, reason: "spam" });
+    await WallpaperReport.collection.updateOne({ _id: legacyReport._id }, { $unset: { status: "" } });
+
+    const dismissed = { status: "dismissed", reason: "Нарушение не обнаружено" };
+    const resolved = { status: "resolved", reason: "Приняты меры" };
+    expect((await post("moderator", "/moderation/reports/post/" + closedReport.id, dismissed)).status).toBe(204);
+    expect((await post("moderator", "/moderation/reports/comment/" + commentReport.id, resolved)).status).toBe(204);
+    expect((await post("moderator", "/moderation/content/wallpaper/" + wallpaper!.id,
+      { state: "hidden", reason: "Спам", reportId: wallpaperReport.id })).status).toBe(204);
+
+    const queue = (kind: string, status: string, report?: string) => app.get("/api/moderation/reports")
+      .query({ kind, status, ...(report && { report }) }).set(auth("junior"));
+    const open = await queue("all", "open");
+    expect(open.status).toBe(200);
+    expect(open.body.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ _id: openReport.id, kind: "post" }),
+      expect.objectContaining({ _id: legacyReport.id, kind: "wallpaper" }),
+    ]));
+    const rejected = await queue("all", "dismissed");
+    expect(rejected.status).toBe(200);
+    expect(rejected.body.items).toContainEqual(expect.objectContaining({ _id: closedReport.id, status: "dismissed", decision: dismissed.reason }));
+    const comments = await queue("comment", "resolved");
+    expect(comments.status).toBe(200);
+    expect(comments.body.items).toContainEqual(expect.objectContaining({ _id: commentReport.id, kind: "comment", decision: resolved.reason }));
+    const selected = await queue("wallpaper", "all", wallpaperReport.id);
+    expect(selected.status).toBe(200);
+    expect(selected.body.items).toEqual([expect.objectContaining({ _id: wallpaperReport.id, kind: "wallpaper", status: "resolved" })]);
+    const all = await queue("all", "all");
+    expect(all.status).toBe(200);
+    expect(all.body.items.map((item: { _id: string }) => item._id)).toEqual(expect.arrayContaining([
+      closedReport.id, openReport.id, commentReport.id, wallpaperReport.id, legacyReport.id,
+    ]));
+    expect((await queue("post", "open", closedReport.id)).body.items).toEqual([]);
+    expect((await app.get("/api/moderation/reports").set(auth("reporter"))).status).toBe(403);
+
+    const hide = { state: "hidden", reason: "Спам" };
+    expect((await post("junior", "/moderation/content/post/" + closedPost!.id, { ...hide, reportId: closedReport.id })).status).toBe(404);
+    expect((await post("junior", "/moderation/content/comment/" + comment.id, { ...hide, reportId: commentReport.id })).status).toBe(403);
+    expect((await post("junior", "/moderation/content/wallpaper/" + otherWallpaper!.id, { ...hide, reportId: legacyReport.id })).status).toBe(403);
+    expect((await post("junior", "/moderation/reports/post/" + openReport.id, dismissed)).status).toBe(403);
+
+    const imagePath = "/api/moderation/content/wallpaper/" + wallpaper!.id + "/images/0";
+    storage.getObject.mockReset();
+    expect((await app.get(imagePath).set(auth("junior"))).status).toBe(403);
+    expect((await app.get(imagePath).query({ report: legacyReport.id }).set(auth("junior"))).status).toBe(403);
+    expect((await app.get(imagePath).query({ report: wallpaperReport.id }).set(auth("reporter"))).status).toBe(403);
+    expect((await app.get("/api/moderation/content/post/" + closedPost!.id + "/images/0")
+      .query({ report: closedReport.id }).set(auth("junior"))).status).toBe(403);
+    expect(storage.getObject).not.toHaveBeenCalled();
+    storage.getObject.mockResolvedValueOnce({ ContentType: "image/png", Body: {
+      transformToWebStream: () => new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array([1, 2, 3])); controller.close(); } }),
+    } });
+    const image = await app.get(imagePath).query({ report: wallpaperReport.id }).set(auth("junior"));
+    expect(image.status).toBe(200);
+    expect(image.headers["cache-control"]).toBe("private, no-store");
+    expect(storage.getObject).toHaveBeenCalledWith(imageUrl.slice(1));
+  });
+
   it("requires staff and a reason for deleting another user's post, and records the reason", async () => {
     const entry = await Post.create({ author: ids.user, content: "Проверка" });
     const path = "/moderation/content/post/" + entry._id;

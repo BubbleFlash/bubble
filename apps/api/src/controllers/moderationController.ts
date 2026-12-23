@@ -114,9 +114,18 @@ export async function contentImage(req: Request, res: Response) {
   const index = Number(req.params.index);
   if (!Number.isInteger(index) || index < 0 || index > 9) throw notFound("Image not found");
   const targetKind = parse(z.enum(["post", "wallpaper"]), req.params.kind);
+  const targetId = id(req.params.id);
+  const junior = req.userRole === "juniorModerator";
+  if (junior) {
+    const reportId = parse(cursor, req.query.report);
+    if (targetKind !== "wallpaper" || !reportId ||
+        !(await WallpaperReport.exists({ _id: id(reportId), wallpaper: targetId }))) {
+      throw forbidden("Junior moderators can only view images of reported wallpapers");
+    }
+  }
   const post = targetKind === "post"
-    ? await Post.findById(id(req.params.id)).select("imageUrl imageUrls").lean()
-    : await Wallpaper.findById(id(req.params.id)).select("imageUrl").lean();
+    ? await Post.findById(targetId).select("imageUrl imageUrls").lean()
+    : await Wallpaper.findOne({ _id: targetId, ...(junior && { purgedAt: null }) }).select("imageUrl").lean();
   if (!post) throw notFound("Post not found");
   const images = "imageUrls" in post && post.imageUrls?.length ? post.imageUrls : post.imageUrl ? [post.imageUrl] : [];
   const image = images[index];
@@ -174,12 +183,7 @@ export async function listReports(req: Request, res: Response) {
     }),
     req.query,
   );
-  const junior = req.userRole === "juniorModerator";
-  if (junior && query.kind !== "post" && query.kind !== "all") {
-    res.json({ items: [], nextCursor: null });
-    return;
-  }
-  const kinds = junior ? (["post"] as const) : query.kind === "all" ? (["post", "comment", "wallpaper"] as const) : [query.kind];
+  const kinds = query.kind === "all" ? (["post", "comment", "wallpaper"] as const) : [query.kind];
   await Promise.all(
     kinds
       .map(async (reportKind) => {
@@ -231,7 +235,7 @@ export async function listReports(req: Request, res: Response) {
           : query.status;
       const rows = await model
         .find({
-          ...(junior ? { status: "open" } : query.status !== "all" && { status: statusFilter }),
+          ...(query.status !== "all" && { status: statusFilter }),
           ...(query.report ? { _id: id(query.report) } : query.cursor && { _id: { $lt: id(query.cursor) } }),
         })
         .select("-moderationEvents")

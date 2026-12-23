@@ -551,7 +551,7 @@ router.get("/moderation/notices", requireAuth, asyncHandler(moderation.ownNotice
 router.get("/moderation/reports", ...moderationAccess, asyncHandler(moderation.listReports));
 router.post("/moderation/reports/:kind/:id", ...staff, asyncHandler(moderation.decideReport));
 router.get("/moderation/content", ...staff, asyncHandler(moderation.listContent));
-router.get("/moderation/content/:kind/:id/images/:index", ...staff, asyncHandler(moderation.contentImage));
+router.get("/moderation/content/:kind/:id/images/:index", ...moderationAccess, asyncHandler(moderation.contentImage));
 router.post("/moderation/content/:kind/:id", ...moderationAccess, asyncHandler(moderation.moderateContent));
 router.get("/moderation/users", ...moderationAccess, asyncHandler(moderation.listUsers));
 router.get("/moderation/users/:id", ...moderationAccess, asyncHandler(moderation.getUser));

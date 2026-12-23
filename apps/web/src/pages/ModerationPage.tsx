@@ -49,7 +49,7 @@ type User = Person & {
 };
 type Report = {
   _id: string;
-  status?: Status;
+  status?: Status | null;
   kind: "post" | "comment" | "wallpaper";
   post: string;
   canPinPost?: boolean;
@@ -335,7 +335,7 @@ function ModerationHelp({ junior }: { junior: boolean }) {
       </AeroTitlebar>
       <div className="aero-dialog__body moderation-help-body">
         {junior ? <>
-          <p>В разделе «Жалобы» можно скрыть запись по открытой жалобе. Модератор или администратор проверит жалобу и примет решение.</p>
+          <p>В разделе «Жалобы» можно просматривать все жалобы, включая решённые и отклонённые, и причины решений. По открытой жалобе на запись можно скрыть запись до проверки модератором или администратором.</p>
           <p>В разделе «Пользователи» можно запретить публикации на выбранный срок или бессрочно. Здесь же можно снять выданный вами запрет.</p>
         </> : <>
         <p><strong>Сначала проверьте контекст.</strong> Откройте жалобу, сам материал и историю автора. Если данных недостаточно или нарушения нет, отклоните жалобу и укажите причину.</p>
@@ -351,14 +351,14 @@ function ModerationHelp({ junior }: { junior: boolean }) {
   </>;
 }
 
-function ModeratedImages({ postId, count, kind = "post" }: { postId: string; count: number; kind?: "post" | "wallpaper" }) {
+function ModeratedImages({ postId, count, kind = "post", reportId }: { postId: string; count: number; kind?: "post" | "wallpaper"; reportId?: string }) {
   const [images, setImages] = useState<string[]>([]);
   const [error, setError] = useState(false);
   useEffect(() => {
     let active = true;
     const urls: string[] = [];
     const load = async (index: number) => {
-      const url = API_BASE + "/moderation/content/" + kind + "/" + postId + "/images/" + index;
+      const url = API_BASE + withQuery("/moderation/content/" + kind + "/" + postId + "/images/" + index, { report: reportId });
       const request = () => fetch(url, { headers: { Authorization: "Bearer " + getAccessToken() } });
       let response = await request();
       if (response.status === 401 && await tryRefresh()) response = await request();
@@ -377,7 +377,7 @@ function ModeratedImages({ postId, count, kind = "post" }: { postId: string; cou
         setError(results.some((result) => result.status === "rejected"));
       });
     return () => { active = false; urls.forEach((url) => URL.revokeObjectURL(url)); };
-  }, [postId, count, kind]);
+  }, [postId, count, kind, reportId]);
   return <>
     {images.length > 0 && <ImageGallery images={images} alt="Вложение записи" />}
     {error && <p className="error">Не удалось загрузить вложения.</p>}
@@ -582,27 +582,26 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
   const [params, setParams] = useSearchParams();
   const reportId = /^[a-f0-9]{24}$/i.test(params.get("report") ?? "") ? params.get("report")! : undefined;
   const reportKind = params.get("kind");
-  const selectedKind = reportId && (reportKind === "post" || (!junior && (reportKind === "comment" || reportKind === "wallpaper"))) ? reportKind : undefined;
-  const [kind, setKind] = useState<Kind | "all" | "wallpaper">("all");
-  const [status, setStatus] = useState<Status>("open");
+  const selectedKind = reportId && (reportKind === "post" || reportKind === "comment" || reportKind === "wallpaper") ? reportKind : undefined;
+  const [kind, setKind] = useState<Kind | "all">("all");
+  const [status, setStatus] = useState<Status | "all">("open");
   const [cursor, setCursor] = useState<string>();
-  const queryKind = junior ? "post" : kind;
   const queue = useQuery({
-    queryKey: selectedKind ? ["moderation", "report", selectedKind, reportId, junior] : ["moderation", "reports", queryKind, status, cursor, ...(junior ? ["juniorModerator"] : [])],
-    queryFn: () => api<Page<Report>>(withQuery("/moderation/reports", selectedKind ? { kind: selectedKind, status: junior ? "open" : "all", report: reportId } : { kind: queryKind, status, cursor })),
+    queryKey: selectedKind ? ["moderation", "report", selectedKind, reportId, junior] : ["moderation", "reports", kind, status, cursor, ...(junior ? ["juniorModerator"] : [])],
+    queryFn: ({ signal }) => api<Page<Report>>(withQuery("/moderation/reports", selectedKind ? { kind: selectedKind, status: "all", report: reportId } : { kind, status, cursor }), { signal }),
     refetchOnMount: "always",
     staleTime: 0,
   });
   return (
     <>
       {selectedKind && <button type="button" className="btn btn-outline" onClick={() => setParams({})}>Все жалобы</button>}
-      {!selectedKind && !junior && <div className="moderation-buttons">
+      {!selectedKind && <div className="moderation-buttons">
         <label>
           Тип{" "}
           <select
             value={kind}
             onChange={(e) => {
-              setKind(e.target.value as Kind | "all" | "wallpaper");
+              setKind(e.target.value as Kind | "all");
               setCursor(undefined);
             }}
           >
@@ -617,13 +616,14 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
           <select
             value={status}
             onChange={(e) => {
-              setStatus(e.target.value as Status);
+              setStatus(e.target.value as Status | "all");
               setCursor(undefined);
             }}
           >
             <option value="open">Открытые</option>
             <option value="resolved">Решённые</option>
             <option value="dismissed">Отклонённые</option>
+            <option value="all">Все статусы</option>
           </select>
         </label>
       </div>}
@@ -640,6 +640,9 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
         const path = "/moderation/content/" + reportKind + "/" + report.post;
         const authorsCanBeModerated = !junior || Boolean(report.author && !canAccessModeration(report.author.role));
         const pending = contentState === "hidden" && report.target?.moderationReviewPending;
+        const reportIsOpen = !report.status || report.status === "open";
+        const canHide = authorsCanBeModerated && (contentState === "published" || (!junior && pending)) &&
+          (!junior || (reportKind === "post" && reportIsOpen));
         return (
           <article className="card moderation-card" key={report._id}>
             <div className="moderation-report-header">
@@ -648,7 +651,7 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
               {report.canPinPost && <FeedPinButton postId={report.post} />}
               {report.target && contentState !== "withdrawn" && (
                 <>
-                  {authorsCanBeModerated && (contentState === "published" || (!junior && pending)) && (
+                  {canHide && (
                     <ActionForm
                       label={pending ? "Подтвердить скрытие" : junior ? "Скрыть до проверки" : "Скрыть"}
                       reasonKind="violation"
@@ -680,7 +683,7 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
                   )}
                 </>
               )}
-              {!junior && !pending && (selectedKind ? !report.status || report.status === "open" : status === "open") && (
+              {!junior && !pending && reportIsOpen && (
                 <>
                   <ActionForm
                     label="Отклонить"
@@ -710,7 +713,7 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
             </div>
             {pending && <p className="muted">Запись скрыта младшим модератором и ожидает проверки.</p>}
             {reportKind === "wallpaper" && <p><strong>Жалоба на фон{report.target?.name ? " · " + report.target.name : ""}</strong></p>}
-            {selectedKind && <p className="muted">{report.status === "resolved" ? "Решённая" : report.status === "dismissed" ? "Отклонённая" : "Открытая"}</p>}
+            {(junior || selectedKind || status === "all") && <p className="muted">{report.status === "resolved" ? "Решённая" : report.status === "dismissed" ? "Отклонённая" : "Открытая"}</p>}
             <div className="moderation-person">
               {report.reporter && (
                 <Avatar
@@ -769,7 +772,7 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
               {reportKind !== "wallpaper" && <p className="post-body">
                 <LinkedText text={report.target?.content || report.snapshot?.content || "Текст недоступен"} />
               </p>}
-              {contentState !== "published" && reportKind === "wallpaper" && report.target?.imageUrl && <ModeratedImages postId={report.post} kind="wallpaper" count={1} />}
+              {contentState !== "published" && reportKind === "wallpaper" && report.target?.imageUrl && <ModeratedImages postId={report.post} kind="wallpaper" count={1} reportId={junior ? report._id : undefined} />}
               {contentState === "published" &&
                 Boolean(report.target?.imageUrls?.length || report.target?.imageUrl) && (
                   <ImageGallery
