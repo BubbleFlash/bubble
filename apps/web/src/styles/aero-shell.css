@@ -153,4 +153,18 @@
 @supports (-moz-appearance: none) {
   .aero-app .bottom-nav .tab-label { font-size: 9px; line-height: 11.5px; }
 }
+@media (max-width: 400px) {
+  .aero-app .bottom-nav {
+    padding: 4px max(4px, env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) max(4px, env(safe-area-inset-left));
+    border-radius: 0;
+    background: var(--aero-gradient-card), var(--surface);
+  }
+  .aero-app .bottom-nav:has(> .bottom-menu-toggle) {
+    grid-template-columns: minmax(0, 1fr) minmax(0, .8fr) minmax(0, 1.2fr) minmax(0, 1.3fr) minmax(0, .8fr);
+  }
+  .aero-app .bottom-nav .tab-link { min-height: 44px; justify-content: center; gap: 2px; padding: 2px 0; }
+  .aero-app .bottom-nav .tab-icon { height: 32px; }
+  .aero-app .bottom-nav .tab-icon img { width: 31px; height: 31px; }
+  .aero-app .bottom-nav .tab-label { font-size: .6875rem; line-height: 1.15; color: var(--text); }
+}
 .aero-app .pill { white-space: nowrap; }

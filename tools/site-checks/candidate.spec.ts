@@ -205,6 +205,12 @@ test("306 mobile drawer uses the desktop icons and opens friends and communities
     await page.locator(".bottom-menu-toggle").click();
     const link = drawer.getByRole("link", { name: label, exact: true });
     await expect.soft(link.locator("img")).toHaveAttribute("src", `/icons/navigation/${icon}.png`, { timeout: 1000 });
+    if (page.viewportSize()!.width <= 400) {
+      await expect(link).toHaveCSS("min-height", "36px");
+      await expect(drawer.locator(".drawer-info-links")).toHaveCSS("border-top-width", "1px");
+      await drawer.getByRole("button", { name: "Выйти", exact: true }).scrollIntoViewIfNeeded();
+      await expect(drawer.getByRole("button", { name: "Выйти", exact: true })).toBeInViewport();
+    }
     await link.click();
     await expect(page).toHaveURL(origin + path);
     await expect(page.getByRole("heading", { name: label, exact: true })).toBeVisible();
@@ -340,6 +346,81 @@ test("306 group header keeps the title readable with three actions and larger te
     expect.soft(await title.evaluate(element => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThan(normalSize);
     await page.getByRole("button", { name: "Управление группой", exact: true }).click();
     await expect(page.locator(".community-management")).toBeVisible();
+  }
+});
+
+test("321 group header has compact spacing when its description is empty", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  let description = "";
+  await page.route("**/api/communities/compact-header", route => route.fulfill({ json: {
+    id: "compact-header", slug: "compact-header", name: "Очень длинное название любимой тестовой группы", createdAt,
+    description, memberCount: 123, joinedByMe: true, myRole: "admin", permissions: DEFAULT_COMMUNITY_PERMISSIONS,
+    actions: { publish: true, editAppearance: true, manageMembers: true },
+  } }));
+  await page.route(/\/api\/communities\/compact-header\/(team|posts)(\?.*)?$/, route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/communities/compact-header/team*", route => route.fulfill({ json: {
+    items: [{ id: "manager", username: "manager", displayName: "Тестовый управляющий", role: "admin", avatarUrl: null }], nextCursor: null,
+  } }));
+  const compact = page.viewportSize()!.width < 600;
+  if (compact) await page.setViewportSize({ width: 360, height: 640 });
+
+  for (const value of ["", "  \n ", "Описание тестовой группы"]) {
+    description = value;
+    await page.goto(`${origin}/c/compact-header`);
+    const header = page.locator(".community-head");
+    const divider = header.getByRole("region", { name: "Управляющие группы" });
+    const bio = header.locator(".profile-bio");
+    await expect(divider).toBeVisible();
+    if (value.trim()) await expect(bio).toHaveText(value);
+    else {
+      await expect(bio).toHaveCount(0);
+      expect(await divider.evaluate(element => {
+        const top = element.previousElementSibling!.getBoundingClientRect();
+        return element.getBoundingClientRect().top - top.bottom;
+      })).toBeCloseTo(12, 0);
+      const gaps = await divider.evaluate(element => {
+        const actions = element.parentElement!.querySelector(".community-head__actions")!.getBoundingClientRect();
+        const line = element.getBoundingClientRect().top;
+        const border = parseFloat(getComputedStyle(element).borderTopWidth);
+        const heading = element.querySelector(".profile-friends-heading")!.getBoundingClientRect();
+        return { above: line - actions.bottom, below: heading.top - line - border };
+      });
+      expect(gaps.above).toBeCloseTo(12, 0);
+      expect(gaps.below).toBeCloseTo(4, 0);
+    }
+  }
+  await expect(page.getByRole("link", { name: /Тестовый управляющий/ })).toBeVisible();
+  if (compact) {
+    const nav = page.getByRole("navigation", { name: "Вкладки" });
+    for (const [label, path] of [["Профиль", `/u/${viewer.username}`], ["Лента", "/"]]) {
+      await nav.getByRole("link", { name: label, exact: true }).click();
+      await expect(page).toHaveURL(origin + path);
+      await expect(page.getByRole("banner").locator(".header-logo img")).toHaveCSS("width", "44px");
+      await expect(page.getByRole("banner").getByRole("link", { name: "Поиск" }).locator("img")).toHaveCSS("width", "28px");
+      await expect(nav.getByRole("link", { name: "Уведомления" }).locator("img")).toHaveCSS("width", "31px");
+    }
+    await expect(page.locator(".aero-window-chrome > .aero-titlebar")).toBeVisible();
+    const header = page.getByRole("banner");
+    const logo = header.getByRole("link", { name: "На главную Bubble" });
+    const notifications = header.getByRole("button", { name: "Уведомления" });
+    const search = header.getByRole("link", { name: "Поиск" });
+    await expect(logo).toHaveText("");
+    await expect(logo.locator("img")).toHaveCSS("width", "44px");
+    await expect(notifications.locator("img")).toHaveCSS("width", "28px");
+    await expect(search.locator("img")).toHaveCSS("width", "28px");
+    expect(await header.evaluate(element => {
+      const { left, right, width } = element.getBoundingClientRect();
+      const logo = element.querySelector(".brand")!.getBoundingClientRect();
+      const actions = element.querySelector(".header-actions")!.getBoundingClientRect();
+      return logo.right < left + width / 2 && actions.left > left + width / 2 && actions.right <= right;
+    })).toBe(true);
+    await expect(nav).toHaveCSS("border-top-left-radius", "0px");
+    await expect(nav).toHaveCSS("border-top-right-radius", "0px");
+    await expect(nav.getByRole("link", { name: "Сообщения" })).toBeVisible();
+    await expect(nav.getByRole("link", { name: "Уведомления" })).toBeVisible();
+    await expect(nav.getByRole("link", { name: "Уведомления" }).locator("img")).toHaveCSS("width", "31px");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
   }
 });
 
@@ -1737,6 +1818,18 @@ test("comment attachment menu follows the configured theme on the feed and post 
   for (const path of ["/", "/posts/fixture-0"]) {
     await page.goto(origin + path);
     if (path === "/") await page.locator(".feed-post").first().getByRole("button", { name: "0 комментариев" }).click();
+    if (page.viewportSize()!.width <= 400) {
+      const card = page.locator('[data-post-id="fixture-0"]');
+      const comments = page.getByRole("region", { name: "Комментарии" });
+      await expect(card).toHaveCSS("padding-top", "8px");
+      await expect(comments).toHaveCSS("border-top-width", "1px");
+      const field = comments.getByRole("textbox", { name: "Написать комментарий" });
+      const send = comments.getByRole("button", { name: "Отправить", exact: true });
+      await expect(send).toHaveCSS("height", "44px");
+      await expect(field).toHaveCSS("min-height", "44px");
+      const [input, button] = await Promise.all([field.boundingBox(), send.boundingBox()]);
+      expect(button!.x).toBeGreaterThanOrEqual(input!.x + input!.width);
+    }
     const toggle = page.getByRole("button", { name: "Вложения", exact: true });
     await toggle.click();
     const menu = page.locator(".comment-attachment-menu");
