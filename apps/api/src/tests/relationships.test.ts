@@ -134,6 +134,26 @@ describe("follow relationship API", () => {
     );
   });
 
+  it("classifies acceptance through the legacy POST as an acceptance notification", async () => {
+    pairs.add(`${other}:${me}`);
+    const path = "/api/users/alice/follow";
+
+    const accepted = await request(app).post(path).set(auth);
+    expect(accepted.status).toBe(200);
+    expect(accepted.body).toMatchObject({ followedByMe: true, followsMe: true });
+    expect(notifications.notify).toHaveBeenCalledWith({
+      user: other,
+      actor: String(me),
+      type: "follow",
+      friendRequestAccepted: true,
+    });
+
+    const removed = await request(app).post(path).set(auth);
+    expect(removed.status).toBe(200);
+    expect(removed.body.followedByMe).toBe(false);
+    expect(notifications.notify).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects writes from suspended users", async () => {
     vi.mocked(User.findById).mockReturnValue(chain({ role: "user", banned: true }) as never);
     expect((await request(app).put("/api/users/alice/follow").set(auth)).status).toBe(403);
