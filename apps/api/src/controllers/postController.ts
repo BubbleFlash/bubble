@@ -11,7 +11,7 @@ import { Community } from "../models/Community.js";
 import { Like } from "../models/Like.js";
 import { Membership } from "../models/Membership.js";
 import { Post } from "../models/Post.js";
-import { onlineUsers } from "../services/realtime.js";
+import { emitToUsers, onlineUsers } from "../services/realtime.js";
 import { notify, notifyRepost } from "../services/notificationService.js";
 import { removePost } from "../services/moderationService.js";
 import { canManageCommunityPost, communityMembership, communityPermissions, communityRole, meetsCommunityRole } from "../services/communityAccess.js";
@@ -357,6 +357,10 @@ export async function votePoll(req: Request, res: Response) {
     if (!await Post.exists({ _id: post._id, "poll.question": { $exists: true } })) {
       await deletePollVotes("post", post._id);
       throw notFound("Poll not found");
+    }
+    // The author must receive fresh counts even when they have never voted.
+    if (post.poll?.resultsVisibility !== "afterClose" || poll.closed) {
+      await emitToUsers([post.author._id], "poll:changed", { postId: id });
     }
     res.json(poll);
   });

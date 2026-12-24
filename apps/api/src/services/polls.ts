@@ -9,7 +9,10 @@ import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
 export type PollKind = "post" | "message";
 export type StoredPoll = { question: string; options: string[]; multiple?: boolean | null; anonymous?: boolean | null; allowRevote?: boolean | null; durationMinutes?: number | null; resultsVisibility?: PollInput["resultsVisibility"] | null; closesAt?: Date | null; closedAt?: Date | null };
 type PollRow = { _id: unknown; poll?: StoredPoll | null; author?: unknown; sender?: unknown };
-const creator = (row: PollRow) => String(row.sender ?? (row.author && typeof row.author === "object" && "_id" in row.author ? row.author._id : row.author));
+const creator = (row: PollRow) => {
+  const author = row.sender ?? row.author;
+  return String(author && typeof author === "object" && "_id" in author ? author._id : author);
+};
 export const pollScope = (kind: PollKind, id: unknown) => `poll:${kind}:${id}`;
 
 export function newPoll(input?: PollInput): StoredPoll | undefined {
@@ -20,8 +23,8 @@ export function newPoll(input?: PollInput): StoredPoll | undefined {
   return { ...input, resultsVisibility: input.resultsVisibility ?? DEFAULT_POLL_RESULTS_VISIBILITY, closesAt };
 }
 function isClosed(poll: StoredPoll) { return Boolean(poll.closedAt || (poll.closesAt && poll.closesAt.getTime() <= Date.now())); }
-function reveal(poll: PollDTO) {
-  return poll.resultsVisibility === "always" || poll.closed || (poll.resultsVisibility === "afterVote" && Boolean(poll.canClose || poll.myVotes?.length));
+function reveal(poll: PollDTO, owner: boolean) {
+  return poll.resultsVisibility === "always" || poll.closed || (poll.resultsVisibility === "afterVote" && (owner || Boolean(poll.myVotes?.length)));
 }
 export function emptyPoll(poll: StoredPoll, userId?: string, owner?: boolean): PollDTO {
   const dto: PollDTO = {
@@ -39,8 +42,8 @@ export function emptyPoll(poll: StoredPoll, userId?: string, owner?: boolean): P
   };
   return dto;
 }
-function finish(dto: PollDTO) {
-  dto.resultsVisible = Boolean(reveal(dto));
+function finish(dto: PollDTO, owner = false) {
+  dto.resultsVisible = Boolean(reveal(dto, owner));
   dto.canViewVoters = !dto.anonymous && dto.resultsVisible;
   if (!dto.resultsVisible) {
     delete dto.totalVotes;
@@ -77,7 +80,10 @@ export async function presentPolls(kind: PollKind, rows: PollRow[], userId?: str
       if (poll) { poll.myVotes = choices; poll.myVote = choices[0] ?? null; }
     }
   }
-  for (const poll of polls.values()) finish(poll);
+  for (const row of rows) {
+    const poll = polls.get(String(row._id));
+    if (poll) finish(poll, Boolean(userId && creator(row) === userId));
+  }
   return polls;
 }
 export async function pollResult(kind: PollKind, row: PollRow, userId: string) {

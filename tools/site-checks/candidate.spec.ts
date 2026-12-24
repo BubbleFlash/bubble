@@ -319,7 +319,7 @@ test("polls can be composed and voted on in posts and messages", async ({ page, 
     await expect(card).toContainText(draft.question);
     await expect(card.locator(".poll-card__stats")).toHaveCount(2);
     await expect(card.getByRole("button", { name: /Кофе/ })).toContainText("0%");
-    await card.getByRole("button", { name: /Кофе/ }).click();
+    await card.getByRole("button", { name: /Кофе/ }).locator(".aero-progress").click();
     await expect(card.getByRole("button", { name: /Кофе/ })).toHaveAttribute("aria-pressed", "true");
     await expect(card.getByRole("button", { name: /Кофе/ })).toContainText("100%");
     await expect(card.getByRole("button", { name: /Чай/ })).toContainText("0%");
@@ -411,6 +411,39 @@ test("polls can be composed and voted on in posts and messages", async ({ page, 
   const message = page.locator(`#message-${messageId}`).getByRole("region", { name: "Опрос" });
   await vote(message);
 });
+
+test("poll author receives updated results without voting", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  let totalVotes = 0;
+  let changed: (() => void) | undefined;
+  await page.route(/\/api\/posts(?:\?.*)?$/, route => route.fulfill({ json: {
+    items: [{ ...posts[0], author: viewer, poll: {
+      question: "Опрос автора", options: [{ text: "Да", votes: totalVotes, percent: totalVotes ? 100 : 0 }, { text: "Нет", votes: 0, percent: 0 }],
+      totalVotes, myVote: null, myVotes: [], canClose: true, canVote: true, resultsVisibility: "afterVote", resultsVisible: true,
+    } }], nextCursor: null,
+  } }));
+  await page.routeWebSocket("**/socket.io/?**", socket => {
+    socket.onMessage(message => {
+      if (String(message).startsWith("40")) {
+        socket.send('40{"sid":"fixture"}');
+        changed = () => socket.send('42["poll:changed",{"postId":"fixture-0"}]');
+      }
+    });
+    socket.send('0{"sid":"fixture","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}');
+  });
+  await page.goto(origin);
+  const poll = page.locator('[data-post-id="fixture-0"]').getByRole("region", { name: "Опрос" });
+  const answer = poll.getByRole("button", { name: /Да/ });
+  await expect(answer).toContainText("0%");
+  await expect.poll(() => Boolean(changed)).toBe(true);
+  totalVotes = 1;
+  changed!();
+  await expect(answer).toContainText("100%");
+  await expect(answer).toHaveAttribute("aria-pressed", "false");
+  await expect(answer).toBeEnabled();
+});
+
 
 test("open poll voters appear in a stable modal grouped into answer tabs", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;

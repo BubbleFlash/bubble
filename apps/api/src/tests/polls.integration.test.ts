@@ -87,10 +87,16 @@ integration("polls in posts and messages on isolated MongoDB", () => {
     expect(beforeVote.body.poll.totalVotes).toBeUndefined();
     expect(beforeVote.body.poll.options[0].votes).toBeUndefined();
     const path = `/api/posts/${id}/poll`;
+    const pollChanged = vi.spyOn(realtime, "emitToUsers");
     const voted = await api.put(path + "/vote").set(auth("boris")).send({ option: 0 }).expect(200);
+    expect(pollChanged).toHaveBeenCalledWith([expect.anything()], "poll:changed", { postId: id });
+    const recipients = pollChanged.mock.calls.find(call => call[1] === "poll:changed")?.[0];
+    expect(recipients?.map(String)).toEqual([ids.get("alice")]);
     expect(voted.body).toMatchObject({ resultsVisible: true, totalVotes: 1 });
     const author = await api.get(`/api/posts/${id}`).set(auth("alice")).expect(200);
-    expect(author.body.poll).toMatchObject({ totalVotes: 1, resultsVisible: true });
+    expect(author.body.poll).toMatchObject({ totalVotes: 1, resultsVisible: true, myVote: null, myVotes: [] });
+    const authorFeed = await api.get("/api/posts?feed=all").set(auth("alice")).expect(200);
+    expect(authorFeed.body.items.find((post: { id: string }) => post.id === id)?.poll).toMatchObject({ totalVotes: 1, resultsVisible: true, myVotes: [] });
     await api.get(path + "/voters").set(auth("alice")).expect(200);
     await api.get(path + "/voters?option=0").set(auth("alice")).expect(200);
     await api.get(path + "/voters?option=0").set(auth("vera")).expect(403);
@@ -116,7 +122,9 @@ integration("polls in posts and messages on isolated MongoDB", () => {
     const created = await api.post("/api/posts/poll").set(auth("alice")).send({ content: "", poll: { ...poll, multiple: true, anonymous: false, resultsVisibility: "afterClose", allowRevote: false } }).expect(201);
     const path = `/api/posts/${created.body.id}/poll`;
     expect(created.body.poll.totalVotes).toBeUndefined();
+    const pollChanged = vi.spyOn(realtime, "emitToUsers");
     const first = await api.put(path + "/vote").set(auth("boris")).send({ options: [0,2] }).expect(200);
+    expect(pollChanged).not.toHaveBeenCalledWith(expect.anything(), "poll:changed", expect.anything());
     expect(first.body).toMatchObject({ myVotes: [0,2], resultsVisible: false });
     expect(first.body.options[0].votes).toBeUndefined();
     await api.delete(path+"/vote").set(auth("boris")).expect(403);

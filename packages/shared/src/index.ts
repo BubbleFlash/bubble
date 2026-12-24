@@ -1046,7 +1046,7 @@ export * from "./telemetry.js";
 // ---- Realtime (Socket.IO) ----
 
 /** Events the API pushes to users through the realtime service. */
-export type PushedEvent = "message:new" | "message:read" | "message:changed" | "notification:new" | "interaction:changed";
+export type PushedEvent = "message:new" | "message:read" | "message:changed" | "notification:new" | "interaction:changed" | "poll:changed";
 
 export interface MessageNewEvent {
   message: MessageDTO;

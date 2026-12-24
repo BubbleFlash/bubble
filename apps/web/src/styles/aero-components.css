@@ -868,9 +868,10 @@
   text-align: left;
 }
 .poll-card__choice { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 3px 0; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; min-width: 0; }
-button.poll-card__choice { cursor: pointer; min-height: 28px; }
-.poll-card__option:has(button:hover:not(:disabled)), .poll-card__option[data-selected] { border-color: var(--aero-color-border-strong); background: var(--aero-gradient-button-hover); }
-button.poll-card__choice:disabled { cursor: default; opacity: 1; }
+button.poll-card__option { cursor: pointer; }
+.poll-card__choice { min-height: 28px; }
+button.poll-card__option:hover:not(:disabled), .poll-card__option[data-selected] { border-color: var(--aero-color-border-strong); background: var(--aero-gradient-button-hover); }
+button.poll-card__option:disabled { cursor: default; opacity: 1; }
 .poll-card__stats { white-space: nowrap; font-size: .85em; }
 .poll-card__option .aero-progress { height: 8px; }
 .poll-card__option-label > span { min-width: 0; overflow-wrap: anywhere; }
@@ -1111,6 +1112,7 @@ button.poll-card__choice:disabled { cursor: default; opacity: 1; }
 }
 
 .aero-progress {
+  display: block;
   height: 14px;
   overflow: hidden;
   border: 1px solid #898989;

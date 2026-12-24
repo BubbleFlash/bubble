@@ -74,14 +74,14 @@ export default function PollCard({ poll, target, disabled = false, denial }: { p
         const selected = mine.includes(i) || choices.includes(i);
         const percent = option.percent === undefined ? "" : `${formatPercent.format(option.percent)}%`;
         const contents = <>
-          <span className="poll-card__option-label"><span>{option.text}</span>{selected && <Icon name="check" size={16} />}</span>
-          {visible && <span className="poll-card__stats">{voteCount(option.votes ?? 0)} · {percent}</span>}
-        </>;
-        return <div key={i} className="poll-card__option" data-selected={selected || undefined}>
-          {canInteract ? <button className="poll-card__choice" type="button" aria-pressed={selected} disabled={!canSelect || vote.isPending} onClick={() => select(i)}>{contents}</button>
-            : <div className="poll-card__choice">{contents}</div>}
+          <span className="poll-card__choice">
+            <span className="poll-card__option-label"><span>{option.text}</span>{selected && <Icon name="check" size={16} />}</span>
+            {visible && <span className="poll-card__stats">{voteCount(option.votes ?? 0)} · {percent}</span>}
+          </span>
           {visible && <AeroProgress label={option.text} value={option.percent ?? 0} valueText={percent} />}
-        </div>;
+        </>;
+        return canInteract ? <button key={i} className="poll-card__option" type="button" data-selected={selected || undefined} aria-pressed={selected} disabled={!canSelect || vote.isPending} onClick={() => select(i)}>{contents}</button>
+          : <div key={i} className="poll-card__option" data-selected={selected || undefined}>{contents}</div>;
       })}
     </div>
     {poll.multiple && canSelect && <button className="btn" type="button" disabled={!choices.length || vote.isPending} onClick={() => denial ? showInteractionDenial(denial) : vote.mutate({ options: choices })}>Проголосовать</button>}

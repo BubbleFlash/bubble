@@ -3,6 +3,7 @@ import { useQueryClient, type InfiniteData, type QueryKey } from "@tanstack/reac
 import type { MessageDTO, NotificationDTO, Page } from "@commune/shared";
 import InteractionToasts from "../components/InteractionToasts";
 import { refreshInteractionQueries } from "../hooks/useInteraction";
+import { invalidatePostPoll } from "../hooks/usePollVote";
 import NotificationToasts from "../components/NotificationToasts";
 import { refreshMessageQueries, updateLatestThreadPage, type ThreadPage } from "../hooks/useMessages";
 import { isRealtimeConnected, realtimeEnabled, startRealtime, stopRealtime } from "../lib/realtime";
@@ -111,6 +112,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         void invalidate(["conversations"]);
       },
       onInteractionChanged: () => { void refreshInteractionQueries(qc); },
+      onPollChanged: ({ postId }) => invalidatePostPoll(qc, postId),
       onMessageChanged: ({ conversationId }) => {
         if (document.visibilityState === "visible") void refreshMessageQueries(qc, conversationId);
         else {

@@ -189,6 +189,23 @@ describe("internal emit", () => {
   });
 });
 
+describe("poll updates", () => {
+  it("delivers a changed poll only to the addressed author", async () => {
+    const author = client({ token: token(ALICE) });
+    const other = client({ token: token(BOB) });
+    await Promise.all([connected(author), connected(other)]);
+    const update = next<{ postId: string }>(author, "poll:changed");
+    let received = false;
+    other.on("poll:changed", () => { received = true; });
+    const payload = { postId: CONVO };
+    expect((await emitViaApi({ to: [ALICE], event: "poll:changed", payload })).status).toBe(204);
+    expect(await update).toEqual(payload);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(received).toBe(false);
+  });
+});
+
+
 describe("conversations, typing and presence", () => {
   it("lets members join and refuses outsiders", async () => {
     const alice = client({ token: token(ALICE) });

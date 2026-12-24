@@ -57,6 +57,13 @@ function relevant(query: Query, target: PollTarget) {
   return false;
 }
 
+export function invalidatePostPoll(qc: QueryClient, postId: string) {
+  const target: PollTarget = { kind: "post", id: postId };
+  expireFeedSnapshots(qc);
+  void qc.invalidateQueries({ predicate: query => relevant(query, target), refetchType: document.visibilityState === "visible" ? "active" : "none" });
+  void qc.invalidateQueries({ queryKey: ["poll-voters", pollPath(target)] });
+}
+
 function updateCache(qc: QueryClient, target: PollTarget, poll: PollDTO) {
   for (const [key, data] of qc.getQueriesData({ predicate: (query) => relevant(query, target) })) {
     if (!data) continue;
