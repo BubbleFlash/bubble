@@ -6,10 +6,12 @@ import type { FormEvent, KeyboardEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { MESSAGE_MAX_LENGTH, type MusicTrackDTO } from "@commune/shared";
 import Avatar from "../components/Avatar";
+import { api } from "../lib/api";
 import MusicAttachmentPicker from "../components/MusicAttachmentPicker";
 import MusicAttachments from "../components/MusicAttachments";
 import MessageImages from "../components/MessageImages";
 import RepostCard from "../components/RepostCard";
+import { useQueryClient } from "@tanstack/react-query";
 import EmojiText from "../components/EmojiText";
 import MessageContextMenu from "../components/MessageContextMenu";
 import { EmojiIcon } from "../components/EmojiInputButton";
@@ -29,11 +31,12 @@ import {
   useSendMessage,
   useStartChat,
   useThread,
+  refreshMessageQueries,
   type MessageDraft,
 } from "../hooks/useMessages";
 import { joinConversation, noteTyping, stopTyping, useRealtime } from "../lib/realtime";
 import { useAuth } from "../store/auth";
-import {createId} from "../lib/uuid";
+import { createId } from "../lib/uuid";
 import { usesMobileKeyboard } from "../lib/mobileKeyboard";
 
 const EmojiPicker = lazy(() => import("../components/EmojiPicker"));
@@ -162,6 +165,7 @@ function Composer({
   const [fontRevision, setFontRevision] = useState(0);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const composer = useRef<HTMLFormElement>(null);
+  const mobileKeyboard = usesMobileKeyboard();
   const field = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
   const emojiButton = useRef<HTMLButtonElement>(null);
@@ -227,8 +231,8 @@ function Composer({
     if (!emojiOpen) return;
     const closeOutside = (event: PointerEvent) => {
       if (event.target instanceof Node &&
-          !document.getElementById(emojiId)?.contains(event.target) &&
-          !emojiButton.current?.contains(event.target)) setEmojiOpen(false);
+        !document.getElementById(emojiId)?.contains(event.target) &&
+        !emojiButton.current?.contains(event.target)) setEmojiOpen(false);
     };
     document.addEventListener("pointerdown", closeOutside);
     return () => document.removeEventListener("pointerdown", closeOutside);
@@ -418,23 +422,17 @@ function Composer({
           </div>
           <SendButton disabled={busy || images.busy || !images.ready || (!text.trim() && !tracks.length && !images.images.length)} />
         </div>
-        </div>
-        </div>
-        <SendButton disabled={busy || images.busy || !images.ready || (!text.trim() && !tracks.length && !images.images.length)}
-          onPointerDown={(event) => {
-            if (mobileKeyboard && document.activeElement === field.current) event.preventDefault();
-          }} />
-      </div>
-      {text.length > MESSAGE_MAX_LENGTH - 200 && (
-        <span className="muted small">
-          {text.length}/{MESSAGE_MAX_LENGTH}
-        </span>
-      )}
-      {emojiOpen && user && <Suspense fallback={<div className="chat-emoji aero-panel" role="status">Загрузка эмодзи…</div>}>
-        <EmojiPicker id={emojiId} userId={user.id} onSelect={insertEmoji} onClose={() => { setEmojiOpen(false); emojiButton.current?.focus(); }} />
-      </Suspense>}
-    </form>
-    {pickerOpen && <MusicAttachmentPicker selected={tracks} onChange={setTracks} onClose={() => setPickerOpen(false)} />}
+        /
+        {text.length > MESSAGE_MAX_LENGTH - 200 && (
+          <span className="muted small">
+            {text.length}/{MESSAGE_MAX_LENGTH}
+          </span>
+        )}
+        {emojiOpen && user && <Suspense fallback={<div className="chat-emoji aero-panel" role="status">Загрузка эмодзи…</div>}>
+          <EmojiPicker id={emojiId} userId={user.id} onSelect={insertEmoji} onClose={() => { setEmojiOpen(false); emojiButton.current?.focus(); }} />
+        </Suspense>}
+      </form>
+      {pickerOpen && <MusicAttachmentPicker selected={tracks} onChange={setTracks} onClose={() => setPickerOpen(false)} />}
     </>
   );
 }
