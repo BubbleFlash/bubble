@@ -65,6 +65,9 @@ describe("image attachments", () => {
     vi.spyOn(User, "findOne").mockImplementation((() => ({ collation: () => ({ lean: async () => ({ _id: new mongoose.Types.ObjectId(viewer), username: "sam", banned: false }) }) })) as never);
     vi.spyOn(MessageImage, "countDocuments").mockResolvedValue(2 as never);
     vi.spyOn(Conversation, "findOneAndUpdate").mockImplementation((() => ({ lean: async () => ({ _id: convo }) })) as never);
+    vi.spyOn(Conversation, "findById").mockImplementation((() => ({
+  select: () => ({ lean: async () => ({ mutedUntil: {} }) }),
+})) as never);
     vi.spyOn(Message, "create").mockImplementation((async (data: unknown) => ({ ...(data as object), _id: new mongoose.Types.ObjectId(), createdAt: new Date(), toObject() { return this; } })) as never);
     const update = vi.spyOn(Conversation, "updateOne").mockResolvedValue({} as never);
     const imageIds = [id.toString(), otherImage.toString()];

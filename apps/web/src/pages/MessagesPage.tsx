@@ -422,7 +422,6 @@ function Composer({
           </div>
           <SendButton disabled={busy || images.busy || !images.ready || (!text.trim() && !tracks.length && !images.images.length)} />
         </div>
-        /
         {text.length > MESSAGE_MAX_LENGTH - 200 && (
           <span className="muted small">
             {text.length}/{MESSAGE_MAX_LENGTH}

@@ -65,6 +65,9 @@ describe("message routes", () => {
     vi.spyOn(MusicTrack, "countDocuments").mockResolvedValue(1 as never);
     vi.spyOn(MusicTrack, "find").mockImplementation((() => ({ select: () => leanOf([{ _id: trackId, title: "Song", artist: "Artist", duration: 20 }]) })) as never);
     vi.spyOn(Conversation, "findOneAndUpdate").mockImplementation((() => leanOf({ _id: convoId })) as never);
+    vi.spyOn(Conversation, "findById").mockImplementation((() => ({
+      select: () => leanOf({ mutedUntil: {} }),
+    })) as never);
     vi.spyOn(Message, "create").mockImplementation((async (data: unknown) => ({ ...(data as object), _id: oid(), createdAt: new Date(), toObject() { return this; } })) as never);
     const update = vi.spyOn(Conversation, "updateOne").mockResolvedValue({} as never);
     const res = await request(app).post("/api/messages/with/sam").set(auth).send({ musicTrackIds: [trackId.toString()] });
@@ -78,7 +81,10 @@ describe("message routes", () => {
     const convoId = oid();
     const trackId = oid();
     const clientMessageId = "a1a1a1a1-1111-4111-8111-111111111111";
-    vi.spyOn(Conversation, "findById").mockImplementation((() => leanOf({ _id: convoId, participants: [ME, OTHER], lastMessageAt: new Date() })) as never);
+    vi.spyOn(Conversation, "findById").mockImplementation((() =>
+  Object.assign(leanOf({ _id: convoId, participants: [ME, OTHER], lastMessageAt: new Date() }), {
+    select: () => leanOf({ mutedUntil: {} }),
+  })) as never);
     vi.spyOn(User, "findById").mockImplementation((() => ({ select: () => leanOf({ banned: false }) })) as never);
     vi.spyOn(MusicTrack, "countDocuments").mockResolvedValue(1 as never);
     vi.spyOn(MusicTrack, "find").mockImplementation((() => ({ select: () => leanOf([{ _id: trackId, title: "Song", artist: "Artist" }]) })) as never);
@@ -139,6 +145,9 @@ describe("message routes", () => {
       .spyOn(Conversation, "findOneAndUpdate")
       .mockImplementation((() =>
         leanOf({ _id: convoId, participants: [ME, OTHER], lastMessageAt: new Date() })) as never);
+    vi.spyOn(Conversation, "findById").mockImplementation((() => ({
+      select: () => leanOf({ mutedUntil: {} }),
+    })) as never);
     vi.spyOn(Message, "create").mockResolvedValue({
       _id: oid(),
       conversation: convoId,
