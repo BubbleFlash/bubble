@@ -568,6 +568,7 @@ export interface PostDTO {
   id: string;
   pinned?: boolean;
   canPin?: boolean;
+  canHideForReview?: boolean;
   content: string;
   hideAuthor?: boolean;
   adult?: boolean;

@@ -1,3 +1,4 @@
+import { Types } from "mongoose";
 import { Comment } from "../models/Comment.js";
 import { CommentLike } from "../models/CommentLike.js";
 import { CommentReport, commentReportsForPost, commentReportTarget } from "../models/CommentReport.js";
@@ -11,6 +12,8 @@ import { Wallpaper, WallpaperReaction, WallpaperReport } from "../models/Wallpap
 import { User } from "../models/User.js";
 import { disconnectUser } from "./realtime.js";
 import { deleteUploadIfUnused } from "./uploadService.js";
+
+export const pendingPostReview = { moderationState: "hidden", moderationReviewPending: true } as const;
 
 /**
  * Deletes a post and everything attached to it (comments, likes, notifications, image).
@@ -65,6 +68,7 @@ export async function changeContent(
   who: { id: string; role: string },
   why: string,
   reportId?: string,
+  reviewEventId?: string,
 ) {
   if (next === "removed") {
     await permanentlyRemoveContent(kind, target, who, why, reportId);
@@ -80,7 +84,10 @@ export async function changeContent(
         : { $nin: ["removed", "withdrawn"] };
   const query = {
     _id: target,
-    ...(kind === "post" && next === "hidden" && !pendingReview
+    ...(reviewEventId ? {
+      ...pendingPostReview,
+      $expr: { $eq: [{ $arrayElemAt: ["$moderationEvents._id", -1] }, new Types.ObjectId(reviewEventId)] },
+    } : kind === "post" && next === "hidden" && !pendingReview
       ? { $or: [{ moderationState: previous }, { moderationState: "hidden", moderationReviewPending: true }] }
       : { moderationState: previous }),
   };

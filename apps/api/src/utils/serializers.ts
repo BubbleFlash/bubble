@@ -40,6 +40,7 @@ interface UserLike {
 export interface PopulatedAuthor {
   _id: Types.ObjectId;
   username: string;
+  role?: string | null;
   displayName?: string | null;
   avatarUrl?: string | null;
   avatarFrame?: AvatarFrame | null;

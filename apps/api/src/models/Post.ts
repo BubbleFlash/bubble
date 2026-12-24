@@ -36,6 +36,9 @@ postSchema.index({ author: 1, _id: -1 });
 postSchema.index({ community: 1, _id: -1 });
 postSchema.index({ imageUrls: 1 }, { sparse: true });
 postSchema.index({ moderationState: 1, _id: -1 });
+postSchema.index({ moderationReviewPending: 1, _id: -1 }, {
+  partialFilterExpression: { moderationState: "hidden", moderationReviewPending: true },
+});
 
 // Full-text search over the free text only. premiumContent is deliberately NOT indexed, so
 // searching can never reveal paid content.

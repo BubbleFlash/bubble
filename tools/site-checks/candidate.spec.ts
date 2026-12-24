@@ -614,7 +614,7 @@ test("open junior moderation, hide a reported post and apply and lift a publishi
   await page.route(/\/api\/moderation\/reports\?/, (route) => {
     const query = new URL(route.request().url()).searchParams;
     const reports = [{
-      _id: reportId, kind: "post", post: "fixture-0", reason: "spam", status: "open", author: target,
+      _id: reportId, kind: "post", post: "fixture-0", reason: "spam", status: "open", author: target, canOpenPost: !hidden,
       target: { _id: "fixture-0", content: "Запись по жалобе", moderationState: hidden ? "hidden" : "published", moderationReviewPending: hidden },
     }, {
       _id: dismissedId, kind: "post", post: "fixture-dismissed", reason: "spam", status: "dismissed", author: target,
@@ -661,7 +661,7 @@ test("open junior moderation, hide a reported post and apply and lift a publishi
   if (page.viewportSize()!.width <= 1100) await page.getByRole("button", { name: "Открыть меню" }).click();
   await page.getByRole("link", { name: "Модерация", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Панель модерации" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Журнал", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Журнал", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Контент", exact: true })).toHaveCount(0);
   const typeFilter = page.getByRole("combobox", { name: "Тип", exact: true });
   const statusFilter = page.getByRole("combobox", { name: "Статус", exact: true });
@@ -669,6 +669,10 @@ test("open junior moderation, hide a reported post and apply and lift a publishi
   await expect(statusFilter).toHaveValue("open");
   await expect(page.getByText("Открытый комментарий")).toBeVisible();
   await expect(page.getByRole("button", { name: "Скрыть до проверки" })).toHaveCount(1);
+  await page.getByRole("link", { name: "Открыть запись" }).click();
+  await expect(page).toHaveURL(`${origin}/posts/fixture-0`);
+  await expect(page.getByText("Тестовая запись 0", { exact: false })).toBeVisible();
+  await page.goBack();
   await statusFilter.selectOption("dismissed");
   await expect(page.getByText("Отклонённая запись")).toBeVisible();
   await expect(page.getByText("Решение · Нарушение не обнаружено")).toBeVisible();
@@ -698,6 +702,7 @@ test("open junior moderation, hide a reported post and apply and lift a publishi
   await hideDialog.getByLabel("Причина").selectOption({ index: 1 });
   await hideDialog.getByRole("button", { name: "Подтвердить" }).click();
   await expect(page.getByText("Запись скрыта младшим модератором и ожидает проверки.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Открыть запись" })).toHaveCount(0);
   await page.getByRole("button", { name: "Пользователи", exact: true }).click();
   await page.getByRole("button", { name: "author · @author" }).click();
   await expect(page.getByRole("button", { name: "Временная блокировка", exact: true })).toHaveCount(0);
@@ -717,6 +722,57 @@ test("open junior moderation, hide a reported post and apply and lift a publishi
   await expect(lift).toHaveCount(0);
 });
 
+test("hide a post as junior moderator from its card without reporting it", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, role: "juniorModerator" },
+  } }));
+  let hidden = false;
+  await page.route("**/api/posts/fixture-0", route => hidden
+    ? route.fulfill({ status: 404, json: { error: "Post not found" } })
+    : route.fulfill({ json: { ...posts[0], canHideForReview: true } }));
+  await page.route("**/api/moderation/content/post/fixture-0", route => {
+    expect(route.request().postDataJSON()).toEqual({ state: "hidden", reason: "Спам" });
+    hidden = true;
+    return route.fulfill({ status: 204 });
+  });
+  await page.route("**/api/moderation/reports?**", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/moderation/history", route => route.fulfill({ json: {
+    items: hidden ? [{ kind: "post", target: "fixture-0", actorName: viewer.username,
+      event: { _id: "hide-event", actor: viewer.id, actorRole: "juniorModerator", action: "hidden", reason: "Спам", time: createdAt } }] : [],
+    nextCursor: null,
+  } }));
+  await page.route("**/api/moderation/content?kind=post&target=fixture-0", route => route.fulfill({ json: {
+    items: [{ _id: "fixture-0", kind: "post", content: "Скрытая запись на проверке", moderationState: "hidden",
+      moderationReviewPending: true, hiddenReason: "Спам", imageUrl: "/uploads/fixture.png" }], nextCursor: null,
+  } }));
+  await page.route("**/api/moderation/content/post/fixture-0/images/0", route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="blue"/></svg>',
+  }));
+  await page.goto(`${origin}/posts/fixture-0`);
+  await page.getByRole("button", { name: "Действия с записью" }).click();
+  await page.getByRole("menuitem", { name: "Скрыть запись до проверки" }).click();
+  const dialog = page.getByRole("dialog", { name: "Скрыть запись до проверки" });
+  await dialog.getByLabel("Причина").selectOption("Спам");
+  await dialog.getByRole("button", { name: "Скрыть", exact: true }).click();
+  await expect(page.getByText("Запись не найдена.")).toBeVisible();
+  await expect(page.locator('[data-post-id="fixture-0"]')).toHaveCount(0);
+  await page.goto(`${origin}/moderation`);
+  await page.getByRole("button", { name: "Журнал", exact: true }).click();
+  await expect(page.getByText("Скрытие", { exact: true })).toBeVisible();
+  await expect(page.getByText("Спам", { exact: true })).toBeVisible();
+  await expect(page.getByText("Запись · fixture-0")).toBeVisible();
+  await page.getByRole("button", { name: "Посмотреть запись" }).click();
+  await expect(page.getByText("Скрытая запись на проверке")).toBeVisible();
+  await expect(page.getByText("Ожидает проверки")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Открыть изображение 1 из 1" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Восстановить" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Подтвердить скрытие" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Свернуть просмотр" }).click();
+  await expect(page.getByText("Скрытая запись на проверке")).toHaveCount(0);
+});
+
 test("show the public user ID for a restriction in the moderation journal", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -724,11 +780,19 @@ test("show the public user ID for a restriction in the moderation journal", asyn
     accessToken: "fixture", user: { ...viewer, role: "moderator" },
   } }));
   const target = "a1b2c3d4e5f6789012345678";
+  const postId = "a1b2c3d4e5f6789012345679";
   await page.route("**/api/moderation/history", (route) => route.fulfill({ json: {
     items: [{
       kind: "user", target, targetUsername: "wAs", actorName: "viewer",
       event: { _id: "event", action: "publishing", reason: "Спам", time: createdAt },
+    }, {
+      kind: "post", target: postId, actorName: "junior",
+      event: { _id: "hide-event", action: "hidden", reason: "Спам", time: createdAt },
     }], nextCursor: null,
+  } }));
+  await page.route(`**/api/moderation/content?kind=post&target=${postId}`, route => route.fulfill({ json: {
+    items: [{ _id: postId, kind: "post", content: "Запись для проверки старшим составом", moderationState: "hidden",
+      moderationReviewPending: true, hiddenReason: "Спам" }], nextCursor: null,
   } }));
   await page.goto(`${origin}/moderation`);
   await page.getByRole("button", { name: "Журнал", exact: true }).click();
@@ -736,6 +800,62 @@ test("show the public user ID for a restriction in the moderation journal", asyn
   await expect(entry.getByRole("link", { name: "@wAs", exact: true })).toHaveAttribute("href", "/u/wAs");
   await expect(entry).toContainText("@viewer");
   await expect(entry).not.toContainText(target);
+  await page.getByRole("button", { name: "Посмотреть запись" }).click();
+  await expect(page.getByText("Запись для проверки старшим составом")).toBeVisible();
+  await expect(page.getByText("Причина скрытия · Спам")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Подтвердить скрытие" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Восстановить" })).toBeVisible();
+});
+
+test("open the junior hide review queue from the flag and confirm a hide", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, role: "moderator" },
+  } }));
+  const postId = "a1b2c3d4e5f6789012345678";
+  const reviewEventId = "a1b2c3d4e5f6789012345679";
+  let pending = true;
+  await page.route("**/api/moderation/reports?**", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/moderation/review-count", route => route.fulfill({ json: { count: pending ? 1 : 0 } }));
+  await page.route("**/api/moderation/content?review=pending", route => route.fulfill({ json: {
+    items: pending ? [{ _id: postId, kind: "post", content: "Скрытая запись на проверку", moderationState: "hidden",
+      moderationReviewPending: true, hiddenReason: "Спам", reviewEventId,
+      author: { _id: "author-id", username: "author", displayName: "Автор тестовой записи" },
+      hiddenBy: { username: "junior", displayName: "Тестовый младший модератор" } }] : [], nextCursor: null,
+  } }));
+  await page.route(`**/api/moderation/content/post/${postId}`, route => {
+    expect(route.request().postDataJSON()).toEqual({ state: "hidden", reason: "Спам", reviewEventId });
+    pending = false;
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(origin);
+  const flag = page.getByRole("button", { name: "Жалобы пользователей" });
+  await expect(flag).toHaveAttribute("aria-description", "Записей на проверке: 1");
+  await flag.click();
+  await page.getByRole("link", { name: "Записи на проверке · 1" }).click();
+  await expect(page).toHaveURL(`${origin}/moderation?tab=review`);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "На проверке" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("Скрытая запись на проверку")).toBeVisible();
+  const author = page.getByRole("link", { name: "Автор тестовой записи" });
+  const hider = page.getByRole("link", { name: "Тестовый младший модератор" });
+  await expect(author).toHaveAttribute("href", "/u/author");
+  await expect(hider).toHaveAttribute("href", "/u/junior");
+  await hider.click();
+  await expect(page).toHaveURL(`${origin}/u/junior`);
+  await page.goBack();
+  await author.click();
+  await expect(page).toHaveURL(`${origin}/u/author`);
+  await page.goBack();
+  await page.getByRole("button", { name: "Подтвердить скрытие" }).click();
+  const dialog = page.getByRole("dialog", { name: "Подтвердить скрытие" });
+  await dialog.getByLabel("Причина").selectOption("Спам");
+  await dialog.getByRole("button", { name: "Подтвердить" }).click();
+  await expect(page.getByText("Нет записей, ожидающих проверки.")).toBeVisible();
+  await expect(flag).not.toHaveAttribute("aria-description", /Записей на проверке/);
+  await flag.click();
+  await expect(page.getByRole("link", { name: /Записи на проверке/ })).toHaveCount(0);
 });
 
 test("manage the team roster and show unique themed cards on About", async ({ page }) => {

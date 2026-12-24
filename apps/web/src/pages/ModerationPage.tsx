@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api, API_BASE, getAccessToken, tryRefresh, withQuery } from "../lib/api";
@@ -53,6 +53,7 @@ type Report = {
   kind: "post" | "comment" | "wallpaper";
   post: string;
   canPinPost?: boolean;
+  canOpenPost?: boolean;
   reason: ReportReason;
   details?: string;
   decision?: string;
@@ -335,7 +336,8 @@ function ModerationHelp({ junior }: { junior: boolean }) {
       </AeroTitlebar>
       <div className="aero-dialog__body moderation-help-body">
         {junior ? <>
-          <p>В разделе «Жалобы» можно просматривать все жалобы, включая решённые и отклонённые, и причины решений. По открытой жалобе на запись можно скрыть запись до проверки модератором или администратором.</p>
+          <p>В разделе «Жалобы» можно просматривать все жалобы и причины решений. Запись можно скрыть до проверки старшим составом из меню записи или из открытой жалобы.</p>
+          <p>Во вкладке «Журнал» отображаются записи, которые вы скрыли, и причины скрытия.</p>
           <p>В разделе «Пользователи» можно запретить публикации на выбранный срок или бессрочно. Здесь же можно снять выданный вами запрет.</p>
         </> : <>
         <p><strong>Сначала проверьте контекст.</strong> Откройте жалобу, сам материал и историю автора. Если данных недостаточно или нарушения нет, отклоните жалобу и укажите причину.</p>
@@ -355,13 +357,14 @@ function ModeratedImages({ postId, count, kind = "post", reportId }: { postId: s
   const [images, setImages] = useState<string[]>([]);
   const [error, setError] = useState(false);
   useEffect(() => {
+    const controller = new AbortController();
     let active = true;
     const urls: string[] = [];
     const load = async (index: number) => {
       const url = API_BASE + withQuery("/moderation/content/" + kind + "/" + postId + "/images/" + index, { report: reportId });
-      const request = () => fetch(url, { headers: { Authorization: "Bearer " + getAccessToken() } });
+      const request = () => fetch(url, { signal: controller.signal, headers: { Authorization: "Bearer " + getAccessToken() } });
       let response = await request();
-      if (response.status === 401 && await tryRefresh()) response = await request();
+      if (response.status === 401 && !controller.signal.aborted && await tryRefresh()) response = await request();
       if (!response.ok) throw new Error("Image unavailable");
       const objectUrl = URL.createObjectURL(await response.blob());
       if (!active) URL.revokeObjectURL(objectUrl);
@@ -376,7 +379,7 @@ function ModeratedImages({ postId, count, kind = "post", reportId }: { postId: s
         setImages(results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []));
         setError(results.some((result) => result.status === "rejected"));
       });
-    return () => { active = false; urls.forEach((url) => URL.revokeObjectURL(url)); };
+    return () => { active = false; controller.abort(); urls.forEach((url) => URL.revokeObjectURL(url)); };
   }, [postId, count, kind, reportId]);
   return <>
     {images.length > 0 && <ImageGallery images={images} alt="Вложение записи" />}
@@ -484,17 +487,21 @@ function CommunityAddresses() {
   );
 }
 
-function HistoryList({ user }: { user?: string }) {
+function HistoryList({ user, send }: { user?: string; send?: Send }) {
+  const { user: viewer } = useAuth();
+  const junior = viewer?.role === "juniorModerator";
   const [cursor, setCursor] = useState<string>();
   const [filters, setFilters] = useState<Record<string, string>>({});
+  const [preview, setPreview] = useState<string>();
   const history = useQuery({
-    queryKey: ["moderation", "history", user, cursor, filters],
-    queryFn: () =>
-      api<Page<History>>(withQuery("/moderation/history", { user, cursor, ...filters })),
+    queryKey: ["moderation", "history", viewer?.id, viewer?.role, user, cursor, filters],
+    queryFn: ({ signal }) =>
+      api<Page<History>>(withQuery("/moderation/history", junior ? { cursor } : { user, cursor, ...filters }), { signal }),
   });
   return (
     <>
-      {!user && (
+      {junior && <p className="muted">Ваши действия по скрытию записей.</p>}
+      {!user && !junior && (
         <form
           className="card moderation-card"
           onSubmit={(event) => {
@@ -552,9 +559,10 @@ function HistoryList({ user }: { user?: string }) {
           {history.error.message}
         </p>
       )}
-      {history.data?.items.length === 0 && <p>История пуста.</p>}
+      {history.data?.items.length === 0 && <p>{junior ? "Вы ещё не скрывали записи." : "История пуста."}</p>}
       {history.data?.items.map(({ kind, target, targetUsername, actorName, event }) => (
-        <article className="card moderation-card" key={event._id}>
+        <Fragment key={event._id}>
+        <article className="card moderation-card">
           <strong>{actions[event.action] ?? event.action}</strong>
           <p>{event.reason}</p>
           <p className="muted">
@@ -571,7 +579,15 @@ function HistoryList({ user }: { user?: string }) {
             </p>
           )}
           {event.until && <p>До {new Date(event.until).toLocaleString("ru-RU")}</p>}
+          {kind === "post" && event.action === "hidden" && (
+            <button type="button" className="btn btn-outline" aria-expanded={preview === event._id}
+              onClick={() => setPreview(preview === event._id ? undefined : event._id)}>
+              {preview === event._id ? "Свернуть просмотр" : "Посмотреть запись"}
+            </button>
+          )}
         </article>
+        {preview === event._id && <Content previewPostId={target} send={send} />}
+        </Fragment>
       ))}
       <Pager cursor={cursor} next={history.data?.nextCursor} setCursor={setCursor} />
     </>
@@ -772,6 +788,7 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
               {reportKind !== "wallpaper" && <p className="post-body">
                 <LinkedText text={report.target?.content || report.snapshot?.content || "Текст недоступен"} />
               </p>}
+              {report.canOpenPost && <Link to={`/posts/${report.post}`}>Открыть запись</Link>}
               {contentState !== "published" && reportKind === "wallpaper" && report.target?.imageUrl && <ModeratedImages postId={report.post} kind="wallpaper" count={1} reportId={junior ? report._id : undefined} />}
               {contentState === "published" &&
                 Boolean(report.target?.imageUrls?.length || report.target?.imageUrl) && (
@@ -795,20 +812,27 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
   );
 }
 
-function Content({ send }: { send: Send }) {
+function Content({ send, previewPostId, review = false }: { send?: Send; previewPostId?: string; review?: boolean }) {
+  const { user } = useAuth();
+  const canModerate = Boolean(user?.role === "moderator" || user?.role === "admin");
   const [kind, setKind] = useState<Kind | "all">("all");
   const [target, setTarget] = useState("");
   const [cursor, setCursor] = useState<string>();
   const contents = useQuery({
-    queryKey: ["moderation", "content", kind, target, cursor],
-    queryFn: () =>
-      api<Page<NonNullable<Report["target"]> & { kind: Kind; author?: Person; musicAttachments?: MusicAttachmentDTO[]; canPinPost?: boolean }>>(
-        withQuery("/moderation/content", { kind, target: target || undefined, cursor }),
+    queryKey: ["moderation", "content", user?.id, user?.role, previewPostId, review, kind, target, cursor],
+    queryFn: ({ signal }) =>
+      api<Page<NonNullable<Report["target"]> & { kind: Kind; author?: Person; musicAttachments?: MusicAttachmentDTO[]; canPinPost?: boolean; hiddenReason?: string; hiddenBy?: Pick<Person, "username" | "displayName">; reviewEventId?: string }>>(
+        withQuery("/moderation/content", previewPostId ? { kind: "post", target: previewPostId } : review ? { review: "pending", cursor } : { kind, target: target || undefined, cursor }),
+        { signal },
       ),
+    refetchOnMount: previewPostId || review ? "always" : undefined,
+    refetchOnWindowFocus: review,
   });
+  const refreshingPreview = Boolean(previewPostId && contents.isFetching);
+  const items = refreshingPreview || contents.isError ? undefined : contents.data?.items;
   return (
     <>
-      <form
+      {!previewPostId && !review && <form
         className="card moderation-card"
         onSubmit={(event) => {
           event.preventDefault();
@@ -837,21 +861,26 @@ function Content({ send }: { send: Send }) {
         <div className="moderation-buttons">
           <button className="btn">Найти</button>
         </div>
-      </form>
+      </form>}
       {contents.error && (
         <p className="error" role="alert">
           {contents.error.message}
         </p>
       )}
-      {contents.isLoading && <p>Загрузка…</p>}
-      {contents.data?.items.length === 0 && <p>Материалы не найдены.</p>}
-      {contents.data?.items.map((item) => {
+      {(contents.isLoading || refreshingPreview) && <p>Загрузка…</p>}
+      {items?.length === 0 && <p>{previewPostId ? "Запись недоступна для просмотра." : review ? "Нет записей, ожидающих проверки." : "Материалы не найдены."}</p>}
+      {items?.map((item) => {
         const path = "/moderation/content/" + item.kind + "/" + item._id;
         const state = item.moderationState ?? "published";
         const pending = state === "hidden" && item.moderationReviewPending;
+        const reviewEventId = item.reviewEventId;
         return (
           <article key={item._id} className="card moderation-card">
-            <strong>{states[state]}</strong>
+            <strong>{pending ? "Ожидает проверки" : states[state]}</strong>
+            {item.hiddenReason && <p>Причина скрытия · {item.hiddenReason}</p>}
+            {pending && canModerate && <p>Скрыл · {item.hiddenBy ? (
+              <Link to={`/u/${encodeURIComponent(item.hiddenBy.username)}`}>{item.hiddenBy.displayName || `@${item.hiddenBy.username}`}</Link>
+            ) : "Аккаунт недоступен"}</p>}
             {state === "removed" && !item.purgedAt && <p>Материал удалён по прежним правилам и его содержимое сохранено. Чтобы удалить содержимое безвозвратно, нажмите «Удалить».</p>}
             {item.deletionPending && <p className="error">Удаление не завершено. Повторите действие.</p>}
             <span className="muted">
@@ -868,9 +897,12 @@ function Content({ send }: { send: Send }) {
                     trackOnline
                   size={36}
                 />
-                <span>{item.author.displayName || item.author.username}</span>
+                <span>{review && "Автор записи · "}{canModerate ? (
+                  <Link to={`/u/${encodeURIComponent(item.author.username)}`}>{item.author.displayName || item.author.username}</Link>
+                ) : item.author.displayName || item.author.username}</span>
               </div>
             )}
+            {review && !item.author && <p>Автор записи · Аккаунт недоступен</p>}
             {item.content && <p><LinkedText text={item.content} /></p>}
             {item.kind === "wallpaper" && item.name && <p>{item.name}</p>}
             {item.kind === "wallpaper" && item.imageUrl && <ModeratedImages postId={item._id} kind="wallpaper" count={1} />}
@@ -883,34 +915,34 @@ function Content({ send }: { send: Send }) {
             {!item.content && !item.name && !item.imageUrls?.length && !item.imageUrl && !item.musicAttachments?.length && (
               <p className="muted">Содержимое недоступно.</p>
             )}
-            <div className="moderation-buttons">
+            {canModerate && send && <div className="moderation-buttons">
               {item.canPinPost && <FeedPinButton postId={item._id} />}
-              {(state === "published" || pending) && (
+              {(state === "published" || pending) && (!review || reviewEventId) && (
                 <ActionForm
                   label={pending ? "Подтвердить скрытие" : "Скрыть"}
                   reasonKind="violation"
-                  onAction={(reason) => send(path, { state: "hidden", reason })}
+                  onAction={(reason) => send(path, { state: "hidden", reason, reviewEventId })}
                 />
               )}
-              {(state === "published" || state === "hidden" || (state === "removed" && (!item.purgedAt || item.deletionPending))) && (
+              {!review && (state === "published" || state === "hidden" || (state === "removed" && (!item.purgedAt || item.deletionPending))) && (
                 <ActionForm
                   label="Удалить"
                   reasonKind="violation"
                   onAction={(reason) => send(path, { state: "removed", reason })}
                 />
               )}
-              {state === "hidden" && (
+              {state === "hidden" && (!review || reviewEventId) && (
                 <ActionForm
                   label="Восстановить"
                   reasonKind="restore"
-                  onAction={(reason) => send(path, { state: "published", reason })}
+                  onAction={(reason) => send(path, { state: "published", reason, reviewEventId })}
                 />
               )}
-            </div>
+            </div>}
           </article>
         );
       })}
-      <Pager cursor={cursor} next={contents.data?.nextCursor} setCursor={setCursor} />
+      {!previewPostId && <Pager cursor={cursor} next={contents.data?.nextCursor} setCursor={setCursor} />}
     </>
   );
 }
@@ -928,22 +960,25 @@ export default function ModerationPage() {
   const [selected, setSelected] = useState<Person>();
   const staff = canAccessModeration(user?.role);
   const junior = user?.role === "juniorModerator";
+  const review = !junior && params.get("tab") === "review";
   const users = useQuery({
     queryKey: ["moderation", "users", search, cursor, junior],
     queryFn: () => api<Page<User>>(withQuery("/moderation/users", { q: search, cursor })),
-    enabled: staff && section === "Пользователи" && !selected,
+    enabled: staff && !review && section === "Пользователи" && !selected,
   });
   const detail = useQuery({
     queryKey: ["moderation", "user", selected?._id, junior],
     queryFn: () => api<User>("/moderation/users/" + selected?._id),
-    enabled: staff && section === "Пользователи" && Boolean(selected),
+    enabled: staff && !review && section === "Пользователи" && Boolean(selected),
   });
   const send: Send = async (path, body, method = "POST") => {
     await api(path, { method, body });
     await cache.invalidateQueries();
   };
   if (!staff || !user) return <Navigate to="/" replace />;
-  const currentSection = junior && section !== "Жалобы" && section !== "Пользователи" ? "Жалобы" : section;
+  const sections = junior ? ["Жалобы", "Пользователи", "Журнал"] : ["Жалобы", "На проверке", "Пользователи", "Контент", "Журнал", "Игры"];
+  if (user.role === "admin") sections.push("Адреса групп", "Регистрация", "Тестовый доступ", "Дневник", "Тексты", "Лимиты", "Сбор");
+  const currentSection = review ? "На проверке" : sections.includes(section) ? section : "Жалобы";
   return (
     <section className="moderation">
       <div className="moderation-page-header">
@@ -951,13 +986,19 @@ export default function ModerationPage() {
         <ModerationHelp junior={junior} />
       </div>
       <nav className="tabs feed-tabs moderation-tabs" aria-label="Панель модерации">
-        {["Жалобы", "Пользователи", ...(junior ? [] : ["Контент", "Журнал", "Игры"]), ...(user.role === "admin" ? ["Адреса групп", "Регистрация", "Тестовый доступ", "Дневник", "Тексты", "Лимиты", "Сбор"] : [])].map((name) => (
+        {sections.map((name) => (
           <button
             key={name}
             className={"tab" + (currentSection === name ? " active" : "")}
             aria-pressed={currentSection === name}
             onClick={() => {
               setSelected(undefined);
+              if (name === "На проверке") {
+                setSection("Жалобы");
+                setParams({ tab: "review" });
+                return;
+              }
+              if (params.get("tab") === "review") setParams({});
               setSection(name);
               if (name === "Жалобы") {
                 if (params.has("report")) setParams({});
@@ -980,17 +1021,18 @@ export default function ModerationPage() {
           }}
         />
       )}
-      {currentSection === "Журнал" && <HistoryList />}
+      {currentSection === "Журнал" && <HistoryList send={send} />}
       {currentSection === "Игры" && <GameCatalogSettings key={user.id} />}
-      {section === "Адреса групп" && user.role === "admin" && <CommunityAddresses key={user.id} />}
-      {section === "Регистрация" && user.role === "admin" && <RegistrationSettings />}
-      {section === "Тестовый доступ" && user.role === "admin" && <TestGateSettings />}
-      {section === "Лимиты" && user.role === "admin" && <RateLimitSettings />}
-      {section === "Сбор" && user.role === "admin" && <FundraiserSettings />}
-      {section === "Дневник" && user.role === "admin" && <DevelopmentWidgetSettings />}
-      {section === "Тексты" && user.role === "admin" && <><SiteContentSettings /><SiteTeamSettings /></>}
+      {currentSection === "Адреса групп" && user.role === "admin" && <CommunityAddresses key={user.id} />}
+      {currentSection === "Регистрация" && user.role === "admin" && <RegistrationSettings />}
+      {currentSection === "Тестовый доступ" && user.role === "admin" && <TestGateSettings />}
+      {currentSection === "Лимиты" && user.role === "admin" && <RateLimitSettings />}
+      {currentSection === "Сбор" && user.role === "admin" && <FundraiserSettings />}
+      {currentSection === "Дневник" && user.role === "admin" && <DevelopmentWidgetSettings />}
+      {currentSection === "Тексты" && user.role === "admin" && <><SiteContentSettings /><SiteTeamSettings /></>}
       {currentSection === "Контент" && <Content send={send} />}
-      {section === "Пользователи" &&
+      {review && <Content send={send} review />}
+      {currentSection === "Пользователи" &&
         (selected ? (
           <>
             <button className="btn btn-outline" onClick={() => setSelected(undefined)}>

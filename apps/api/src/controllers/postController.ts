@@ -45,7 +45,7 @@ async function likedSet(userId: string, postIds: mongoose.Types.ObjectId[]) {
 }
 
 /** Turns readable posts into DTOs with reactions and quotes for this viewer. */
-export async function presentPosts(userId: string | undefined, posts: PopulatedPost[]): Promise<PostDTO[]> {
+export async function presentPosts(userId: string | undefined, posts: PopulatedPost[], viewerRole?: Request["userRole"]): Promise<PostDTO[]> {
   if (!posts.length) return [];
   const ids = posts.map((post) => post._id);
   const communityIds = new Map(posts.flatMap((post) => post.community?._id && !post.community.creator?.equals(userId)
@@ -88,6 +88,7 @@ export async function presentPosts(userId: string | undefined, posts: PopulatedP
       ...(p.repost ? { likePostId: accessible ? root : key } : {}),
       repostCount: counts.get(key) ?? 0,
       repost: previews[index],
+      ...(viewerRole === "juniorModerator" && userId !== String(p.author._id) && (p.author.role ?? "user") === "user" && { canHideForReview: true }),
       ...(userId && p.community ? { communityActions: { edit: Boolean(canManage), delete: Boolean(canManage) } } : {}),
     };
   });
@@ -126,7 +127,7 @@ export async function sendPostPage(
   const capacity = limit - (pinned ? 1 : 0);
   const hasMore = rows.length > capacity;
   const posts = rows.slice(0, capacity);
-  const items = await presentPosts(req.userId!, pinned ? [pinned, ...posts] : posts);
+  const items = await presentPosts(req.userId!, pinned ? [pinned, ...posts] : posts, req.userRole);
   const body: Page<PostDTO> = {
     items: items.map((item) => ({ ...item, ...(pin ? {
       pinned: item.id === pinned?._id.toString(),
@@ -180,7 +181,7 @@ export async function pinFeedPost(req: Request, res: Response) {
 
 export async function getPost(req: Request, res: Response) {
   const post = await loadPost(param(req, "id"), req.userId!);
-  const [dto] = await presentPosts(req.userId, [post]);
+  const [dto] = await presentPosts(req.userId, [post], req.userRole);
   res.json(dto);
 }
 
@@ -244,7 +245,7 @@ export async function createRepost(req: Request, res: Response) {
   });
   await notifyRepost(validated, userId, created._id);
   const post = await loadPost(String(created._id), userId);
-  const [dto] = await presentPosts(userId, [post]);
+  const [dto] = await presentPosts(userId, [post], req.userRole);
   res.status(201).json(dto);
 }
 
@@ -312,7 +313,7 @@ export async function updatePost(req: Request, res: Response) {
     await Promise.all([...removed].filter((url): url is string => Boolean(url && !imageUrls.includes(url))).map((url) => deleteUploadIfUnused(url)));
   }
   const updated = await loadPost(id, userId);
-  const [dto] = await presentPosts(userId, [updated]);
+  const [dto] = await presentPosts(userId, [updated], req.userRole);
   res.json(dto);
 }
 
@@ -353,7 +354,7 @@ export async function setPostLike(req: Request, res: Response) {
   }
 
   const post = await loadPost(String(requested._id), user);
-  const [dto] = await presentPosts(user, [post]);
+  const [dto] = await presentPosts(user, [post], req.userRole);
   res.json(dto);
 }
 
