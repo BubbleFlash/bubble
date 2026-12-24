@@ -1,7 +1,7 @@
 import { accountRestriction } from "../services/restrictions.js";
 import type { Request, Response } from "express";
 import mongoose from "mongoose";
-import type { AvatarFrame,  ConversationDTO,ForwardedFromDTO,MessageDTO,MessagePage, ReplyPreviewDTO, RepostSource,SendMessageInput,} from "@commune/shared";
+import type { AvatarFrame, ConversationDTO, ForwardedFromDTO, MessageDTO, MessagePage, ReplyPreviewDTO, RepostSource, SendMessageInput, } from "@commune/shared";
 import { Conversation } from "../models/Conversation.js";
 import { Message } from "../models/Message.js";
 import { MessageImage } from "../models/MessageImage.js";
@@ -75,13 +75,13 @@ async function presentReplies(rows: LeanMessage[]) {
   const originals = (await Message.find({ _id: { $in: replyIds } })
     .select("_id sender text imageIds musicTrackIds repost")
     .lean()) as unknown as Array<{
-    _id: unknown;
-    sender: unknown;
-    text: string;
-    imageIds?: unknown[];
-    musicTrackIds?: unknown[];
-    repost?: unknown;
-  }>;
+      _id: unknown;
+      sender: unknown;
+      text: string;
+      imageIds?: unknown[];
+      musicTrackIds?: unknown[];
+      repost?: unknown;
+    }>;
 
   const byId = new Map(originals.map((orig) => [str(orig._id), orig]));
   const senderIds = Array.from(new Set(originals.map((orig) => str(orig.sender))));
@@ -149,10 +149,10 @@ function toConversationDTO(c: LeanConversation, me: string, other: LeanUser, las
     },
     lastMessage: last
       ? {
-          text: messageText(last).slice(0, PREVIEW_LENGTH),
-          senderId: str(last.sender),
-          createdAt: last.createdAt.toISOString(),
-        }
+        text: messageText(last).slice(0, PREVIEW_LENGTH),
+        senderId: str(last.sender),
+        createdAt: last.createdAt.toISOString(),
+      }
       : null,
     lastMessageAt: (last?.createdAt ?? c.lastMessageAt).toISOString(),
     unread,
@@ -229,10 +229,16 @@ async function saveMessage(convoId: string, me: string, otherId: string, input: 
   const dto = toMessageDTO(row, music.get(str(row._id)) ?? [], undefined, replyTo);
   // Live delivery to the recipient, and to the sender's other tabs and devices.
   // Проверяем, не отключены ли уведомления у получателя
-  const convoDoc = await Conversation.findById(convoId).select("mutedUntil").lean();
-  const mutedUntil = convoDoc?.mutedUntil?.[otherId];
-  const isMuted = mutedUntil && new Date(mutedUntil) > new Date();
+  const convoDoc = await Conversation.findById(convoId)
+    .select("mutedUntil")
+    .lean<{ mutedUntil?: Map<string, Date | string> | Record<string, Date | string> } | null>();
 
+  const rawMutedUntil =
+    convoDoc?.mutedUntil instanceof Map
+      ? convoDoc.mutedUntil.get(otherId)
+      : convoDoc?.mutedUntil?.[otherId];
+
+  const isMuted = Boolean(rawMutedUntil && new Date(rawMutedUntil) > new Date());
   // Если уведомления отключены, не отправляем пуш
   const pushPromise = isMuted ? Promise.resolve() : notifyByPush(convoId, me, otherId, summary);
   await Promise.all([
@@ -250,17 +256,19 @@ export async function listConversations(req: Request, res: Response) {
     { $match: { participants: new mongoose.Types.ObjectId(me) } },
     { $sort: { lastMessageAt: -1 } },
     { $limit: 50 },
-    { $lookup: {
-      from: Message.collection.name,
-      localField: "_id",
-      foreignField: "conversation",
-      pipeline: [
-        { $sort: newestFirst },
-        { $limit: 1 },
-        { $project: { text: 1, imageIds: 1, repost: 1, sender: 1, createdAt: 1 } },
-      ],
-      as: "last",
-    } },
+    {
+      $lookup: {
+        from: Message.collection.name,
+        localField: "_id",
+        foreignField: "conversation",
+        pipeline: [
+          { $sort: newestFirst },
+          { $limit: 1 },
+          { $project: { text: 1, imageIds: 1, repost: 1, sender: 1, createdAt: 1 } },
+        ],
+        as: "last",
+      }
+    },
   ]);
 
   const otherIds = convos.map((c) => c.participants.map(str).find((p) => p !== me) ?? me);
@@ -272,11 +280,11 @@ export async function listConversations(req: Request, res: Response) {
   const out: ConversationDTO[] = [];
   convos.forEach((c, i) => {
     const other = byId.get(otherIds[i]!);
-      if (other && !accountRestriction(other)) {
-        const conversation = toConversationDTO(c, me, other, c.last[0]);
-        conversation.other.online = online.has(str(other._id));
-        out.push(conversation);
-      }
+    if (other && !accountRestriction(other)) {
+      const conversation = toConversationDTO(c, me, other, c.last[0]);
+      conversation.other.online = online.has(str(other._id));
+      out.push(conversation);
+    }
   });
   out.sort((a, b) => Date.parse(b.lastMessageAt) - Date.parse(a.lastMessageAt));
   res.json(out);
