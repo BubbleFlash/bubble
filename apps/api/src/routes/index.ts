@@ -1,3 +1,4 @@
+import * as badges from "../controllers/badgeController.js";
 import { Router } from "express";
 import type { RequestHandler } from "express";
 import {
@@ -560,6 +561,13 @@ router.post("/moderation/users/:id/warnings/:warningId/lift", ...staff, asyncHan
 router.post("/moderation/users/:id/measures", ...moderationAccess, asyncHandler(moderation.applyMeasure));
 router.patch("/moderation/users/:id/role", ...staff, asyncHandler(moderation.changeRole));
 router.get("/moderation/history", ...moderationAccess, asyncHandler(moderation.history));
+router.get("/badges/:id/icon", asyncHandler(badges.icon));
+router.get("/moderation/badges", ...staff, asyncHandler(badges.list));
+router.post("/moderation/badges", ...staff, uploadLimiter, parseImageUpload, asyncHandler(badges.create));
+router.delete("/moderation/badges/:id", ...staff, asyncHandler(badges.remove));
+router.get("/moderation/users/:userId/badges", ...staff, asyncHandler(badges.owned));
+router.put("/moderation/users/:userId/badges/:id", ...staff, asyncHandler(badges.grant));
+router.delete("/moderation/users/:userId/badges/:id", ...staff, asyncHandler(badges.revoke));
 router.post("/moderation/games", ...staff, validate(gameLinkSchema), asyncHandler(gameCatalog.add));
 router.put("/moderation/games/help", ...staff, validate(gameCatalogHelpSchema), asyncHandler(gameCatalog.updateHelp));
 router.patch("/moderation/games/:id", ...staff, validate(gameLinkSchema), asyncHandler(gameCatalog.edit));

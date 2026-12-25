@@ -67,7 +67,7 @@ export async function notify({ user, actor, type, post, comment, postComment, re
       await emitToUsers([user], "notification:new");
       return;
     }
-    const actorUser = await User.findById(actor).select("username displayName avatarUrl avatarFrame").lean();
+    const actorUser = await User.findById(actor).select("username displayName avatarUrl avatarFrame nicknameBadge").lean();
     const event: NotificationNewEvent = saved && actorUser
       ? {
           notification: toNotificationDTO({ ...saved.toObject(), post: saved.post ?? null, actor: actorUser }),

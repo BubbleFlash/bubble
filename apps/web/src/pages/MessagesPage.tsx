@@ -1,3 +1,4 @@
+import BadgeIcon from "../components/BadgeIcon";
 import { useProfile } from "../hooks/useSocial";
 import { displayNameOf, type ForwardedFromDTO, type MessageDTO, type ReplyPreviewDTO } from "@commune/shared";
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -374,14 +375,30 @@ function Composer({
             {text && <div ref={mirror} className="chat-form__mirror" aria-hidden="true"><EmojiText key={fontRevision} text={text} measureFont={inputFont} />{"\n"}</div>}
             <textarea
               ref={field}
-              disabled={busy}
+              data-route-focus=""
+              readOnly={busy && !mobileKeyboard}
+              inputMode={keyboardEnabled ? "text" : "none"}
+              onClick={(event) => {
+                if (keyboardEnabled || busy) return;
+                const input = event.currentTarget;
+                const start = input.selectionStart;
+                const end = input.selectionEnd;
+                input.inputMode = "text";
+                setKeyboardEnabled(true);
+                // Some mobile keyboards read inputmode only when focus is established.
+                input.blur();
+                input.focus({ preventScroll: true });
+                input.setSelectionRange(start, end);
+              }}
               value={text}
               onChange={(e) => {
+                if (busy || sending.current) return;
                 setText(e.target.value);
                 if (e.target.value) onTyping?.();
               }}
               onKeyDown={onKey}
               onPaste={(event) => {
+                if (busy || sending.current) return;
                 const files = Array.from(event.clipboardData.items)
                   .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
                   .map((item) => item.getAsFile()).filter((file): file is File => Boolean(file));
@@ -424,7 +441,10 @@ function Composer({
               </div>
             </div>
           </div>
-          <SendButton disabled={busy || images.busy || !images.ready || (!text.trim() && !tracks.length && !images.images.length)} />
+          <SendButton disabled={busy || images.busy || !images.ready || (!text.trim() && !tracks.length && !images.images.length)}
+            onPointerDown={(event) => {
+              if (mobileKeyboard && document.activeElement === field.current) event.preventDefault();
+            }} />
         </div>
         {text.length > MESSAGE_MAX_LENGTH - 200 && (
           <span className="muted small">
@@ -750,7 +770,9 @@ function Thread({ id }: { id: string }) {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [muteMenuOpen]);
   const latest = thread.data?.pages[0];
+  const otherId = latest?.conversation?.other.id;
   const typing = useRealtime((s) => s.typing[id] === true);
+  const online = useRealtime((s) => otherId ? s.presence[otherId] : undefined) ?? latest?.conversation?.other.online ?? false;
 
   const messages = useMemo(() => {
     const seen = new Set<string>();
@@ -888,10 +910,10 @@ function Thread({ id }: { id: string }) {
         </Link>
         {other && (
           <Link to={`/u/${other.username}`} className="person">
-            <Avatar username={other.username} displayName={other.displayName} url={other.avatarUrl} frame={other.avatarFrame} />
+            <Avatar username={other.username} displayName={other.displayName} url={other.avatarUrl} frame={other.avatarFrame} online={online} />
             <span className="person-text">
               <strong>
-                {displayNameOf(other)} <PlusBadge plus={other.plus} />
+                {displayNameOf(other)}<BadgeIcon badge={other.nicknameBadge} /> <PlusBadge plus={other.plus} />
               </strong>
               {typing ? (
                 <span className="chat-status typing-label">печатает...</span>
@@ -1226,6 +1248,8 @@ export default function MessagesPage() {
   const navigate = useNavigate();
   const conversations = useConversations();
   const list = conversations.data ?? [];
+  const activeOtherId = list.find((conversation) => conversation.id === id)?.other.id;
+  const activePresence = useRealtime((state) => activeOtherId ? state.presence[activeOtherId] : undefined);
 
   // "Message @someone" from a profile: reuse the existing conversation when there is one.
   useEffect(() => {
@@ -1288,18 +1312,23 @@ export default function MessagesPage() {
             to={`/messages/${c.id}`}
             className={`convo${c.id === id ? " active" : ""}${c.unread > 0 ? " unread" : ""}`}
           >
-            <Avatar username={c.other.username} displayName={c.other.displayName} url={c.other.avatarUrl} frame={c.other.avatarFrame} />
+            <Avatar username={c.other.username} displayName={c.other.displayName} url={c.other.avatarUrl} frame={c.other.avatarFrame}
+              trackOnline online={(c.id === id ? activePresence : undefined) ?? c.other.online} />
             <span className="convo-main" style={{ minWidth: 0, flex: 1 }}>
               <span className="convo-top" style={{ minWidth: 0, width: "100%" }}>
                 <strong
                   style={{
                     minWidth: 0,
-                    overflow: "hidden",
-                    textOverflow: "ellipsis",
-                    whiteSpace: "nowrap",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 4,
                   }}
                 >
-                  {displayNameOf(c.other)} <PlusBadge plus={c.other.plus} />
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {displayNameOf(c.other)}
+                  </span>
+                  <BadgeIcon badge={c.other.nicknameBadge} />
+                  <PlusBadge plus={c.other.plus} />
                 </strong>
                 <span
                   style={{

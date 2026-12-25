@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import mongoose from "mongoose";
-import { fontUploadUrlSchema, usernameSchema, type UpdateAppearanceInput } from "@commune/shared";
+import { fontUploadUrlSchema, usernameSchema, type BadgeSettings, type UpdateAppearanceInput } from "@commune/shared";
 import { Follow } from "../models/Follow.js";
 import { Notification } from "../models/Notification.js";
 import { emitToUsers } from "../services/realtime.js";
@@ -16,12 +16,12 @@ import { sendPostPage } from "./postController.js";
 import { listProfileMusic } from "../services/musicService.js";
 
 /** Usernames are case-insensitive, so lookups use the same collation as the unique index. */
-export async function findByUsername(raw: string | undefined) {
+export async function findByUsername(raw: string | undefined, includeBadges = false) {
   const parsed = usernameSchema.safeParse(raw);
   if (!parsed.success) throw notFound("User not found");
-  const user = await User.findOne({ username: parsed.data })
-    .collation({ locale: "en", strength: 2 })
-    .lean();
+  const query = User.findOne({ username: parsed.data }).collation({ locale: "en", strength: 2 });
+  if (includeBadges) query.select("+badges +hiddenBadgeIds");
+  const user = await query.lean();
   if (!user || user.deletionExpiresAt || user.anonymizedAt) throw notFound("User not found");
   return user;
 }
@@ -46,7 +46,10 @@ async function buildProfile(user: Awaited<ReturnType<typeof findByUsername>>, vi
     Follow.exists({ follower: user._id, following: viewerId, requestDeclined: { $ne: true } }),
     onlineUsers([user._id.toString()]),
   ]);
-  return { ...toProfileDTO(
+  const owner = String(user._id) === viewerId;
+  const hidden = new Set(user.hiddenBadgeIds);
+  const badges = user.badges?.filter(b => owner || !hidden.has(b.id));
+  return { badges, hiddenBadgeIds: owner ? user.hiddenBadgeIds : undefined, ...toProfileDTO(
     user,
     { followerCount, followingCount },
     Boolean(follows),
@@ -96,7 +99,8 @@ export async function userMusic(req: Request, res: Response) {
 
 /** Updates the supplied profile fields. A null avatarUrl removes the avatar. */
 export async function updateMe(req: Request, res: Response) {
-  const existing = await User.findById(req.userId).select("avatarUrl").lean();
+  const settings: BadgeSettings | undefined = req.body.badgeSettings;
+  const existing = await User.findById(req.userId).select(settings ? "avatarUrl badges" : "avatarUrl").lean();
   if (!existing) throw notFound("User not found");
 
   const update: Record<string, unknown> = {};
@@ -104,10 +108,20 @@ export async function updateMe(req: Request, res: Response) {
   if (req.body.bio !== undefined) update.bio = req.body.bio;
   if (req.body.avatarUrl !== undefined) update.avatarUrl = req.body.avatarUrl;
 
-  const user = await User.findByIdAndUpdate(req.userId, update, {
-    new: true,
-    runValidators: true,
-  }).lean();
+  const options = { new: true, runValidators: true };
+  const required = new Set(settings?.hidden);
+  if (settings) {
+    if (settings.nickname) required.add(settings.nickname);
+    const owned = new Map(existing.badges?.map(b => [b.id, b]));
+    if ([...required].some(id => !owned.has(id))) throw badRequest("Значок недоступен. Обновите профиль.");
+    update.hiddenBadgeIds = [...new Set(settings.hidden)];
+    if (settings.nickname) update.nicknameBadge = owned.get(settings.nickname);
+    else update.$unset = { nicknameBadge: 1 };
+  }
+  // Recheck ownership in the write so a concurrent revocation always wins.
+  const user = required.size
+    ? await User.findOneAndUpdate({ _id: req.userId, "badges.id": { $all: [...required] } }, update, options).lean()
+    : await User.findByIdAndUpdate(req.userId, update, options).lean();
   if (!user) throw notFound("User not found");
 
   // Remove the old photo from disk once nothing references it.
@@ -151,7 +165,7 @@ export async function updateAppearance(req: Request, res: Response) {
 }
 
 export async function getProfile(req: Request, res: Response) {
-  const user = await findByUsername(req.params.username);
+  const user = await findByUsername(req.params.username, true);
   res.json(await buildProfile(user, req.userId!));
 }
 
@@ -179,7 +193,7 @@ async function notifyNewFollow(user: mongoose.Types.ObjectId, actor: string) {
 
 /** Toggles following. Returns the updated profile so the UI can refresh counts in one step. */
 export async function toggleFollow(req: Request, res: Response) {
-  const user = await findByUsername(req.params.username);
+  const user = await findByUsername(req.params.username, true);
   if (user._id.toString() === req.userId) throw badRequest("You can't follow yourself");
 
   const removed = await Follow.findOneAndDelete({ follower: req.userId, following: user._id });
@@ -197,7 +211,7 @@ export async function toggleFollow(req: Request, res: Response) {
 
 /** Idempotent creation; the unique pair index arbitrates concurrent inserts. */
 export async function follow(req: Request, res: Response) {
-  const user = await findByUsername(req.params.username);
+  const user = await findByUsername(req.params.username, true);
   if (user._id.toString() === req.userId) throw badRequest("You can't follow yourself");
   try {
     await Follow.create({ follower: req.userId, following: user._id });
@@ -209,7 +223,7 @@ export async function follow(req: Request, res: Response) {
 }
 
 export async function unfollow(req: Request, res: Response) {
-  const user = await findByUsername(req.params.username);
+  const user = await findByUsername(req.params.username, true);
   await Follow.findOneAndDelete({ follower: req.userId, following: user._id });
   res.json(await buildProfile(user, req.userId!));
 }

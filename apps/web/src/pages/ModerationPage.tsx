@@ -1,3 +1,4 @@
+import BadgeSettingsPanel, { UserBadgeButton } from "../components/BadgeSettingsPanel";
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
@@ -980,7 +981,7 @@ export default function ModerationPage() {
     await cache.invalidateQueries();
   };
   if (!staff || !user) return <Navigate to="/" replace />;
-  const sections = junior ? ["Жалобы", "Пользователи", "Журнал"] : ["Жалобы", "На проверке", "Пользователи", "Контент", "Журнал", "Игры"];
+  const sections = junior ? ["Жалобы", "Пользователи", "Журнал"] : ["Жалобы", "На проверке", "Пользователи", "Контент", "Журнал", "Игры", "Значки"];
   if (user.role === "admin") sections.push("Адреса групп", "Регистрация", "Тестовый доступ", "Дневник", "Тексты", "Лимиты", "Сбор");
   const currentSection = review ? "На проверке" : sections.includes(section) ? section : "Жалобы";
   return (
@@ -1026,6 +1027,7 @@ export default function ModerationPage() {
         />
       )}
       {currentSection === "Журнал" && <HistoryList send={send} />}
+      {currentSection === "Значки" && <BadgeSettingsPanel key={user.id} viewer={user.id} />}
       {currentSection === "Игры" && <GameCatalogSettings key={user.id} />}
       {currentSection === "Адреса групп" && user.role === "admin" && <CommunityAddresses key={user.id} />}
       {currentSection === "Регистрация" && user.role === "admin" && <RegistrationSettings />}
@@ -1101,6 +1103,9 @@ export default function ModerationPage() {
                     )}
                   </div>
                 ))}
+                {!junior && <div className="moderation-buttons">
+                  <UserBadgeButton key={user.id + ":" + detail.data._id} viewer={user.id} person={detail.data} />
+                </div>}
                 <UserActions
                   target={detail.data}
                   role={user.role}

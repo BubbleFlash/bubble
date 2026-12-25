@@ -1,3 +1,4 @@
+import sharp from "sharp";
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import request from "supertest";
@@ -47,6 +48,63 @@ integration("moderation on isolated MongoDB", () => {
   afterAll(async () => {
     if (ownsDatabase && mongoose.connection.readyState === 1 && mongoose.connection.name === dbName) await mongoose.connection.dropDatabase();
     await mongoose.disconnect();
+  });
+
+  it("limits badge management to staff and keeps private choices out of other profiles", async () => {
+    const junior = await User.create({ username: "badge_junior", role: "juniorModerator", email: "badge@example.invalid", passwordHash: "test" });
+    const juniorAuth = { Authorization: "Bearer " + signAccessToken(String(junior._id), 0) };
+    const catalog = "/api/moderation/badges";
+    const path = "/api/moderation/users/" + ids.reporter + "/badges";
+    for (const headers of [juniorAuth, auth("user")]) {
+      await app.get(catalog).set(headers).expect(403);
+      await app.post(catalog).set(headers).expect(403);
+      await app.delete(catalog + "/" + ids.user).set(headers).expect(403);
+      await app.get(path).set(headers).expect(403);
+      await app.put(path + "/" + ids.user).set(headers).expect(403);
+      await app.delete(path + "/" + ids.user).set(headers).expect(403);
+    }
+    await User.deleteOne({ _id: junior._id });
+    await app.post(catalog).set(auth("admin")).field("caption", "Test").attach("file", Buffer.from("invalid"), "bad.png").expect(400);
+    const png = await sharp({ create: { width: 20, height: 10, channels: 4, background: "red" } }).png().toBuffer();
+    const { body: badge } = await app.post(catalog).set(auth("moderator")).field("caption", "Участник").attach("file", png, "badge.png").expect(201);
+    await app.get("/api/badges/" + badge.id + "/icon").expect("Content-Type", /webp/).expect(200);
+    expect((await app.get(catalog).set(auth("admin"))).body.items).toContainEqual(badge);
+    const settings = { nickname: badge.id, hidden: [badge.id] };
+    const save = (badgeSettings: object) => app.patch("/api/users/me").set(auth("reporter")).send({ badgeSettings });
+    await save(settings).expect(400);
+    await Promise.all([auth("admin"), auth("moderator")].map(headers => app.put(path + "/" + badge.id).set(headers).expect(204)));
+    await app.get(path).set(auth("moderator")).expect(200, [badge]);
+    const profile = (who: keyof typeof ids) => app.get("/api/users/reporter").set(auth(who));
+    expect((await profile("user")).body.badges).toEqual([badge]);
+    await save(settings).expect(200);
+    expect((await profile("reporter")).body).toMatchObject({ badges: [badge], hiddenBadgeIds: [badge.id] });
+    const other = (await profile("user")).body;
+    expect(other).toMatchObject({ badges: [], nicknameBadge: badge });
+    expect(other.hiddenBadgeIds).toBeUndefined();
+    await save({ nickname: null, hidden: [] }).expect(200);
+    expect((await profile("user")).body.nicknameBadge).toBeUndefined();
+    await save(settings).expect(200);
+    await app.delete(path + "/" + badge.id).set(auth("moderator")).expect(204);
+    await app.get(path).set(auth("admin")).expect(200, []);
+    expect((await profile("reporter")).body).toMatchObject({ badges: [], hiddenBadgeIds: [] });
+    expect((await profile("user")).body.nicknameBadge).toBeUndefined();
+    await save(settings).expect(400);
+
+    await app.put(path + "/" + badge.id).set(auth("moderator")).expect(204);
+    await save(settings).expect(200);
+    const secondPath = "/api/moderation/users/" + ids.user + "/badges";
+    const [grant, deletion] = await Promise.all([
+      app.put(secondPath + "/" + badge.id).set(auth("admin")),
+      app.delete(catalog + "/" + badge.id).set(auth("moderator")),
+    ]);
+    expect([204, 404]).toContain(grant.status);
+    expect(deletion.status).toBe(204);
+    await app.get(path).set(auth("admin")).expect(200, []);
+    await app.get(secondPath).set(auth("admin")).expect(200, []);
+    await app.get("/api/badges/" + badge.id + "/icon").expect(404);
+    await app.put(path + "/" + badge.id).set(auth("admin")).expect(404);
+    expect((await profile("reporter")).body.nicknameBadge).toBeUndefined();
+    await app.delete(catalog + "/" + badge.id).set(auth("admin")).expect(204);
   });
 
   it("rejects duplicate group addresses and lets admins repair a legacy collision by internal ID", async () => {
