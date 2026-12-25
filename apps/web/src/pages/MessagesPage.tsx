@@ -1005,6 +1005,11 @@ function Thread({ id }: { id: string }) {
           y={messageMenu.y}
           busy={change.isPending}
           canModify={messageMenu.message.senderId === user?.id}
+          imageUrl={
+  messageMenu.message.imageIds?.[0]
+    ? `/messages/images/${messageMenu.message.imageIds[0]}`
+    : undefined
+}
           onReply={() => {
             setReplyTarget(toReplyPreview(messageMenu.message));
             setMessageMenu(undefined);

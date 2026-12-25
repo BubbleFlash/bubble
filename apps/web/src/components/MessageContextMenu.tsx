@@ -1,12 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Icon from "./Icon";
+import { api } from "../lib/api";
 
 export default function MessageContextMenu({
   x,
   y,
   busy,
   canModify = true,
+  imageUrl,
+  imageName = "image",
   onReply,
   onForward,
   onEdit,
@@ -17,6 +20,8 @@ export default function MessageContextMenu({
   y: number;
   busy: boolean;
   canModify?: boolean;
+  imageUrl?: string;
+  imageName?: string;
   onReply?: () => void;
   onForward?: () => void;
   onEdit: () => void;
@@ -63,6 +68,34 @@ export default function MessageContextMenu({
     };
   }, [onClose]);
 
+  const handleSaveImage = async () => {
+    if (!imageUrl) return;
+    let targetUrl = imageUrl;
+    try {
+      if (imageUrl.startsWith("/messages/images/")) {
+        const resolved = await api<{ url: string }>(imageUrl);
+        targetUrl = resolved.url;
+      }
+      const response = await fetch(targetUrl);
+      if (!response.ok) throw new Error("fetch failed");
+      const blob = await response.blob();
+      const ext = blob.type.split("/")[1]?.split(";")[0] || "png";
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      const baseName = imageName || "image";
+      link.download = baseName.includes(".") ? baseName : `${baseName}.${ext}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(objectUrl);
+    } catch {
+      window.open(targetUrl, "_blank", "noopener,noreferrer");
+    } finally {
+      onClose();
+    }
+  };
+
   const root = document.querySelector(".aero-home");
   if (!root) return null;
 
@@ -86,6 +119,11 @@ export default function MessageContextMenu({
       {onForward && (
         <button type="button" role="menuitem" disabled={busy} onClick={onForward}>
           <Icon name="forward" size={15} /> Переслать
+        </button>
+      )}
+      {imageUrl && (
+        <button type="button" role="menuitem" disabled={busy} onClick={handleSaveImage}>
+          <Icon name="image" size={15} /> Сохранить изображение
         </button>
       )}
       {canModify && (
