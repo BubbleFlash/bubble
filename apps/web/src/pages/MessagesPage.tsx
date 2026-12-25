@@ -745,36 +745,37 @@ function Thread({ id }: { id: string }) {
     }
   };
 
-  const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
-    if (!messageId || messageId.startsWith(PENDING_PREFIX)) return;
-    try {
-      const current = readReplyCache();
-      current[messageId] = preview;
-      localStorage.setItem(replyCacheKey, JSON.stringify(current));
-    } catch {
-      // ignore storage errors
-    }
+const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
+  if (!messageId || messageId.startsWith(PENDING_PREFIX)) return;
+  if (!preview?.id || preview.id === messageId || preview.id.startsWith(PENDING_PREFIX)) return;
+  try {
+    const current = readReplyCache();
+    current[messageId] = preview;
+    localStorage.setItem(replyCacheKey, JSON.stringify(current));
+  } catch {
+    // ignore storage errors
+  }
   };
 
   const resolveMessageReply = (m: MessageDTO): ReplyPreviewDTO | undefined => {
-    if (m.replyTo) return m.replyTo;
-    const cached = readReplyCache()[m.id];
-    if (cached) return cached;
-    const rawReplyId = (m as MessageDTO & { replyToId?: string }).replyToId;
-    if (!rawReplyId) return undefined;
-    const source = messagesById.get(rawReplyId);
-    if (!source) {
-      return {
-        id: rawReplyId,
-        unavailable: false,
-        senderId: "",
-        senderName: "Сообщение",
-        text: "",
-        hasAttachments: false,
-      };
-    }
-    return toReplyPreview(source);
-  };
+  if (m.replyTo && m.replyTo.id !== m.id) return m.replyTo;
+  const cached = readReplyCache()[m.id];
+  if (cached && cached.id !== m.id) return cached;
+  const rawReplyId = (m as MessageDTO & { replyToId?: string }).replyToId;
+  if (!rawReplyId || rawReplyId === m.id) return undefined;
+  const source = messagesById.get(rawReplyId);
+  if (!source) {
+    return {
+      id: rawReplyId,
+      unavailable: false,
+      senderId: "",
+      senderName: "Сообщение",
+      text: "",
+      hasAttachments: false,
+    };
+  }
+  return toReplyPreview(source);
+};
 
   // Stay at the bottom for new messages, unless the person scrolled up to read.
   useLayoutEffect(() => {
@@ -926,10 +927,7 @@ function Thread({ id }: { id: string }) {
 
                   if (!cleanNick) return null;
 
-                  const profileTarget =
-                    fromObj && "userId" in fromObj && fromObj.userId
-                      ? fromObj.userId
-                      : cleanNick;
+                  const profileTarget = cleanNick;
 
                   return (
                     <button
