@@ -9,6 +9,7 @@ import Icon from "./Icon";
 import { LinkedText, LinkPreview } from "./LinkContent";
 import RepostButton from "./RepostButton";
 import CommentReportDialog from "./CommentReportDialog";
+import HideContentButton from "./HideContentButton";
 import { useAuth } from "../store/auth";
 import { createImageDraftStore, useImageDraft } from "../hooks/useImageDraft";
 import type { FeedCardState } from "../lib/feedWindow";
@@ -149,6 +150,7 @@ const CommentRow = memo(function CommentRow({ comment, prefix, focused, onReply 
           <button type="button" className="btn btn-ghost" onClick={() => onReply(comment)}>Ответить{comment.replyCount ? ` · ${comment.replyCount}` : ""}</button>
           <RepostButton source={{ post: comment.postId, comment: comment.id }} />
           {user?.id !== comment.author.id && <button ref={trigger} type="button" className="btn btn-ghost comment-report" aria-label="Пожаловаться на комментарий" title="Пожаловаться на комментарий" onClick={() => setReporting(true)}><Icon name="flag" size={15} /></button>}
+          <HideContentButton kind="comment" id={comment.id} mine={user?.id === comment.author.id} canHideForReview={comment.canHideForReview} />
           {user?.id === comment.author.id && <button type="button" className="btn btn-ghost comment-report" aria-label="Удалить комментарий" title="Удалить комментарий" disabled={remove.isPending} onClick={() => { if (window.confirm("Удалить комментарий? Ответы сохранятся.")) remove.mutate(comment.id); }}><Icon name="trash" size={15} /></button>}
         </div>
         {reporting && trigger.current && <CommentReportDialog postId={comment.postId} commentId={comment.id} trigger={trigger.current} onClose={() => setReporting(false)} />}

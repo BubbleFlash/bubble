@@ -4,7 +4,7 @@ import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { api, API_BASE, getAccessToken, tryRefresh, withQuery } from "../lib/api";
 import { useAuth } from "../store/auth";
 import { REASON_LABELS } from "../components/ReportForm";
-import { canAccessModeration, type AdminCommunityAddressDTO, type AvatarFrame, type MusicAttachmentDTO, type ReportReason, type Role } from "@commune/shared";
+import { canAccessModeration, wallpaperHideAuthorRoles, type AdminCommunityAddressDTO, type AvatarFrame, type MusicAttachmentDTO, type ReportReason, type Role } from "@commune/shared";
 import Avatar from "../components/Avatar";
 import { LinkedText } from "../components/LinkContent";
 import ImageGallery from "../components/ImageGallery";
@@ -336,8 +336,8 @@ function ModerationHelp({ junior }: { junior: boolean }) {
       </AeroTitlebar>
       <div className="aero-dialog__body moderation-help-body">
         {junior ? <>
-          <p>В разделе «Жалобы» можно просматривать все жалобы и причины решений. Запись можно скрыть до проверки старшим составом из меню записи или из открытой жалобы.</p>
-          <p>Во вкладке «Журнал» отображаются записи, которые вы скрыли, и причины скрытия.</p>
+          <p>В разделе «Жалобы» можно просматривать все жалобы и причины решений. Записи, комментарии и фоны можно скрыть до проверки старшим составом из меню материала или открытой жалобы.</p>
+          <p>Во вкладке «Журнал» отображаются материалы, которые вы скрыли, и причины скрытия.</p>
           <p>В разделе «Пользователи» можно запретить публикации на выбранный срок или бессрочно. Здесь же можно снять выданный вами запрет.</p>
         </> : <>
         <p><strong>Сначала проверьте контекст.</strong> Откройте жалобу, сам материал и историю автора. Если данных недостаточно или нарушения нет, отклоните жалобу и укажите причину.</p>
@@ -353,7 +353,7 @@ function ModerationHelp({ junior }: { junior: boolean }) {
   </>;
 }
 
-function ModeratedImages({ postId, count, kind = "post", reportId }: { postId: string; count: number; kind?: "post" | "wallpaper"; reportId?: string }) {
+function ModeratedImages({ postId, count, kind = "post", reportId }: { postId: string; count: number; kind?: Kind; reportId?: string }) {
   const [images, setImages] = useState<string[]>([]);
   const [error, setError] = useState(false);
   useEffect(() => {
@@ -500,7 +500,7 @@ function HistoryList({ user, send }: { user?: string; send?: Send }) {
   });
   return (
     <>
-      {junior && <p className="muted">Ваши действия по скрытию записей.</p>}
+      {junior && <p className="muted">Ваши действия по скрытию материалов.</p>}
       {!user && !junior && (
         <form
           className="card moderation-card"
@@ -559,7 +559,7 @@ function HistoryList({ user, send }: { user?: string; send?: Send }) {
           {history.error.message}
         </p>
       )}
-      {history.data?.items.length === 0 && <p>{junior ? "Вы ещё не скрывали записи." : "История пуста."}</p>}
+      {history.data?.items.length === 0 && <p>{junior ? "Вы ещё не скрывали материалы." : "История пуста."}</p>}
       {history.data?.items.map(({ kind, target, targetUsername, actorName, event }) => (
         <Fragment key={event._id}>
         <article className="card moderation-card">
@@ -579,14 +579,14 @@ function HistoryList({ user, send }: { user?: string; send?: Send }) {
             </p>
           )}
           {event.until && <p>До {new Date(event.until).toLocaleString("ru-RU")}</p>}
-          {kind === "post" && event.action === "hidden" && (
+          {(kind === "post" || kind === "comment" || kind === "wallpaper") && event.action === "hidden" && (
             <button type="button" className="btn btn-outline" aria-expanded={preview === event._id}
               onClick={() => setPreview(preview === event._id ? undefined : event._id)}>
-              {preview === event._id ? "Свернуть просмотр" : "Посмотреть запись"}
+              {preview === event._id ? "Свернуть просмотр" : kind === "post" ? "Посмотреть запись" : kind === "comment" ? "Посмотреть комментарий" : "Посмотреть фон"}
             </button>
           )}
         </article>
-        {preview === event._id && <Content previewPostId={target} send={send} />}
+        {preview === event._id && <Content previewId={target} previewKind={kind as Kind} send={send} />}
         </Fragment>
       ))}
       <Pager cursor={cursor} next={history.data?.nextCursor} setCursor={setCursor} />
@@ -595,6 +595,7 @@ function HistoryList({ user, send }: { user?: string; send?: Send }) {
 }
 
 function Reports({ send, openUser, junior }: { send: Send; openUser: (account: Person) => void; junior: boolean }) {
+  const { user } = useAuth();
   const [params, setParams] = useSearchParams();
   const reportId = /^[a-f0-9]{24}$/i.test(params.get("report") ?? "") ? params.get("report")! : undefined;
   const reportKind = params.get("kind");
@@ -654,11 +655,13 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
         const contentState = report.target?.moderationState ?? "published";
         const reportKind = report.kind;
         const path = "/moderation/content/" + reportKind + "/" + report.post;
-        const authorsCanBeModerated = !junior || Boolean(report.author && !canAccessModeration(report.author.role));
+        const authorsCanBeModerated = reportKind === "wallpaper"
+          ? Boolean(report.author && wallpaperHideAuthorRoles(user?.role).includes(report.author.role ?? "user"))
+          : !junior || Boolean(report.author && !canAccessModeration(report.author.role));
         const pending = contentState === "hidden" && report.target?.moderationReviewPending;
         const reportIsOpen = !report.status || report.status === "open";
         const canHide = authorsCanBeModerated && (contentState === "published" || (!junior && pending)) &&
-          (!junior || (reportKind === "post" && reportIsOpen));
+          (!junior || reportIsOpen);
         return (
           <article className="card moderation-card" key={report._id}>
             <div className="moderation-report-header">
@@ -727,7 +730,7 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
               )}
             </div>
             </div>
-            {pending && <p className="muted">Запись скрыта младшим модератором и ожидает проверки.</p>}
+            {pending && <p className="muted">Материал скрыт младшим модератором и ожидает проверки.</p>}
             {reportKind === "wallpaper" && <p><strong>Жалоба на фон{report.target?.name ? " · " + report.target.name : ""}</strong></p>}
             {(junior || selectedKind || status === "all") && <p className="muted">{report.status === "resolved" ? "Решённая" : report.status === "dismissed" ? "Отклонённая" : "Открытая"}</p>}
             <div className="moderation-person">
@@ -812,27 +815,27 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
   );
 }
 
-function Content({ send, previewPostId, review = false }: { send?: Send; previewPostId?: string; review?: boolean }) {
+function Content({ send, previewId, previewKind = "post", review = false }: { send?: Send; previewId?: string; previewKind?: Kind; review?: boolean }) {
   const { user } = useAuth();
   const canModerate = Boolean(user?.role === "moderator" || user?.role === "admin");
   const [kind, setKind] = useState<Kind | "all">("all");
   const [target, setTarget] = useState("");
   const [cursor, setCursor] = useState<string>();
   const contents = useQuery({
-    queryKey: ["moderation", "content", user?.id, user?.role, previewPostId, review, kind, target, cursor],
+    queryKey: ["moderation", "content", user?.id, user?.role, previewId, previewKind, review, kind, target, cursor],
     queryFn: ({ signal }) =>
       api<Page<NonNullable<Report["target"]> & { kind: Kind; author?: Person; musicAttachments?: MusicAttachmentDTO[]; canPinPost?: boolean; hiddenReason?: string; hiddenBy?: Pick<Person, "username" | "displayName">; reviewEventId?: string }>>(
-        withQuery("/moderation/content", previewPostId ? { kind: "post", target: previewPostId } : review ? { review: "pending", cursor } : { kind, target: target || undefined, cursor }),
+        withQuery("/moderation/content", previewId ? { kind: previewKind, target: previewId } : review ? { review: "pending", cursor } : { kind, target: target || undefined, cursor }),
         { signal },
       ),
-    refetchOnMount: previewPostId || review ? "always" : undefined,
+    refetchOnMount: previewId || review ? "always" : undefined,
     refetchOnWindowFocus: review,
   });
-  const refreshingPreview = Boolean(previewPostId && contents.isFetching);
+  const refreshingPreview = Boolean(previewId && contents.isFetching);
   const items = refreshingPreview || contents.isError ? undefined : contents.data?.items;
   return (
     <>
-      {!previewPostId && !review && <form
+      {!previewId && !review && <form
         className="card moderation-card"
         onSubmit={(event) => {
           event.preventDefault();
@@ -868,7 +871,7 @@ function Content({ send, previewPostId, review = false }: { send?: Send; preview
         </p>
       )}
       {(contents.isLoading || refreshingPreview) && <p>Загрузка…</p>}
-      {items?.length === 0 && <p>{previewPostId ? "Запись недоступна для просмотра." : review ? "Нет записей, ожидающих проверки." : "Материалы не найдены."}</p>}
+      {items?.length === 0 && <p>{previewId ? "Материал недоступен для просмотра." : review ? "Нет материалов, ожидающих проверки." : "Материалы не найдены."}</p>}
       {items?.map((item) => {
         const path = "/moderation/content/" + item.kind + "/" + item._id;
         const state = item.moderationState ?? "published";
@@ -897,17 +900,17 @@ function Content({ send, previewPostId, review = false }: { send?: Send; preview
                     trackOnline
                   size={36}
                 />
-                <span>{review && "Автор записи · "}{canModerate ? (
+                <span>{review && "Автор · "}{canModerate ? (
                   <Link to={`/u/${encodeURIComponent(item.author.username)}`}>{item.author.displayName || item.author.username}</Link>
                 ) : item.author.displayName || item.author.username}</span>
               </div>
             )}
-            {review && !item.author && <p>Автор записи · Аккаунт недоступен</p>}
+            {review && !item.author && <p>Автор · Аккаунт недоступен</p>}
             {item.content && <p><LinkedText text={item.content} /></p>}
             {item.kind === "wallpaper" && item.name && <p>{item.name}</p>}
             {item.kind === "wallpaper" && item.imageUrl && <ModeratedImages postId={item._id} kind="wallpaper" count={1} />}
-            {item.kind === "post" && Boolean(item.imageUrls?.length || item.imageUrl) && (
-              <ModeratedImages postId={item._id} count={item.imageUrls?.length || 1} />
+            {item.kind !== "wallpaper" && Boolean(item.imageUrls?.length || item.imageUrl) && (
+              <ModeratedImages postId={item._id} kind={item.kind} count={item.imageUrls?.length || 1} />
             )}
             {item.musicAttachments && item.musicAttachments.length > 0 && (
               <MusicAttachments attachments={item.musicAttachments} source={"moderation:" + item._id} />
@@ -917,7 +920,8 @@ function Content({ send, previewPostId, review = false }: { send?: Send; preview
             )}
             {canModerate && send && <div className="moderation-buttons">
               {item.canPinPost && <FeedPinButton postId={item._id} />}
-              {(state === "published" || pending) && (!review || reviewEventId) && (
+              {(state === "published" || pending) && (!review || reviewEventId) &&
+                (item.kind !== "wallpaper" || (item.author && wallpaperHideAuthorRoles(user?.role).includes(item.author.role ?? "user"))) && (
                 <ActionForm
                   label={pending ? "Подтвердить скрытие" : "Скрыть"}
                   reasonKind="violation"
@@ -942,7 +946,7 @@ function Content({ send, previewPostId, review = false }: { send?: Send; preview
           </article>
         );
       })}
-      {!previewPostId && <Pager cursor={cursor} next={contents.data?.nextCursor} setCursor={setCursor} />}
+      {!previewId && <Pager cursor={cursor} next={contents.data?.nextCursor} setCursor={setCursor} />}
     </>
   );
 }

@@ -668,7 +668,7 @@ test("open junior moderation, hide a reported post and apply and lift a publishi
   await expect(typeFilter).toHaveValue("all");
   await expect(statusFilter).toHaveValue("open");
   await expect(page.getByText("Открытый комментарий")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Скрыть до проверки" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Скрыть до проверки" })).toHaveCount(2);
   await page.getByRole("link", { name: "Открыть запись" }).click();
   await expect(page).toHaveURL(`${origin}/posts/fixture-0`);
   await expect(page.getByText("Тестовая запись 0", { exact: false })).toBeVisible();
@@ -692,16 +692,16 @@ test("open junior moderation, hide a reported post and apply and lift a publishi
   await expect(page.getByText("Отклонённая запись")).toBeVisible();
   await expect(page.getByText("Проверенный комментарий")).toBeVisible();
   await expect(page.getByText("Открытый комментарий")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Скрыть до проверки" })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: "Скрыть до проверки" })).toHaveCount(2);
   await page.goto(`${origin}/moderation?kind=comment&report=${commentId}`);
   await expect(page.getByText("Решение · Комментарий проверен")).toBeVisible();
   await expect(page.getByText("Отклонённая запись")).toHaveCount(0);
   await page.getByRole("button", { name: "Все жалобы" }).click();
-  await page.getByRole("button", { name: "Скрыть до проверки" }).click();
+  await page.getByRole("article").filter({ hasText: "Запись по жалобе" }).getByRole("button", { name: "Скрыть до проверки" }).click();
   const hideDialog = page.getByRole("dialog", { name: "Скрыть до проверки" });
   await hideDialog.getByLabel("Причина").selectOption({ index: 1 });
   await hideDialog.getByRole("button", { name: "Подтвердить" }).click();
-  await expect(page.getByText("Запись скрыта младшим модератором и ожидает проверки.")).toBeVisible();
+  await expect(page.getByText("Материал скрыт младшим модератором и ожидает проверки.")).toBeVisible();
   await expect(page.getByRole("link", { name: "Открыть запись" })).toHaveCount(0);
   await page.getByRole("button", { name: "Пользователи", exact: true }).click();
   await page.getByRole("button", { name: "author · @author" }).click();
@@ -773,6 +773,105 @@ test("hide a post as junior moderator from its card without reporting it", async
   await expect(page.getByText("Скрытая запись на проверке")).toHaveCount(0);
 });
 
+test("hide comments and wallpapers directly as junior and senior moderators", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  const expectThemedDialog = async (dialog: Locator) => {
+    await expect(dialog.getByRole("combobox")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await expect(dialog.getByRole("button", { name: "Отмена" })).toHaveCSS("border-radius", "6px");
+    await expect(dialog.getByRole("button", { name: "Отмена" })).toHaveCSS("background-image", /gradient/);
+    await expect(dialog.getByRole("button", { name: "Скрыть", exact: true })).toBeDisabled();
+    await dialog.getByRole("combobox").selectOption("other");
+    await expect(dialog.getByLabel("Укажите причину")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  };
+  for (const role of ["juniorModerator", "moderator", "admin", "user"] as const) {
+    await page.unrouteAll({ behavior: "wait" });
+    await installFixtures(page, origin);
+    await page.route("**/api/auth/refresh", route => route.fulfill({ json: { accessToken: "fixture", user: { ...viewer, role } } }));
+    let commentHidden = false;
+    let wallpaperHidden = false;
+    let ownWallpaperHidden = false;
+    await page.route("**/api/posts/fixture-0/comments**", route => route.fulfill({ json: commentHidden ? [] : [{
+      id: "comment-319", postId: "fixture-0", content: "Комментарий на проверку", author: posts[0].author,
+      createdAt, likeCount: 0, likedByMe: false, replyCount: 0, canHideForReview: true,
+    }] }));
+    await page.route("**/api/wallpapers?**", route => route.fulfill({ json: {
+      items: [
+        ...(wallpaperHidden ? [] : [{ id: "wallpaper-319", imageUrl: "/test-wallpaper.png", name: "Фон на проверку", author: "author", mine: false, liked: false, favorite: true, likeCount: 0, canHide: role !== "user" }]),
+        { id: "staff-wallpaper", imageUrl: "/staff.png", name: "Фон модератора", author: "staff", mine: false, liked: false, favorite: true, likeCount: 0, canHide: role === "admin" || role === "moderator" },
+        { id: "admin-wallpaper", imageUrl: "/admin.png", name: "Фон администратора", author: "admin", mine: false, liked: false, favorite: true, likeCount: 0, canHide: role === "admin" },
+        ...(ownWallpaperHidden ? [] : [{ id: "own-wallpaper", imageUrl: "/own.png", name: "Собственный фон", author: viewer.username, mine: true, liked: false, favorite: true, likeCount: 0, canHide: role !== "user" }]),
+      ], totalPages: 1,
+    } }));
+    await page.route("**/api/moderation/content/comment/comment-319", route => {
+      expect(route.request().postDataJSON()).toEqual({ state: "hidden", reason: "Спам" }); commentHidden = true; return route.fulfill({ status: 204 });
+    });
+    await page.route("**/api/moderation/content/wallpaper/wallpaper-319", route => {
+      expect(route.request().postDataJSON()).toEqual({ state: "hidden", reason: "Спам" }); wallpaperHidden = true; return route.fulfill({ status: 204 });
+    });
+    await page.route("**/api/moderation/content/wallpaper/own-wallpaper", route => {
+      expect(role).not.toBe("user");
+      expect(route.request().postDataJSON()).toEqual({ state: "hidden", reason: "Спам" });
+      ownWallpaperHidden = true;
+      return route.fulfill({ status: 204 });
+    });
+    const suffix = role === "juniorModerator" ? " до проверки" : "";
+    if (role === "user") {
+      await page.goto(`${origin}/settings`);
+      await page.getByRole("tab", { name: "Визуал" }).click();
+      const favoriteTile = page.locator(".wallpaper-tile").filter({ hasText: "Фон на проверку" });
+      await expect(favoriteTile.getByRole("button", { name: "Пожаловаться на фон" })).toBeEnabled();
+      await expect(favoriteTile.getByRole("button", { name: /Скрыть фон|Скрытие недоступно/ })).toHaveCount(0);
+      await page.getByRole("button", { name: "Мастерская фонов" }).click();
+      const workshop = page.getByRole("dialog", { name: "Мастерская фонов" });
+      await expect(workshop.getByRole("button", { name: "Пожаловаться на фон" })).toHaveCount(4);
+      await expect(workshop.getByRole("button", { name: /Скрыть фон|Скрытие недоступно/ })).toHaveCount(0);
+      continue;
+    }
+    await page.goto(`${origin}/posts/fixture-0`);
+    await page.getByRole("button", { name: `Скрыть комментарий${suffix}` }).click();
+    let dialog = page.getByRole("dialog", { name: `Скрыть комментарий${suffix}` });
+    await expectThemedDialog(dialog);
+    await dialog.getByLabel("Причина").selectOption("Спам");
+    await dialog.getByRole("button", { name: "Скрыть", exact: true }).click();
+    await expect(page.getByText("Комментарий на проверку")).toHaveCount(0);
+    await page.goto(`${origin}/settings`);
+    await page.getByRole("tab", { name: "Визуал" }).click();
+    const wallpaperTile = page.locator(".wallpaper-tile").filter({ hasText: "Фон на проверку" });
+    await expect(wallpaperTile.locator(".wallpaper-tile-actions").getByRole("button", { name: `Скрыть фон${suffix}` })).toBeEnabled();
+    await page.getByRole("button", { name: "Мастерская фонов" }).click();
+    const workshop = page.getByRole("dialog", { name: "Мастерская фонов" });
+    const ownTile = workshop.locator(".wallpaper-tile").filter({ hasText: "Собственный фон" });
+    {
+      await expect(ownTile.getByRole("button", { name: `Скрыть фон${suffix}` })).toBeEnabled();
+      await ownTile.getByRole("button", { name: `Скрыть фон${suffix}` }).click();
+      const ownDialog = page.getByRole("dialog", { name: `Скрыть фон${suffix}` });
+      await ownDialog.getByLabel("Причина").selectOption("Спам");
+      await ownDialog.getByRole("button", { name: "Скрыть", exact: true }).click();
+      await expect(ownTile).toHaveCount(0);
+    }
+    const catalogTile = workshop.locator(".wallpaper-tile").filter({ hasText: "Фон на проверку" });
+    const hideWallpaper = catalogTile.locator(".wallpaper-tile-actions").getByRole("button", { name: `Скрыть фон${suffix}` });
+    await expect(hideWallpaper).toBeEnabled();
+    await expect(hideWallpaper).toHaveText("");
+    await expect(hideWallpaper).toHaveCSS("height", "18px");
+    await expect(hideWallpaper).toHaveCSS("width", await catalogTile.getByRole("button", { name: "Пожаловаться на фон" }).evaluate(button => getComputedStyle(button).width));
+    const staffTile = workshop.locator(".wallpaper-tile").filter({ hasText: "Фон модератора" });
+    if (role === "juniorModerator") {
+      await expect(staffTile.getByRole("button", { name: "Скрытие недоступно" })).toBeDisabled();
+      await expect(staffTile.getByRole("button", { name: "Пожаловаться на фон" })).toBeEnabled();
+    } else await expect(staffTile.getByRole("button", { name: "Скрыть фон" })).toBeEnabled();
+    const adminTile = workshop.locator(".wallpaper-tile").filter({ hasText: "Фон администратора" });
+    if (role === "admin") await expect(adminTile.getByRole("button", { name: "Скрыть фон" })).toBeEnabled();
+    else await expect(adminTile.getByRole("button", { name: "Скрытие недоступно" })).toBeDisabled();
+    await hideWallpaper.click();
+    dialog = page.getByRole("dialog", { name: `Скрыть фон${suffix}` });
+    await expectThemedDialog(dialog);
+    await dialog.getByLabel("Причина").selectOption("Спам");
+    await dialog.getByRole("button", { name: "Скрыть", exact: true }).click();
+    await expect(page.getByText("Фон на проверку")).toHaveCount(0);
+  }
+});
+
 test("show the public user ID for a restriction in the moderation journal", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -831,9 +930,9 @@ test("open the junior hide review queue from the flag and confirm a hide", async
   });
   await page.goto(origin);
   const flag = page.getByRole("button", { name: "Жалобы пользователей" });
-  await expect(flag).toHaveAttribute("aria-description", "Записей на проверке: 1");
+  await expect(flag).toHaveAttribute("aria-description", "Материалов на проверке: 1");
   await flag.click();
-  await page.getByRole("link", { name: "Записи на проверке · 1" }).click();
+  await page.getByRole("link", { name: "Материалы на проверке · 1" }).click();
   await expect(page).toHaveURL(`${origin}/moderation?tab=review`);
   await page.reload();
   await expect(page.getByRole("button", { name: "На проверке" })).toHaveAttribute("aria-pressed", "true");
@@ -852,10 +951,10 @@ test("open the junior hide review queue from the flag and confirm a hide", async
   const dialog = page.getByRole("dialog", { name: "Подтвердить скрытие" });
   await dialog.getByLabel("Причина").selectOption("Спам");
   await dialog.getByRole("button", { name: "Подтвердить" }).click();
-  await expect(page.getByText("Нет записей, ожидающих проверки.")).toBeVisible();
-  await expect(flag).not.toHaveAttribute("aria-description", /Записей на проверке/);
+  await expect(page.getByText("Нет материалов, ожидающих проверки.")).toBeVisible();
+  await expect(flag).not.toHaveAttribute("aria-description", /Материалов на проверке/);
   await flag.click();
-  await expect(page.getByRole("link", { name: /Записи на проверке/ })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Материалы на проверке/ })).toHaveCount(0);
 });
 
 test("manage the team roster and show unique themed cards on About", async ({ page }) => {

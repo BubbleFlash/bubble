@@ -70,6 +70,7 @@ const webp = Buffer.concat([
 beforeEach(() => {
   env.S3_DIRECT_IMAGES = false;
   mockUser({ role: "user", banned: false });
+  vi.spyOn(Comment, "exists").mockResolvedValue(null);
 });
 
 afterEach(() => {
@@ -359,6 +360,17 @@ describe("POST /api/uploads", () => {
     expect(response.headers["cache-control"]).toBe("no-store");
     expect(storage.getObject).not.toHaveBeenCalled();
     expect(storage.createDownloadUrl).not.toHaveBeenCalled();
+  });
+
+  it("withholds images referenced only by a hidden comment", async () => {
+    vi.spyOn(Post, "exists").mockResolvedValue(null);
+    vi.spyOn(Wallpaper, "exists").mockResolvedValue(null);
+    vi.spyOn(User, "exists").mockResolvedValue(null);
+    vi.spyOn(Community, "exists").mockResolvedValue(null);
+    vi.spyOn(Comment, "exists").mockResolvedValueOnce({ _id: new Types.ObjectId() }).mockResolvedValueOnce(null);
+    const response = await request(app).get(`/uploads/${"a".repeat(32)}.png`);
+    expect(response.status).toBe(404);
+    expect(storage.getObject).not.toHaveBeenCalled();
   });
 
   it("redirects opted-in images only after moderation checks and signs a short noncached URL", async () => {

@@ -123,16 +123,18 @@ export async function deleteUploadIfUnused(
 /** Unlisted files stay readable for uploads in progress. A moderated-only attachment is withheld. */
 export async function uploadIsModerated(url: string): Promise<boolean> {
   const reference = { $or: [{ imageUrl: url }, { imageUrls: url }] };
-  const [moderatedPost, moderatedWallpaper] = await Promise.all([
+  const [moderatedPost, moderatedWallpaper, moderatedComment] = await Promise.all([
     Post.exists({ $or: [{ ...reference, moderationState: { $in: ["hidden", "removed"] } }, { deletionPendingImages: url }] }),
     Wallpaper.exists({ $or: [{ imageUrl: url, moderationState: { $in: ["hidden", "removed"] } }, { deletionPendingImages: url }] }),
+    Comment.exists({ $or: [{ imageUrls: url, moderationState: { $in: ["hidden", "removed"] } }, { deletionPendingImages: url }] }),
   ]);
-  if (!moderatedPost && !moderatedWallpaper) return false;
+  if (!moderatedPost && !moderatedWallpaper && !moderatedComment) return false;
   const shared = await Promise.all([
     Post.exists({ ...reference, moderationState: { $nin: ["hidden", "removed"] }, priceCents: null, visibility: { $nin: ["private", "friends"] } }),
     User.exists(moderatedWallpaper ? { avatarUrl: url } : { $or: [{ avatarUrl: url }, { "appearance.backgroundUrl": url }] }),
     Wallpaper.exists({ imageUrl: url, moderationState: { $nin: ["hidden", "removed", "withdrawn"] } }),
     Community.exists({ avatarUrl: url }),
+    Comment.exists({ imageUrls: url, moderationState: { $nin: ["hidden", "removed", "withdrawn"] } }),
   ]);
   return !shared.some(Boolean);
 }

@@ -402,7 +402,8 @@ export async function listComments(req: Request, res: Response) {
     const key = String(comment._id);
     const like = likesById.get(key);
     return { ...toCommentDTO(comment, like?.count, Boolean(like?.mine), repliesById.get(key)),
-      imageDimensions: dimensionsFor(comment, dimensions), musicAttachments: music.get(key) ?? [] };
+      imageDimensions: dimensionsFor(comment, dimensions), musicAttachments: music.get(key) ?? [],
+      ...(req.userRole === "juniorModerator" && req.userId !== String(comment.author._id) && (comment.author.role ?? "user") === "user" && { canHideForReview: true }) };
   }));
 }
 

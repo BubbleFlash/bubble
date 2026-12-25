@@ -423,14 +423,14 @@ integration("moderation on isolated MongoDB", () => {
 
     const hide = { state: "hidden", reason: "Спам" };
     expect((await post("junior", "/moderation/content/post/" + closedPost!.id, { ...hide, reportId: closedReport.id })).status).toBe(404);
-    expect((await post("junior", "/moderation/content/comment/" + comment.id, { ...hide, reportId: commentReport.id })).status).toBe(403);
-    expect((await post("junior", "/moderation/content/wallpaper/" + otherWallpaper!.id, { ...hide, reportId: legacyReport.id })).status).toBe(403);
+    expect((await post("junior", "/moderation/content/comment/" + comment.id, { ...hide, reportId: commentReport.id })).status).toBe(404);
+    expect((await post("junior", "/moderation/content/wallpaper/" + otherWallpaper!.id, { ...hide, reportId: legacyReport.id })).status).toBe(204);
     expect((await post("junior", "/moderation/reports/post/" + openReport.id, dismissed)).status).toBe(403);
 
     const imagePath = "/api/moderation/content/wallpaper/" + wallpaper!.id + "/images/0";
     storage.getObject.mockReset();
-    expect((await app.get(imagePath).set(auth("junior"))).status).toBe(403);
-    expect((await app.get(imagePath).query({ report: legacyReport.id }).set(auth("junior"))).status).toBe(403);
+    expect((await app.get(imagePath).set(auth("junior"))).status).toBe(404);
+    expect((await app.get(imagePath).query({ report: legacyReport.id }).set(auth("junior"))).status).toBe(404);
     expect((await app.get(imagePath).query({ report: wallpaperReport.id }).set(auth("reporter"))).status).toBe(403);
     expect((await app.get("/api/moderation/content/post/" + closedPost!.id + "/images/0")
       .query({ report: closedReport.id }).set(auth("junior"))).status).toBe(404);
@@ -492,6 +492,58 @@ integration("moderation on isolated MongoDB", () => {
       const history = await app.get("/api/moderation/history").query({ target: entry.id }).set(auth("moderator"));
       expect(history.body.items.map((row: { event: { action: string; actorRole: string } }) => [row.event.action, row.event.actorRole]))
         .toEqual([[action, "moderator"], ["hidden", "juniorModerator"]]);
+    }
+  });
+
+  it("reviews comments and wallpapers hidden by junior moderators and lets seniors hide directly", async () => {
+    const parent = await Post.create({ author: ids.user, content: "Родитель" });
+    const comment = await Comment.create({ author: ids.user, post: parent._id, content: "Комментарий на проверку" });
+    const wallpaper = await Wallpaper.create({ author: ids.user, name: "Фон на проверку", imageUrl: "/uploads/" + randomUUID().replaceAll("-", "") + ".png" });
+    const commentReport = await CommentReport.create({ reporter: ids.junior, post: parent._id, comment: comment._id, reason: "spam" });
+    const hide = { state: "hidden", reason: "Спам" };
+    const countPath = "/api/moderation/review-count";
+    const baseline = (await app.get(countPath).set(auth("moderator"))).body.count;
+    expect((await app.get(`/api/posts/${parent.id}/comments`).set(auth("junior"))).body[0].canHideForReview).toBe(true);
+    expect((await app.get("/api/wallpapers?view=new&page=1").set(auth("junior"))).body.items.find((row: { id: string }) => row.id === wallpaper.id).canHide).toBe(true);
+    for (const [kind, entry] of [["comment", comment], ["wallpaper", wallpaper]] as const) {
+      expect((await post("reporter", `/moderation/content/${kind}/${entry.id}`, hide)).status).toBe(403);
+      expect((await post("junior", `/moderation/content/${kind}/${entry.id}`, hide)).status).toBe(204);
+      const preview = await app.get("/api/moderation/content").query({ kind, target: entry.id }).set(auth("junior"));
+      expect(preview.body.items).toEqual([expect.objectContaining({ moderationReviewPending: true })]);
+    }
+    expect((await app.get(`/api/posts/${parent.id}/comments`).set(auth("reporter"))).body).toEqual([]);
+    expect((await app.get("/api/wallpapers?view=new&page=1").set(auth("reporter"))).body.items.some((row: { id: string }) => row.id === wallpaper.id)).toBe(false);
+    expect((await app.get(countPath).set(auth("moderator"))).body.count).toBe(baseline + 2);
+    await app.get("/api/moderation/reports").query({ kind: "comment", status: "open" }).set(auth("moderator"));
+    expect((await CommentReport.findById(commentReport.id).lean())?.status).toBe("open");
+    expect((await post("moderator", `/moderation/reports/comment/${commentReport.id}`, { status: "dismissed", reason: "Проверка" })).status).toBe(409);
+    const queue = await app.get("/api/moderation/content").query({ review: "pending" }).set(auth("moderator"));
+    for (const [kind, entry] of [["comment", comment], ["wallpaper", wallpaper]] as const) {
+      const item = queue.body.items.find((row: { _id: string }) => row._id === entry.id);
+      expect(item).toMatchObject({ kind, hiddenBy: { username: "junior" } });
+      expect((await post("moderator", `/moderation/content/${kind}/${entry.id}`, { state: kind === "comment" ? "hidden" : "published", reason: "Проверка", reviewEventId: item.reviewEventId })).status).toBe(204);
+    }
+    expect((await CommentReport.findById(commentReport.id).lean())?.status).toBe("resolved");
+    expect((await app.get(countPath).set(auth("moderator"))).body.count).toBe(baseline);
+    expect((await post("moderator", `/moderation/content/wallpaper/${wallpaper.id}`, hide)).status).toBe(204);
+    expect((await app.get(countPath).set(auth("moderator"))).body.count).toBe(baseline);
+  });
+
+  it("allows staff to hide their own wallpapers and those of equal or lower roles", async () => {
+    const roles = ["reporter", "junior", "moderator", "admin"] as const;
+    for (const [actorRank, actor] of roles.entries()) {
+      const entries = await Promise.all(roles.map(author => Wallpaper.create({ author: ids[author], name: "Проверка роли", imageUrl: "/uploads/" + randomUUID().replaceAll("-", "") + ".png" })));
+      const catalog = await app.get("/api/wallpapers?view=new&page=1").set(auth(actor));
+      expect(catalog.status).toBe(200);
+      for (const [authorRank, entry] of entries.entries()) {
+        const allowed = actorRank > 0 && authorRank <= actorRank;
+        expect(catalog.body.items.find((row: { id: string }) => row.id === entry.id)?.canHide).toBe(allowed);
+        expect((await post(actor, `/moderation/content/wallpaper/${entry.id}`, { state: "hidden", reason: "Проверка" })).status).toBe(allowed ? 204 : 403);
+        if (allowed && actor === "junior") {
+          expect((await Wallpaper.findById(entry.id).lean())?.moderationReviewPending).toBe(true);
+          expect((await post("moderator", `/moderation/content/wallpaper/${entry.id}`, { state: "hidden", reason: "Подтверждение" })).status).toBe(204);
+        }
+      }
     }
   });
 

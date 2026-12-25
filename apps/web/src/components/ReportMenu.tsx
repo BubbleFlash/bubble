@@ -69,7 +69,7 @@ export default function ReportMenu() {
   const total = count + reviewCount;
   const badge = total > 99 ? "99+" : reports.data?.nextCursor ? `${total}+` : total;
   const description = [count > 0 && `Открытых жалоб: ${reports.data?.nextCursor ? "более 30" : count}`,
-    reviewCount > 0 && `Записей на проверке: ${reviewCount}`].filter(Boolean).join(". ");
+    reviewCount > 0 && `Материалов на проверке: ${reviewCount}`].filter(Boolean).join(". ");
   return <div className="notification-menu" ref={root} onBlur={(event) => {
     if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpenedAt(null);
   }}>
@@ -82,7 +82,7 @@ export default function ReportMenu() {
     </button>
     {open && <section className="notification-popup" id={id} aria-label="Последние жалобы">
       {reviewCount > 0 && <Link className="notification-popup-link" to="/moderation?tab=review" onClick={() => setOpenedAt(null)}>
-        Записи на проверке · {reviewCount}
+        Материалы на проверке · {reviewCount}
       </Link>}
       <div className="notification-filter"><strong>Открытые жалобы</strong></div>
       <div className="notification-list notification-list-compact report-popup-list">

@@ -24,6 +24,7 @@ export const contentModerationFields = {
   deletionPending: Boolean,
   deletionPendingImages: { type: [String], default: undefined },
   moderationState: { type: String, enum: ["published", "hidden", "removed", "withdrawn"] },
+  moderationReviewPending: Boolean,
 };
 
 export const visibleContent = { moderationState: { $nin: ["hidden", "removed", "withdrawn"] } };

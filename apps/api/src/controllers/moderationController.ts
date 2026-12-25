@@ -7,16 +7,16 @@ import { Report } from "../models/Report.js";
 import { CommentReport as CommentReportModel, commentReportTarget } from "../models/CommentReport.js";
 import { Wallpaper, WallpaperReport } from "../models/Wallpaper.js";
 import { User } from "../models/User.js";
-import { moderationEvent } from "../models/moderationFields.js";
+import { moderationEvent, visibleContent } from "../models/moderationFields.js";
 import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
 import { accountRestriction, publishingRestriction } from "../services/restrictions.js";
-import { changeContent, pendingPostReview } from "../services/moderationService.js";
+import { changeContent, pendingContentReview } from "../services/moderationService.js";
 import { disconnectUser } from "../services/realtime.js";
 import { loadPostMusic } from "../services/postMusic.js";
 import { loadReadablePostAuthor, readablePostFilter } from "../services/postAccess.js";
 import { getObject } from "../services/storageService.js";
 import { Readable } from "node:stream";
-import { uploadUrlSchema } from "@commune/shared";
+import { uploadUrlSchema, wallpaperHideAuthorRoles } from "@commune/shared";
 
 const CommentReport = CommentReportModel as unknown as typeof Report;
 const reason = z.string().trim().min(1).max(500);
@@ -56,9 +56,9 @@ async function readablePostIds(userId: string | undefined, ids: string[]) {
   return new Set(found.map(String));
 }
 
-function ownHiddenPostFilter(userId: string) {
+function ownHiddenContentFilter(userId: string) {
   return {
-    ...pendingPostReview,
+    ...pendingContentReview,
     $expr: { $and: [
       { $eq: [{ $arrayElemAt: ["$moderationEvents.actor", -1] }, userId] },
       { $eq: [{ $arrayElemAt: ["$moderationEvents.actorRole", -1] }, "juniorModerator"] },
@@ -73,22 +73,22 @@ export async function listContent(req: Request, res: Response) {
     req.query,
   );
   const junior = req.userRole === "juniorModerator";
-  if (junior && (query.kind !== "post" || !query.target || query.cursor || query.review)) {
-    throw forbidden("Junior moderators can only view a post they hid for review");
+  if (junior && (query.kind === "all" || !query.target || query.cursor || query.review)) {
+    throw forbidden("Junior moderators can only view content they hid for review");
   }
   const filter = {
     ...(!query.target && { moderationState: { $in: ["hidden", "removed", "withdrawn"] } }),
     ...(query.target && { _id: id(query.target) }),
-    ...(junior && ownHiddenPostFilter(req.userId!)),
-    ...(query.review && pendingPostReview),
+    ...(junior && ownHiddenContentFilter(req.userId!)),
+    ...(query.review && pendingContentReview),
   };
-  const selectedKind = query.review ? "post" : query.kind;
+  const selectedKind = query.kind;
   const marker = query.cursor?.split("_");
   const markerTime = marker ? new Date(Number(marker[0])) : undefined;
   if (markerTime && Number.isNaN(markerTime.getTime())) throw badRequest("Invalid cursor");
   async function sortedContent(model: typeof Post | typeof Comment | typeof Wallpaper, type: "post" | "comment" | "wallpaper") {
     const rows = await model.aggregate([
-      { $match: { ...filter, ...(type === "post" && !query.review && !query.target && { moderationReviewPending: { $ne: true } }) } },
+      { $match: { ...filter, ...(!query.review && !query.target && { moderationReviewPending: { $ne: true } }) } },
       { $addFields: { moderationOrder: { $ifNull: [
         { $max: { $map: { input: { $filter: { input: { $ifNull: ["$moderationEvents", []] }, as: "event", cond: { $in: ["$$event.action", ["hidden", "removed", "withdrawn"]] } } }, as: "event", in: "$$event.time" } } },
         { $ifNull: ["$purgedAt", "$createdAt"] },
@@ -105,7 +105,7 @@ export async function listContent(req: Request, res: Response) {
         author: junior ? { $cond: ["$hideAuthor", "$$REMOVE", "$author"] } : 1,
         createdAt: 1, imageUrl: 1, imageUrls: 1, musicTrackIds: 1, post: 1, name: 1, moderationOrder: 1,
         hiddenReason: { $cond: [{ $eq: ["$moderationState", "hidden"] }, { $arrayElemAt: ["$moderationEvents.reason", -1] }, "$$REMOVE"] },
-        ...(!junior && type === "post" && { hiddenById: { $cond: [
+        ...(!junior && { hiddenById: { $cond: [
           { $and: [{ $eq: ["$moderationState", "hidden"] }, "$moderationReviewPending"] },
           { $arrayElemAt: ["$moderationEvents.actor", -1] }, "$$REMOVE",
         ] } }),
@@ -113,7 +113,7 @@ export async function listContent(req: Request, res: Response) {
       } },
     ]);
     await model.populate(rows, {
-      path: "author", select: "username displayName avatarUrl avatarFrame",
+      path: "author", select: "username displayName avatarUrl avatarFrame role",
       match: { deletionExpiresAt: null, anonymizedAt: null },
     });
     return rows.map((row) => ({ ...row, ...(type === "wallpaper" && row.purgedAt ? { imageUrl: undefined } : {}), kind: type }));
@@ -133,7 +133,7 @@ export async function listContent(req: Request, res: Response) {
   const items = rows.slice(0, 30);
   const hiderIds = [...new Set(items.map((row) => row.hiddenById).filter((value) => typeof value === "string" && Types.ObjectId.isValid(value)))];
   const [music, hiders] = await Promise.all([
-    loadPostMusic(items.filter((row) => row.kind === "post")),
+    loadPostMusic(items.filter((row) => row.kind !== "wallpaper")),
     hiderIds.length ? User.find({ _id: { $in: hiderIds }, deletionExpiresAt: null, anonymizedAt: null })
       .select("username displayName").lean() : [],
   ]);
@@ -153,27 +153,25 @@ export async function listContent(req: Request, res: Response) {
 }
 
 export async function reviewCount(_req: Request, res: Response) {
-  res.json({ count: await Post.countDocuments(pendingPostReview) });
+  const counts = await Promise.all([Post.countDocuments(pendingContentReview), Comment.countDocuments(pendingContentReview), Wallpaper.countDocuments(pendingContentReview)]);
+  res.json({ count: counts.reduce((total, count) => total + count, 0) });
 }
 
 export async function contentImage(req: Request, res: Response) {
   const index = Number(req.params.index);
   if (!Number.isInteger(index) || index < 0 || index > 9) throw notFound("Image not found");
-  const targetKind = parse(z.enum(["post", "wallpaper"]), req.params.kind);
+  const targetKind = parse(kind, req.params.kind);
   const targetId = id(req.params.id);
   const junior = req.userRole === "juniorModerator";
-  if (junior && targetKind === "wallpaper") {
-    const reportId = parse(cursor, req.query.report);
-    if (!reportId ||
-        !(await WallpaperReport.exists({ _id: id(reportId), wallpaper: targetId }))) {
-      throw forbidden("Junior moderators can only view images of reported wallpapers");
-    }
-  }
+  const reportId = junior && targetKind === "wallpaper" ? parse(cursor, req.query.report) : undefined;
+  const reportedWallpaper = reportId && await WallpaperReport.exists({ _id: id(reportId), wallpaper: targetId });
+  const access = junior && !reportedWallpaper ? ownHiddenContentFilter(req.userId!) : {};
   const post = targetKind === "post"
-    ? await Post.findOne({ _id: targetId, ...(junior && ownHiddenPostFilter(req.userId!)) }).select("imageUrl imageUrls").lean()
-    : await Wallpaper.findOne({ _id: targetId, ...(junior && { purgedAt: null }) }).select("imageUrl").lean();
+    ? await Post.findOne({ _id: targetId, ...access }).select("imageUrl imageUrls").lean()
+    : targetKind === "comment" ? await Comment.findOne({ _id: targetId, ...access }).select("imageUrls").lean()
+      : await Wallpaper.findOne({ _id: targetId, ...access, ...(junior && { purgedAt: null }) }).select("imageUrl").lean();
   if (!post) throw notFound("Post not found");
-  const images = "imageUrls" in post && post.imageUrls?.length ? post.imageUrls : post.imageUrl ? [post.imageUrl] : [];
+  const images = "imageUrls" in post && post.imageUrls?.length ? post.imageUrls : "imageUrl" in post && post.imageUrl ? [post.imageUrl] : [];
   const image = images[index];
   if (!image || !uploadUrlSchema.safeParse(image).success) throw notFound("Image not found");
   let object;
@@ -194,20 +192,32 @@ export async function moderateContent(req: Request, res: Response) {
   const targetKind = parse(kind, req.params.kind);
   const targetId = id(req.params.id);
   const junior = req.userRole === "juniorModerator";
-  if (input.reviewEventId && (junior || targetKind !== "post" || input.state === "removed" || input.reportId))
-    throw forbidden("Only senior moderators can decide a pending post review");
-  if (junior && (targetKind !== "post" || input.state !== "hidden"))
-    throw forbidden("Junior moderators can only hide posts");
+  if (input.reviewEventId && (junior || input.state === "removed" || input.reportId))
+    throw forbidden("Only senior moderators can decide a pending content review");
+  if (junior && input.state !== "hidden")
+    throw forbidden("Junior moderators can only hide content");
   if (input.reportId) {
     const model: typeof Report = targetKind === "post" ? Report : targetKind === "comment" ? CommentReport : WallpaperReport as unknown as typeof Report;
-    if (!(await model.exists({ _id: id(input.reportId), ...(junior && { status: "open" }), ...(targetKind === "wallpaper" ? { wallpaper: targetId } : targetKind === "comment" ? commentReportTarget(targetId) : { post: targetId }) })))
+    if (!(await model.exists({ _id: id(input.reportId), ...(junior && { status: targetKind === "wallpaper" ? { $in: ["open", null] } : "open" }), ...(targetKind === "wallpaper" ? { wallpaper: targetId } : targetKind === "comment" ? commentReportTarget(targetId) : { post: targetId }) })))
       throw notFound("Report not found");
   }
-  if (junior) {
-    const authorId = input.reportId
-      ? (await Post.findById(targetId).select("author").lean())?.author
-      : await loadReadablePostAuthor(String(targetId), req.userId!);
-    if (!authorId) throw notFound("Post not found");
+  if (targetKind === "wallpaper" && input.state === "hidden") {
+    const wallpaper = await Wallpaper.findOne({ _id: targetId, ...(junior && !input.reportId && visibleContent) }).select("author").lean();
+    if (!wallpaper) throw notFound("Content not found");
+    const author = await User.findById(wallpaper.author).select("role").lean();
+    if (!author || !wallpaperHideAuthorRoles(req.userRole).includes(author.role ?? "user"))
+      throw forbidden("Cannot moderate this account");
+  } else if (junior) {
+    let authorId;
+    if (targetKind === "post") {
+      authorId = input.reportId ? (await Post.findById(targetId).select("author").lean())?.author
+        : await loadReadablePostAuthor(String(targetId), req.userId!);
+    } else if (targetKind === "comment") {
+      const comment = await Comment.findOne({ _id: targetId, ...(!input.reportId && visibleContent) }).select("author post").lean();
+      if (comment && !input.reportId) await loadReadablePostAuthor(String(comment.post), req.userId!);
+      authorId = comment?.author;
+    }
+    if (!authorId) throw notFound("Content not found");
     const author = await User.findById(authorId).select("role").lean();
     if (!author || String(authorId) === req.userId || (author.role ?? "user") !== "user")
       throw forbidden("Cannot moderate this account");
@@ -253,7 +263,7 @@ export async function listReports(req: Request, res: Response) {
           },
           { $unwind: "$target" },
           { $match: { "target.moderationState": { $in: ["hidden", "removed", "withdrawn"] } } },
-          ...(reportKind === "post" ? [{ $match: { $nor: [{ "target.moderationState": "hidden", "target.moderationReviewPending": true }] } }] : []),
+          { $match: { $nor: [{ "target.moderationState": "hidden", "target.moderationReviewPending": true }] } },
           { $project: { event: { $arrayElemAt: ["$target.moderationEvents", -1] } } },
         ]);
         for (const entry of pending) {
@@ -305,10 +315,10 @@ export async function listReports(req: Request, res: Response) {
                   .lean()
               : reportKind === "comment"
                 ? await Comment.findById(commentId)
-                    .select("author content post createdAt moderationState purgedAt deletionPending")
+                    .select("author content imageUrls post createdAt moderationState purgedAt deletionPending moderationReviewPending")
                     .lean()
                 : await Wallpaper.findById(wallpaperId)
-                    .select("author name imageUrl createdAt moderationState purgedAt deletionPending")
+                    .select("author name imageUrl createdAt moderationState purgedAt deletionPending moderationReviewPending")
                     .lean();
           const authorId = target?.author ?? row.snapshot?.author;
           const author =
@@ -353,10 +363,13 @@ export async function decideReport(req: Request, res: Response) {
   const input = parse(z.object({ status: z.enum(["resolved", "dismissed"]), reason }), req.body);
   const who = actor(req);
   const reportId = id(req.params.id);
-  if (reportKind === "post") {
-    const open = await Report.findOne({ _id: reportId, status: "open" }).select("post").lean();
-    if (open && await Post.exists({ _id: open.post, moderationState: "hidden", moderationReviewPending: true }))
-      throw conflict("Confirm hiding or restore the post before deciding this report");
+  const open = await model.findOne({ _id: reportId, status: reportKind === "wallpaper" ? { $in: ["open", null] } : "open" }).lean();
+  if (open) {
+    const target = open as typeof open & { comment?: Types.ObjectId; wallpaper?: Types.ObjectId };
+    const pending = reportKind === "post" ? await Post.exists({ _id: target.post, ...pendingContentReview })
+      : reportKind === "comment" ? await Comment.exists({ _id: target.comment ?? target.post, ...pendingContentReview })
+        : await Wallpaper.exists({ _id: target.wallpaper, ...pendingContentReview });
+    if (pending) throw conflict("Confirm hiding or restore the content before deciding this report");
   }
   const report = await model.updateOne(
     {
@@ -594,7 +607,7 @@ export async function history(req: Request, res: Response) {
   );
   const junior = req.userRole === "juniorModerator";
   if (junior && (query.user || query.actor || (query.action && query.action !== "hidden"))) {
-    throw forbidden("Junior moderators can only view their own post hides");
+    throw forbidden("Junior moderators can only view their own content hides");
   }
   const actor =
     query.actor &&
@@ -605,7 +618,7 @@ export async function history(req: Request, res: Response) {
   if (query.actor && !actor) return res.json({ items: [], nextCursor: null });
   const target = query.user ?? query.target;
   const targets = target ? { _id: id(target) } : {};
-  const sources = junior ? ([["post", Post]] as const) : query.user
+  const sources = junior ? ([["post", Post], ["comment", Comment], ["wallpaper", Wallpaper]] as const) : query.user
     ? ([["user", User]] as const)
     : ([
         ["user", User],
