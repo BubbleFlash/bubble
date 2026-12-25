@@ -259,6 +259,10 @@
   overflow-wrap: anywhere;
 }
 
+.interaction-toasts { z-index: 1002; }
+.interaction-toast { pointer-events: auto; }
+.interaction-toast p { margin: 6px 0; overflow-wrap: anywhere; }
+.interaction-toast .btn { margin-top: 6px; }
 .notification-toast:hover,
 .notification-toast:focus-visible {
   background: var(--aero-color-notice-surface);
@@ -281,4 +285,5 @@
   .notification-toasts {
     display: none;
   }
+  .notification-toasts.interaction-toasts { display: flex; bottom: calc(76px + env(safe-area-inset-bottom)); max-height: calc(100dvh - 100px); }
 }

@@ -103,7 +103,7 @@ export async function listContent(req: Request, res: Response) {
       { $project: {
         content: 1, moderationState: 1, moderationReviewPending: 1, purgedAt: 1, deletionPending: 1,
         author: junior ? { $cond: ["$hideAuthor", "$$REMOVE", "$author"] } : 1,
-        createdAt: 1, imageUrl: 1, imageUrls: 1, musicTrackIds: 1, post: 1, name: 1, moderationOrder: 1,
+        createdAt: 1, imageUrl: 1, imageUrls: 1, musicTrackIds: 1, poll: 1, post: 1, name: 1, moderationOrder: 1,
         hiddenReason: { $cond: [{ $eq: ["$moderationState", "hidden"] }, { $arrayElemAt: ["$moderationEvents.reason", -1] }, "$$REMOVE"] },
         ...(!junior && { hiddenById: { $cond: [
           { $and: [{ $eq: ["$moderationState", "hidden"] }, "$moderationReviewPending"] },
@@ -311,7 +311,7 @@ export async function listReports(req: Request, res: Response) {
           const target =
             reportKind === "post"
               ? await Post.findById(row.post)
-                  .select("author content imageUrl imageUrls createdAt moderationState purgedAt deletionPending moderationReviewPending")
+                  .select("author content imageUrl imageUrls poll createdAt moderationState purgedAt deletionPending moderationReviewPending")
                   .lean()
               : reportKind === "comment"
                 ? await Comment.findById(commentId)

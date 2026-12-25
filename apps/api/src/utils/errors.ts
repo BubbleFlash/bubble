@@ -5,6 +5,7 @@ export class AppError extends Error {
     public status: number,
     message: string,
     public restriction?: { kind: "account" | "publishing"; reason: string; until: string | null },
+    public interactionDenied?: import("@commune/shared").InteractionDenial,
   ) {
     super(message);
   }

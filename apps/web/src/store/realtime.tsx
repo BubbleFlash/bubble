@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient, type InfiniteData, type QueryKey } from "@tanstack/react-query";
 import type { MessageDTO, NotificationDTO, Page } from "@commune/shared";
+import InteractionToasts from "../components/InteractionToasts";
+import { refreshInteractionQueries } from "../hooks/useInteraction";
+import { invalidatePostPoll } from "../hooks/usePollVote";
 import NotificationToasts from "../components/NotificationToasts";
 import { refreshMessageQueries, updateLatestThreadPage, type ThreadPage } from "../hooks/useMessages";
 import { isRealtimeConnected, realtimeEnabled, startRealtime, stopRealtime } from "../lib/realtime";
@@ -73,7 +76,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     });
 
     startRealtime({
-      onMessage: ({ message }) => {
+      onMessage: ({ message, muted }) => {
         const key = ["thread", message.conversationId];
         const fetching = qc.getQueryState(key)?.fetchStatus === "fetching";
         // An older REST snapshot must never overwrite this event. This also covers
@@ -87,7 +90,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           }
           return next;
         });
-        if (fetching || message.hasRepost) void invalidate(key, true);
+        if (fetching || message.hasRepost || message.poll) void invalidate(key, true);
         void invalidate(["conversations"]);
         if (message.senderId !== userId) {
           void invalidate(["unread-messages"]);
@@ -95,7 +98,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
           const cachedMute = convos?.find((c) => c.id === message.conversationId)?.mutedUntil;
           if (
             !isViewingConversation(message.conversationId) &&
-            !isConversationMuted(message.conversationId, cachedMute)
+            !muted && !isConversationMuted(cachedMute)
           ) {
             void playSound("message", { userId, eventId: `message/${message.id}` });
           }
@@ -114,6 +117,8 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         );
         void invalidate(["conversations"]);
       },
+      onInteractionChanged: () => { void refreshInteractionQueries(qc); },
+      onPollChanged: ({ postId }) => invalidatePostPoll(qc, postId),
       onMessageChanged: ({ conversationId }) => {
         if (document.visibilityState === "visible") void refreshMessageQueries(qc, conversationId);
         else {
@@ -176,6 +181,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         }
       },
       onResync: () => {
+        void refreshInteractionQueries(qc);
         // Events sent while the connection was down are gone, so ask the server what changed.
         for (const key of [
           "thread",
@@ -200,6 +206,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   return (
     <>
       {children}
+      {userId && <InteractionToasts key={userId} appearance={user?.appearance} />}
       {userId && <NotificationToasts
         appearance={user?.appearance}
         items={toasts.filter((toast) => toast.userId === userId).map(({ item }) => item)}

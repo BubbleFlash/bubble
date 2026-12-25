@@ -1,11 +1,12 @@
+import { interactionText, showInteractionDenial } from "../lib/api";
 import BadgeIcon from "../components/BadgeIcon";
 import { useProfile } from "../hooks/useSocial";
-import { displayNameOf, type ForwardedFromDTO, type MessageDTO, type ReplyPreviewDTO } from "@commune/shared";
+import { displayNameOf, type ConversationDTO, type ForwardedFromDTO, type MessageDTO, type ReplyPreviewDTO } from "@commune/shared";
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { RowsSkeleton, ThreadSkeleton } from "../components/Skeleton";
 import type { FormEvent, KeyboardEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { MESSAGE_MAX_LENGTH, type MusicTrackDTO } from "@commune/shared";
+import { MESSAGE_MAX_LENGTH, pollInputSchema, type PollInput, type MusicTrackDTO } from "@commune/shared";
 import Avatar from "../components/Avatar";
 import MusicAttachmentPicker from "../components/MusicAttachmentPicker";
 import MusicAttachments from "../components/MusicAttachments";
@@ -14,11 +15,14 @@ import RepostCard from "../components/RepostCard";
 import EmojiText from "../components/EmojiText";
 import MessageContextMenu from "../components/MessageContextMenu";
 import { EmojiIcon } from "../components/EmojiInputButton";
+import EmojiPickerLoading from "../components/EmojiPickerLoading";
 import { LinkedText, LinkPreview, splitLinks } from "../components/LinkContent";
 import { useImageDraft } from "../hooks/useImageDraft";
 import { useImageDrop } from "../hooks/useImageDrop";
 import ImageDropHint from "../components/ImageDropHint";
 import Icon from "../components/Icon";
+import PollEditor, { PollAttachment } from "../components/PollEditor";
+import PollCard from "../components/PollCard";
 import SendButton from "../components/SendButton";
 import PlusBadge from "../components/PlusBadge";
 import { timeAgo } from "../components/PostCard";
@@ -29,6 +33,7 @@ import {
   useChangeMessage,
   useConversations,
   refreshMessageQueries,
+  updateLatestThreadPage,
   useMarkRead,
   useSendMessage,
   useStartChat,
@@ -38,12 +43,24 @@ import {
 import { joinConversation, noteTyping, stopTyping, useRealtime } from "../lib/realtime";
 import { useAuth } from "../store/auth";
 import { createId } from "../lib/uuid";
+import { isConversationMuted } from "../lib/sound";
+import { sessionGeneration } from "../lib/browserSession";
 import { usesMobileKeyboard } from "../lib/mobileKeyboard";
 
 const EmojiPicker = lazy(() => import("../components/EmojiPicker"));
 
 function MessageText({ text }: { text: string }) {
   return <LinkedText text={text} hashtags renderText={(value) => <EmojiText text={value} />} />;
+}
+
+function useMuteExpiry(deadline: number) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const remaining = deadline - Date.now();
+    if (!Number.isFinite(remaining) || remaining <= 0) return;
+    const timer = window.setTimeout(() => setTick(value => value + 1), Math.min(remaining + 1, 2147483647));
+    return () => window.clearTimeout(timer);
+  }, [deadline, tick]);
 }
 
 function getReplySummary(reply: ReplyPreviewDTO): string {
@@ -170,6 +187,8 @@ function Composer({
   const mirror = useRef<HTMLDivElement>(null);
   const emojiButton = useRef<HTMLButtonElement>(null);
   const emojiId = useId();
+  const [poll, setPoll] = useState<PollInput>();
+  const [pollEditorOpen, setPollEditorOpen] = useState(false);
   const [tracks, setTracks] = useState<MusicTrackDTO[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
@@ -260,7 +279,7 @@ function Composer({
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
     const value = text.trim();
-    if ((!value && !tracks.length && !images.images.length) || busy || images.busy || !images.ready || sending.current || pickerOpen) return;
+    if ((poll && !pollInputSchema.safeParse(poll).success) || (!value && !tracks.length && !images.images.length && !poll) || busy || images.busy || !images.ready || sending.current || pickerOpen || pollEditorOpen) return;
     sending.current = true;
     if (!mobileKeyboard) field.current?.focus({ preventScroll: true });
     onStopTyping?.();
@@ -270,10 +289,12 @@ function Composer({
         tracks,
         imageIds: images.images.map((image) => image.url!),
         clientMessageId: createId(),
+        poll,
         ...(replyTarget ? { replyToId: replyTarget.id, replyToPreview: replyTarget } : {}),
       });
       setText("");
       setTracks([]);
+      setPoll(undefined);
       images.clear();
       onCancelReply?.();
     } catch {
@@ -362,6 +383,7 @@ function Composer({
           </div>
         )}
         <LinkPreview text={text} />
+        {poll && <PollAttachment value={poll} onEdit={() => setPollEditorOpen(true)} onRemove={() => setPoll(undefined)} disabled={busy} />}
         {images.images.length > 0 && <div className="image-draft">{images.images.map((image) => <div className="image-preview" key={image.id}><img src={image.preview} alt="Предпросмотр вложения" /><button type="button" className="image-remove" disabled={busy} aria-label="Удалить изображение" onClick={() => images.remove(image.id)}>×</button>{image.pending && <span role="status">{image.progress === undefined ? "Подготовка…" : `Загрузка ${image.progress}%`}</span>}{image.error && <p className="error" role="alert">{image.error} <button type="button" onClick={() => images.retry(image)}>Повторить</button></p>}</div>)}</div>}
         {images.error && <p className="error" role="alert">{images.error}</p>}
         {tracks.length > 0 && <div className="chat-draft-tracks" aria-label="Выбранная музыка">
@@ -437,11 +459,12 @@ function Composer({
                 {attachmentsOpen && <div id={attachmentsId} className="chat-attachments__menu" role="group" aria-label="Выберите вложение">
                   <button type="button" disabled={busy || images.images.length >= 10} onClick={() => { setAttachmentsOpen(false); imageInput.current?.click(); }}><Icon name="image" size={18} /> Фото</button>
                   <button type="button" disabled={busy} onClick={() => { setAttachmentsOpen(false); setPickerOpen(true); }}><Icon name="music" size={18} /> Музыка</button>
+                  <button type="button" disabled={busy} aria-haspopup="dialog" onClick={() => { attachmentsButton.current?.focus(); setAttachmentsOpen(false); setPollEditorOpen(true); }}><Icon name="chart" size={18} /> Опрос</button>
                 </div>}
               </div>
             </div>
           </div>
-          <SendButton disabled={busy || images.busy || !images.ready || (!text.trim() && !tracks.length && !images.images.length)}
+          <SendButton disabled={busy || images.busy || !images.ready || (poll && !pollInputSchema.safeParse(poll).success) || (!text.trim() && !tracks.length && !images.images.length && !poll)}
             onPointerDown={(event) => {
               if (mobileKeyboard && document.activeElement === field.current) event.preventDefault();
             }} />
@@ -451,11 +474,12 @@ function Composer({
             {text.length}/{MESSAGE_MAX_LENGTH}
           </span>
         )}
-        {emojiOpen && user && <Suspense fallback={<div className="chat-emoji aero-panel" role="status">Загрузка эмодзи…</div>}>
+        {emojiOpen && user && <Suspense fallback={<EmojiPickerLoading id={emojiId} onClose={() => { setEmojiOpen(false); emojiButton.current?.focus(); }} />}>
           <EmojiPicker id={emojiId} userId={user.id} onSelect={insertEmoji} onClose={() => { setEmojiOpen(false); emojiButton.current?.focus(); }} />
         </Suspense>}
       </form>
       {pickerOpen && <MusicAttachmentPicker selected={tracks} onChange={setTracks} onClose={() => setPickerOpen(false)} />}
+      {pollEditorOpen && <PollEditor initial={poll} onSave={(value) => { setPoll(value); setPollEditorOpen(false); }} onClose={() => setPollEditorOpen(false)} />}
     </>
   );
 }
@@ -657,51 +681,44 @@ function ForwardDialog({
   );
 }
 function Thread({ id }: { id: string }) {
-  const { user } = useAuth();
+  const { user, isCurrentAccount } = useAuth();
   const thread = useThread(id);
   const send = useSendMessage(id);
   const markRead = useMarkRead(id);
   const change = useChangeMessage(id);
   const queryClient = useQueryClient();
+  useMuteExpiry(Date.parse(thread.data?.pages[0]?.conversation?.mutedUntil ?? ""));
 
-  const muteStorageKey = `bubble_mute_${id}`;
-  const [localMutedUntil, setLocalMutedUntil] = useState<string | null>(() => {
-    try {
-      return localStorage.getItem(muteStorageKey);
-    } catch {
-      return null;
-    }
-  });
-
-  useEffect(() => {
-    try {
-      setLocalMutedUntil(localStorage.getItem(muteStorageKey));
-    } catch {
-      setLocalMutedUntil(null);
-    }
-  }, [muteStorageKey]);
-
+  const [mutePending, setMutePending] = useState(false);
+  const [muteError, setMuteError] = useState<string>();
   const setMute = async (mutedUntil: string | null) => {
-    try {
-      if (mutedUntil) {
-        localStorage.setItem(muteStorageKey, mutedUntil);
-      } else {
-        localStorage.removeItem(muteStorageKey);
-      }
-    } catch {
-      // ignore storage errors
-    }
-    setLocalMutedUntil(mutedUntil);
-    window.dispatchEvent(new Event("bubble-mute-change"));
+    if (mutePending || !user) return;
+    const generation = sessionGeneration();
+    const account = user.id;
+    const current = () => isCurrentAccount(account) && sessionGeneration() === generation;
+    setMutePending(true);
+    setMuteError(undefined);
     try {
       await api(`/messages/${id}/mute`, {
         method: "PATCH",
         body: { mutedUntil },
       });
-      thread.refetch();
-      refreshMessageQueries(queryClient, id);
-    } catch {
-      //Ошибку запроса не поднимаем, оставляем локальное состояние мьюта
+      if (!current()) return;
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: ["conversations"] }),
+        queryClient.cancelQueries({ queryKey: ["thread", id], exact: true }),
+      ]);
+      if (!current()) return;
+      updateLatestThreadPage(queryClient, id, page => page.conversation
+        ? { ...page, conversation: { ...page.conversation, mutedUntil } }
+        : page);
+      queryClient.setQueryData<ConversationDTO[]>(["conversations"], list => list?.map(conversation =>
+        conversation.id === id ? { ...conversation, mutedUntil } : conversation));
+      void refreshMessageQueries(queryClient, id);
+    } catch (error) {
+      if (current()) setMuteError(error instanceof Error ? error.message : "Не удалось изменить уведомления");
+    } finally {
+      if (current()) setMutePending(false);
     }
   };
   const [editing, setEditing] = useState<{ id: string; text: string }>();
@@ -757,7 +774,6 @@ function Thread({ id }: { id: string }) {
   }, [id]);
 
   // Live: join this conversation's room for typing and online status.
-  useEffect(() => joinConversation(id), [id]);
   useEffect(() => {
     if (!muteMenuOpen) return;
     const handleClickOutside = (event: MouseEvent) => {
@@ -770,8 +786,12 @@ function Thread({ id }: { id: string }) {
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [muteMenuOpen]);
   const latest = thread.data?.pages[0];
+  const denial = latest?.conversation?.interactionDenied;
+  const blocked = Boolean(denial);
+  useEffect(() => { if (blocked) { setEditing(undefined); setMessageMenu(undefined); } }, [blocked]);
+  useEffect(() => { if (!blocked) return joinConversation(id); }, [id, blocked]);
   const otherId = latest?.conversation?.other.id;
-  const typing = useRealtime((s) => s.typing[id] === true);
+  const typing = useRealtime((s) => s.typing[id] === true) && !denial;
   const online = useRealtime((s) => otherId ? s.presence[otherId] : undefined) ?? latest?.conversation?.other.online ?? false;
 
   const messages = useMemo(() => {
@@ -807,8 +827,8 @@ function Thread({ id }: { id: string }) {
     unavailable: false,
     senderId: m.senderId,
     senderName: senderNames.get(m.senderId) ?? "Пользователь",
-    text: m.text,
-    hasAttachments: Boolean(m.imageIds?.length || m.musicAttachments?.length || m.hasRepost),
+    text: m.text || (m.poll ? `Опрос: ${m.poll.question}` : ""),
+    hasAttachments: Boolean(m.imageIds?.length || m.musicAttachments?.length || m.hasRepost || m.poll),
   });
 
   const replyCacheKey = `bubble_reply_map_${id}`;
@@ -901,7 +921,7 @@ function Thread({ id }: { id: string }) {
   if (!latest)
     return <p className="error center">Переписка не найдена.</p>;
   const other = latest.conversation?.other;
-  const effectiveMutedUntil = latest?.conversation?.mutedUntil ?? localMutedUntil;
+  const notificationsMuted = isConversationMuted(latest.conversation?.mutedUntil);
   return (
     <>
       <div className="chat-head">
@@ -927,6 +947,7 @@ function Thread({ id }: { id: string }) {
           style={{ marginLeft: "auto", cursor: "pointer", display: "flex", alignItems: "center" }}
           onClick={() => setMuteMenuOpen(!muteMenuOpen)}
           title="Настройки уведомлений"
+          disabled={mutePending}
         >
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="currentColor">
             <path d="M14.08,19.49V18.44q2.08-0.73 3.35-2.5t1.27-3.97T17.42,8.01t-3.35-2.5V4.46q2.48,0.8 4.05,2.86t1.57,4.66t-1.57,4.66t-4.05,2.86ZM4.31,14V10H7.73l3.58-3.58V17.58L7.73,14H4.31Zm9.77,1.31V8.64q0.85,0.55 1.29,1.45T15.81,12t-0.45,1.88t-1.28,1.43ZM10.31,8.85L8.16,11H5.31v2H8.16l2.15,2.15V8.85ZM7.81,12Z" />
@@ -968,9 +989,7 @@ function Thread({ id }: { id: string }) {
             type="button"
             {...bindMuteItem(1)}
             onClick={() => {
-              const tomorrow = new Date();
-              tomorrow.setHours(24, 0, 0, 0);
-              setMute(tomorrow.toISOString());
+              setMute(new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString());
               setMuteMenuOpen(false);
             }}
           >
@@ -988,7 +1007,7 @@ function Thread({ id }: { id: string }) {
             Выключить навсегда
           </button>
 
-          {effectiveMutedUntil && (
+          {notificationsMuted && (
             <button
               type="button"
               {...bindMuteItem(3)}
@@ -1002,6 +1021,7 @@ function Thread({ id }: { id: string }) {
           )}
         </div>
       )}
+      {muteError && <p className="error small" role="alert">{muteError}</p>}
       <div className="chat-messages" ref={listRef} onScroll={onScroll}>
         {thread.hasNextPage && (
           <button
@@ -1018,7 +1038,7 @@ function Thread({ id }: { id: string }) {
           const mine = m.senderId === user?.id;
           const pending = m.id.startsWith(PENDING_PREFIX);
           const draft = editing?.id === m.id ? editing : undefined;
-          const canOpenMenu = !pending && !draft;
+          const canOpenMenu = !pending && !draft && !denial;
           const replyPreview = resolveMessageReply(m);
 
           return (
@@ -1034,7 +1054,7 @@ function Thread({ id }: { id: string }) {
                 setMessageMenu({ message: m, x: rect.right, y: rect.top });
               }}
             >
-              <div className={`bubble${m.hasRepost || m.musicAttachments?.length || m.imageIds?.length || splitLinks(m.text).some((part) => part.href) ? " bubble--music" : ""}`}
+              <div className={`bubble${m.hasRepost || m.poll || m.musicAttachments?.length || m.imageIds?.length || splitLinks(m.text).some((part) => part.href) ? " bubble--music" : ""}`}
                 onContextMenu={(event) => {
                   if (!canOpenMenu) return;
                   event.preventDefault();
@@ -1105,13 +1125,14 @@ function Thread({ id }: { id: string }) {
                 }}>
                   <textarea value={draft.text} maxLength={MESSAGE_MAX_LENGTH} aria-label="Текст сообщения" autoFocus onChange={(event) => setEditing({ id: m.id, text: event.target.value })} />
                   <div className="chat-message-actions">
-                    <button className="btn" disabled={change.isPending || (!draft.text.trim() && !m.imageIds?.length && !m.musicAttachments?.length && !m.hasRepost)}>Сохранить</button>
+                    <button className="btn" disabled={change.isPending || (!draft.text.trim() && !m.imageIds?.length && !m.musicAttachments?.length && !m.hasRepost && !m.poll)}>Сохранить</button>
                     <button className="btn btn-ghost chat-edit__cancel" type="button" disabled={change.isPending} onClick={() => { change.reset(); setEditing(undefined); }}>Отмена</button>
                   </div>
                 </form> : m.text && <><span><MessageText text={m.text} /></span><LinkPreview text={m.text} /></>}
                 {(m.imageIds?.length ?? 0) > 0 && <MessageImages ids={m.imageIds!} />}
                 {(m.musicAttachments?.length ?? 0) > 0 && <MusicAttachments attachments={m.musicAttachments!} source={`message:${m.senderId}:${m.clientMessageId ?? m.id}`} />}
                 {m.repost && <RepostCard preview={m.repost} source={`message-repost:${m.id}`} />}
+                {m.poll && <PollCard poll={m.poll} target={{ kind: "message", id: m.id, conversationId: id }} disabled={pending} denial={denial} />}
                 {m.hasRepost && !m.repost && <p className="muted">Загрузка репоста…</p>}
                 <time
                   className="bubble-time"
@@ -1141,7 +1162,7 @@ function Thread({ id }: { id: string }) {
         )}
       </div>
 
-      {messageMenu && (
+      {messageMenu && !denial && (
         <MessageContextMenu
           key={`${messageMenu.message.id}:${messageMenu.x}:${messageMenu.y}`}
           x={messageMenu.x}
@@ -1152,7 +1173,7 @@ function Thread({ id }: { id: string }) {
             setReplyTarget(toReplyPreview(messageMenu.message));
             setMessageMenu(undefined);
           }}
-          onForward={() => {
+          onForward={messageMenu.message.poll ? undefined : () => {
             setForwardingMessage(messageMenu.message);
             setMessageMenu(undefined);
           }}
@@ -1170,7 +1191,7 @@ function Thread({ id }: { id: string }) {
         />
       )}
 
-      {forwardingMessage && (
+      {forwardingMessage && !denial && (
         <ForwardDialog
           message={forwardingMessage}
           currentConversationId={id}
@@ -1188,7 +1209,7 @@ function Thread({ id }: { id: string }) {
         />
       )}
 
-      <Composer
+      {denial ? <div className="chat-form"><button className="btn btn-ghost" type="button" onClick={() => showInteractionDenial(denial)}>{interactionText(denial)}</button></div> : <Composer
         busy={send.isPending}
         error={send.isError ? send.error.message : null}
         replyTarget={replyTarget}
@@ -1204,7 +1225,7 @@ function Thread({ id }: { id: string }) {
           }
           return saved;
         }}
-      />
+      />}
     </>
   );
 }
@@ -1228,14 +1249,14 @@ function NewChat({ username }: { username: string }) {
       <div className="chat-messages">
         <p className="muted center">{name && `Поздоровайтесь с ${name}. `} Соблюдайте правила общения: пользователи могут пожаловаться на нарушения.</p>
       </div>
-      <Composer
+      {recipient?.interactionDenied ? <div className="chat-form"><button className="btn btn-ghost" type="button" onClick={() => showInteractionDenial(recipient.interactionDenied!)}>{interactionText(recipient.interactionDenied)}</button></div> : <Composer
         busy={start.isPending}
         error={start.isError ? start.error.message : null}
         onSend={async (draft) => {
           const res = await start.mutateAsync(draft);
           navigate(`/messages/${res.conversationId}`, { replace: true });
         }}
-      />
+      />}
     </>
   );
 }
@@ -1248,6 +1269,10 @@ export default function MessagesPage() {
   const navigate = useNavigate();
   const conversations = useConversations();
   const list = conversations.data ?? [];
+  useMuteExpiry(list.reduce((nearest, conversation) => {
+    const deadline = Date.parse(conversation.mutedUntil ?? "");
+    return deadline > Date.now() ? Math.min(nearest, deadline) : nearest;
+  }, Infinity));
   const activeOtherId = list.find((conversation) => conversation.id === id)?.other.id;
   const activePresence = useRealtime((state) => activeOtherId ? state.presence[activeOtherId] : undefined);
 
@@ -1261,16 +1286,6 @@ export default function MessagesPage() {
   }, [to, conversations.data, navigate]);
 
   const showThread = Boolean(id) || Boolean(to);
-  const [, setMuteTick] = useState(0);
-  useEffect(() => {
-    const syncMute = () => setMuteTick((n) => n + 1);
-    window.addEventListener("bubble-mute-change", syncMute);
-    window.addEventListener("storage", syncMute);
-    return () => {
-      window.removeEventListener("bubble-mute-change", syncMute);
-      window.removeEventListener("storage", syncMute);
-    };
-  }, []);
   const threadRef = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     const thread = threadRef.current;
@@ -1340,7 +1355,7 @@ export default function MessagesPage() {
                     whiteSpace: "nowrap",
                   }}
                 >
-                  {(c.mutedUntil || localStorage.getItem(`bubble_mute_${c.id}`)) && (
+                  {isConversationMuted(c.mutedUntil) && (
                     <svg
                       xmlns="http://www.w3.org/2000/svg"
                       viewBox="0 0 24 24"

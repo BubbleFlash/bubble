@@ -194,19 +194,8 @@ export function isViewingConversation(conversationId: string): boolean {
     window.location.pathname === `/messages/${conversationId}`
   );
 }
-export function isConversationMuted(
-  conversationId: string,
-  mutedUntilFromCache?: string | null,
-): boolean {
-  let raw = mutedUntilFromCache;
-  if (raw === undefined) {
-    try {
-      raw = localStorage.getItem(`bubble_mute_${conversationId}`);
-    } catch {
-      raw = null;
-    }
-  }
-  if (!raw) return false;
-  const untilMs = Date.parse(raw);
+export function isConversationMuted(mutedUntil?: string | null): boolean {
+  if (!mutedUntil) return false;
+  const untilMs = Date.parse(mutedUntil);
   return Number.isFinite(untilMs) && untilMs > Date.now();
 }

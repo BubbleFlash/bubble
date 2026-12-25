@@ -99,7 +99,7 @@ export function useCreatePost() {
   const qc = useQueryClient();
   const { user } = useAuth();
   return useMutation({
-    mutationFn: (input: CreatePostInput) => api<PostDTO>("/posts", { method: "POST", body: input }),
+    mutationFn: (input: CreatePostInput) => api<PostDTO>(input.poll ? "/posts/poll" : "/posts", { method: "POST", body: input }),
     // ["feed"] also covers community feeds, which are keyed ["feed", "community", slug].
     onSuccess: () => qc.invalidateQueries({ queryKey: ["feed"] }),
     onError: async (error) => {

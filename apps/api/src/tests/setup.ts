@@ -1,4 +1,4 @@
-import { beforeEach } from "vitest";
+import { beforeEach, vi } from "vitest";
 
 process.env.NODE_ENV = "test";
 process.env.MONGODB_URI = "mongodb://localhost:27017/commune-test";
@@ -26,4 +26,8 @@ process.env.VAPID_SUBJECT = "";
 beforeEach(async () => {
   const { mockUser } = await import("./helpers.js");
   mockUser({ role: "user", banned: false });
+  const { UserBlock, CommunityBan } = await import("../models/InteractionBlock.js");
+  vi.spyOn(UserBlock, "find").mockReturnValue({ lean: async () => [] } as never);
+  vi.spyOn(CommunityBan, "findOne").mockReturnValue({ lean: async () => null } as never);
+  vi.spyOn(CommunityBan, "find").mockReturnValue({ lean: async () => [] } as never);
 });

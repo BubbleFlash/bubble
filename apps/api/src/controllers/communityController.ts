@@ -6,6 +6,10 @@ import type { CommunityMemberDTO, CommunityPermissions, CommunityRole, Page } fr
 import { Community, ensureCommunitySlugIndex } from "../models/Community.js";
 import { Post } from "../models/Post.js";
 import { User } from "../models/User.js";
+import { CommunityBan } from "../models/InteractionBlock.js";
+import { activeBan, blockId, communityDenial, groupScope, groupUserScope, requireCommunityInteraction } from "../services/interactionAccess.js";
+import { locked } from "../services/writeLocks.js";
+import { emitToUsers } from "../services/realtime.js";
 import { Membership } from "../models/Membership.js";
 import { env } from "../config/env.js";
 import { badRequest, conflict, forbidden, isDuplicateKey, notFound } from "../utils/errors.js";
@@ -45,6 +49,7 @@ async function changeAccess(community: CommunityRow, update: UpdateQuery<Communi
 
 async function requireCommunityRole(req: Request, minimum: CommunityRole) {
   const community = await findBySlug(req.params.slug);
+  await requireCommunityInteraction(req.userId!, community._id);
   const { role } = await communityMembership(community, req.userId!);
   if (!meetsCommunityRole(role, minimum)) throw forbidden("Insufficient community permissions");
   return community;
@@ -145,11 +150,14 @@ export async function list(req: Request, res: Response) {
 export async function get(req: Request, res: Response) {
   const community = await findBySlug(req.params.slug);
   const { role } = await communityMembership(community, req.userId!);
-  res.json(toCommunityDTO(community, role));
+  const denial = await communityDenial(req.userId!, community._id);
+  const dto = toCommunityDTO(community, denial ? null : role);
+  res.json({ ...dto, ...(denial ? { interactionDenied: denial } : {}) });
 }
 
 export async function update(req: Request, res: Response) {
   const community = await findBySlug(req.params.slug);
+  await requireCommunityInteraction(req.userId!, community._id);
   const { role } = await communityMembership(community, req.userId!);
   if (!meetsCommunityRole(role, communityPermissions(community).editAppearance)) {
     throw forbidden("You cannot edit this community's appearance");
@@ -166,23 +174,35 @@ export async function update(req: Request, res: Response) {
 }
 
 export async function updatePermissions(req: Request, res: Response) {
-  const community = await requireCommunityRole(req, "owner");
-  const permissions = req.body as CommunityPermissions;
-  await changeAccess(community, { $set: { permissions } });
-  res.json(toCommunityDTO({ ...community, permissions }, "owner"));
+  const initial = await findBySlug(req.params.slug);
+  await locked([groupScope(initial._id)], async () => {
+    const community = await requireCommunityRole(req, "owner");
+    const input = req.body as CommunityPermissions;
+    const permissions = { ...input, manageBans: input.manageBans ?? communityPermissions(community).manageBans ?? "owner" };
+    await changeAccess(community, { $set: { permissions } });
+    res.json(toCommunityDTO({ ...community, permissions }, "owner"));
+  });
 }
 
 export async function join(req: Request, res: Response) {
   const community = await findBySlug(req.params.slug);
-  if (!community.creator.equals(req.userId)) {
-    try {
-      await Membership.create({ user: req.userId, community: community._id, role: "member" });
-      await Community.updateOne({ _id: community._id }, { $inc: { memberCount: 1 } });
-    } catch (err) {
-      if (!isDuplicate(err)) throw err;
+  await locked([groupScope(community._id), groupUserScope(community._id, req.userId!)], async () => {
+    const pending = await CommunityBan.findOne({ _id: blockId(community._id, req.userId), pendingRemoval: true }).lean();
+    if (pending) {
+      await removeMembership(community, req.userId!, String(community.creator));
+      await CommunityBan.updateOne({ _id: pending._id }, { $unset: { pendingRemoval: 1 } });
     }
-  }
-  res.status(204).end();
+    await requireCommunityInteraction(req.userId!, community._id);
+    if (!community.creator.equals(req.userId)) {
+      try {
+        await Membership.create({ user: req.userId, community: community._id, role: "member" });
+        await Community.updateOne({ _id: community._id }, { $inc: { memberCount: 1 } });
+      } catch (err) {
+        if (!isDuplicate(err)) throw err;
+      }
+    }
+    res.status(204).end();
+  });
 }
 
 async function removeMembership(community: CommunityRow, userId: string, actorId: string) {
@@ -211,9 +231,11 @@ async function removeMembership(community: CommunityRow, userId: string, actorId
 }
 
 export async function leave(req: Request, res: Response) {
-  const community = await findBySlug(req.params.slug);
-  await removeMembership(community, req.userId!, req.userId!);
-  res.status(204).end();
+  const initial = await findBySlug(req.params.slug);
+  await locked([groupScope(initial._id), groupUserScope(initial._id, req.userId!)], async () => {
+    await removeMembership(await findBySlug(req.params.slug), req.userId!, req.userId!);
+    res.status(204).end();
+  });
 }
 
 function memberId(req: Request) {
@@ -223,9 +245,58 @@ function memberId(req: Request) {
 }
 
 export async function removeMember(req: Request, res: Response) {
-  const community = await requireCommunityRole(req, "admin");
-  await removeMembership(community, memberId(req), req.userId!);
-  res.status(204).end();
+  const initial = await findBySlug(req.params.slug);
+  await locked([groupScope(initial._id), groupUserScope(initial._id, memberId(req))], async () => {
+    await removeMembership(await requireCommunityRole(req, "admin"), memberId(req), req.userId!);
+    res.status(204).end();
+  });
+}
+
+async function banPermission(community: CommunityRow, user: string) {
+  await requireCommunityInteraction(user, community._id);
+  const { role } = await communityMembership(community, user);
+  if (!meetsCommunityRole(role, communityPermissions(community).manageBans ?? "owner")) throw forbidden("Insufficient community permissions");
+  return role;
+}
+export async function listBans(req: Request, res: Response) {
+  const community = await findBySlug(req.params.slug);
+  await banPermission(community, req.userId!);
+  const after = typeof req.query.after === "string" ? req.query.after : undefined;
+  const rows = await CommunityBan.find({ community: community._id, ...activeBan(), ...(after ? { _id: { $gt: after } } : {}) }).sort({ _id: 1 }).limit(51).lean();
+  const bans = rows.slice(0, 50);
+  const users = await User.find({ _id: { $in: bans.map(b => b.user) } }).select("username displayName avatarUrl").lean();
+  const byId = new Map(users.map(u => [String(u._id), u]));
+  const items = bans.flatMap(b => {
+    const u = byId.get(String(b.user));
+    return u ? [{ user: { id: String(u._id), username: u.username, displayName: u.displayName, avatarUrl: u.avatarUrl }, reason: b.reason, until: b.until?.toISOString() ?? null }] : [];
+  });
+  res.json({ items, nextCursor: rows.length > 50 ? bans.at(-1)!._id : null });
+}
+export async function changeBan(req: Request, res: Response) {
+  const initial = await findBySlug(req.params.slug);
+  const actor = req.userId!;
+  const user = memberId(req);
+  await locked([groupScope(initial._id), groupUserScope(initial._id, user)], async () => {
+    const community = await findBySlug(req.params.slug);
+    const role = await banPermission(community, actor);
+    if (community.creator.equals(user) || user === actor) throw forbidden("Нельзя заблокировать владельца группы или себя");
+    const { role: targetRole } = await communityMembership(community, user);
+    if (role !== "owner" && targetRole && targetRole !== "member") throw forbidden("Только владелец может заблокировать управляющего");
+    const _id = blockId(community._id, user);
+    if (req.method === "DELETE") {
+      if (await CommunityBan.exists({ _id, pendingRemoval: true })) await removeMembership(community, user, actor);
+      await CommunityBan.deleteOne({ _id });
+    } else {
+      if (!await User.exists({ _id: user })) throw notFound("User not found");
+      const until = req.body.until ? new Date(req.body.until) : null;
+      if (until && until.getTime() <= Date.now()) throw badRequest("Срок бана должен быть в будущем");
+      await CommunityBan.updateOne({ _id }, { $set: { community: community._id, user, actor, until, reason: req.body.reason ?? "", pendingRemoval: true } }, { upsert: true });
+      await removeMembership(community, user, actor);
+      await CommunityBan.updateOne({ _id }, { $unset: { pendingRemoval: 1 } });
+    }
+    await emitToUsers([user], "interaction:changed", {});
+    res.status(204).end();
+  });
 }
 
 interface ListedMember {
@@ -238,7 +309,12 @@ function presentMember(user: ListedMember["user"], role: CommunityRole): Communi
 }
 
 async function listMembers(req: Request, res: Response, managers: boolean, publicTeam = false) {
-  const community = publicTeam ? await findBySlug(req.params.slug) : await requireCommunityRole(req, "admin");
+  const community = await findBySlug(req.params.slug);
+  if (!publicTeam) {
+    await requireCommunityInteraction(req.userId!, community._id);
+    const { role } = await communityMembership(community, req.userId!);
+    if (!meetsCommunityRole(role, "admin") && !meetsCommunityRole(role, communityPermissions(community).manageBans ?? "owner")) throw forbidden("Insufficient community permissions");
+  }
   const { q, cursor } = res.locals.query as { q?: string; cursor?: string };
   const ids = Object.keys(community.managers ?? {});
   const idFilter: { $gt?: Types.ObjectId; $in?: Types.ObjectId[]; $nin?: Types.ObjectId[] } = {};
@@ -312,43 +388,49 @@ async function targetMembership(community: CommunityRow, userId: string) {
 }
 
 export async function updateMemberRole(req: Request, res: Response) {
-  const community = await requireCommunityRole(req, "owner");
-  const userId = memberId(req);
-  const membership = await targetMembership(community, userId);
-  const { role } = req.body as { role: Exclude<CommunityRole, "owner"> };
-  const path = `managers.${membership._id}`;
-  await changeAccess(community, role === "member"
-    ? { $unset: { [path]: "", [`managerNotes.${userId}`]: "" }, $pull: { hiddenTeam: new Types.ObjectId(userId) } }
-    : { $set: { [path]: role } });
-  res.status(204).end();
+  const initial = await findBySlug(req.params.slug);
+  await locked([groupScope(initial._id), groupUserScope(initial._id, memberId(req))], async () => {
+    const community = await requireCommunityRole(req, "owner");
+    const userId = memberId(req);
+    const membership = await targetMembership(community, userId);
+    const { role } = req.body as { role: Exclude<CommunityRole, "owner"> };
+    const path = `managers.${membership._id}`;
+    await changeAccess(community, role === "member"
+      ? { $unset: { [path]: "", [`managerNotes.${userId}`]: "" }, $pull: { hiddenTeam: new Types.ObjectId(userId) } }
+      : { $set: { [path]: role } });
+    res.status(204).end();
+  });
 }
 
 export async function transfer(req: Request, res: Response) {
-  const community = await requireCommunityRole(req, "owner");
-  const { userId, confirmation } = req.body as { userId: string; confirmation: string };
-  if (confirmation !== community.slug) throw badRequest("Enter the community address to confirm");
-  const target = await targetMembership(community, userId);
-  const user = await User.findById(userId).select("banned accountRestriction emailVerified").lean();
-  if (!user || accountRestriction(user) || (env.REQUIRE_VERIFIED_EMAIL && !user.emailVerified)) {
-    throw badRequest("Choose an active community member");
-  }
+  const initial = await findBySlug(req.params.slug);
+  await locked([groupScope(initial._id)], async () => {
+    const community = await requireCommunityRole(req, "owner");
+    const { userId, confirmation } = req.body as { userId: string; confirmation: string };
+    if (confirmation !== community.slug) throw badRequest("Enter the community address to confirm");
+    const target = await targetMembership(community, userId);
+    const user = await User.findById(userId).select("banned accountRestriction emailVerified").lean();
+    if (!user || accountRestriction(user) || (env.REQUIRE_VERIFIED_EMAIL && !user.emailVerified)) {
+      throw badRequest("Choose an active community member");
+    }
 
-  // Ensure the outgoing owner has a regular membership before the atomic handover.
-  // Legacy owner rows are valid memberships; only Community.creator grants ownership.
-  try {
-    await Membership.updateOne(
-      { community: community._id, user: community.creator },
-      { $setOnInsert: { role: "member" } },
-      { upsert: true },
-    );
-  } catch (err) {
-    if (!isDuplicate(err)) throw err;
-  }
-  await changeAccess(community, {
-    $set: { creator: userId },
-    $unset: { [`managers.${target._id}`]: "", [`managerNotes.${community.creator}`]: "" },
+    // Ensure the outgoing owner has a regular membership before the atomic handover.
+    // Legacy owner rows are valid memberships; only Community.creator grants ownership.
+    try {
+      await Membership.updateOne(
+        { community: community._id, user: community.creator },
+        { $setOnInsert: { role: "member" } },
+        { upsert: true },
+      );
+    } catch (err) {
+      if (!isDuplicate(err)) throw err;
+    }
+    await changeAccess(community, {
+      $set: { creator: userId },
+      $unset: { [`managers.${target._id}`]: "", [`managerNotes.${community.creator}`]: "" },
+    });
+    res.json(toCommunityDTO(community, "member"));
   });
-  res.json(toCommunityDTO(community, "member"));
 }
 
 export async function posts(req: Request, res: Response) {

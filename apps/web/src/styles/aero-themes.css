@@ -9,6 +9,7 @@ html:has(.aero-home) {
   --aero-chosen-primary: initial;
   --aero-chosen-accent: initial;
   --aero-chosen-accent-ink: initial;
+  --aero-chosen-accent-glow: initial;
   --aero-wallpaper: initial;
   --aero-color-highlight-positive: var(--aero-chosen-accent, #bfec67);
   --gold: var(--aero-color-highlight-positive);

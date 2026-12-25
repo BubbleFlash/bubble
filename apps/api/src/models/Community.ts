@@ -23,6 +23,7 @@ const communitySchema = new Schema(
       publish: { type: String, enum: communityRoleSchema.options },
       managePosts: { type: String, enum: communityRoleSchema.options },
       editAppearance: { type: String, enum: communityRoleSchema.options },
+      manageBans: { type: String, enum: ["editor", "admin", "owner"] },
     },
     accessVersion: Number,
     departingMemberships: { type: [Schema.Types.ObjectId], default: undefined },

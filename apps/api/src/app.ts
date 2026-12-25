@@ -174,8 +174,9 @@ export function createApp() {
   app.use("/api/admin/site-team", express.json({ limit: "1536kb" }));
   // A post can contain 20,000 characters, including JSON-escaped Unicode.
   const postJson = express.json({ limit: "160kb" });
-  app.post(["/api/posts", "/api/posts/reposts"], postJson);
+  app.post(["/api/posts", "/api/posts/poll", "/api/posts/reposts"], postJson);
   app.patch("/api/posts/:id", postJson);
+  app.post(["/api/messages/:id", "/api/messages/:id/poll", "/api/messages/with/:username", "/api/messages/with/:username/poll"], express.json({ limit: "32kb" }));
   app.patch("/api/users/me", express.json({ limit: "512kb" }));
   app.use(express.json({ limit: "10kb" }));
   app.use(cookieParser());

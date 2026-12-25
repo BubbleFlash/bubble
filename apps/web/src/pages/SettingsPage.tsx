@@ -15,6 +15,7 @@ import type {
 import FriendsPrivacySettings from "../components/FriendsPrivacySettings";
 import ProfileAppearancePrivacy from "../components/ProfileAppearancePrivacy";
 import MusicPrivacySettings from "../components/MusicPrivacySettings";
+import BlockedUsersSettings from "../components/BlockedUsersSettings";
 import MutedUsersSettings from "../components/MutedUsersSettings";
 import UnsavedAppearanceDialog from "../components/UnsavedAppearanceDialog";
 import NotificationSettings from "../components/NotificationSettings";
@@ -140,6 +141,7 @@ function SettingsSections({ user, onWallpaperPreview, onOpacityPreview }: { user
               <FriendsPrivacySettings username={user.username} />
               <MusicPrivacySettings userId={user.id} />
               <MutedUsersSettings />
+              <BlockedUsersSettings />
             </>
           )}
           {id === "notifications" && tab === id && (

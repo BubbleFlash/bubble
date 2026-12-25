@@ -1,3 +1,4 @@
+import PollCard from "./PollCard";
 import BadgeIcon from "./BadgeIcon";
 import { displayNameOf } from "@commune/shared";
 import { pluralRu } from "../lib/plural";
@@ -5,7 +6,7 @@ import { memo, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { api } from "../lib/api";
+import { api, showInteractionDenial } from "../lib/api";
 import type { PostDTO } from "@commune/shared";
 import { useAuth } from "../store/auth";
 import { useDeletePost, useFeedPin, useModeratePost } from "../hooks/usePosts";
@@ -165,6 +166,7 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
           {(post.imageUrls?.length || post.imageUrl) && <PostImages images={post.imageUrls?.length ? post.imageUrls : [post.imageUrl!]} adult={post.adult} dimensions={post.imageDimensions} retained={retained} alt={`Изображение пользователя ${displayNameOf(post.author)}`} />}
           {post.musicAttachments?.length > 0 && <MusicAttachments attachments={post.musicAttachments} source={`post:${post.id}`} />}
         </>}
+        {post.poll && <PollCard poll={post.poll} target={{ kind: "post", id: post.id }} denial={post.interactionDenied} />}
         {post.repost && <RepostCard preview={post.repost} source={`post-repost:${post.id}`} />}
         {post.community && post.author.id && <p className="muted community-post-author">
           <Link to={`/u/${post.author.username}`}>{displayNameOf(post.author)}<BadgeIcon badge={post.author.nicknameBadge} /></Link>
@@ -173,7 +175,7 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
         <div className="post-actions">
           <button
             className={`btn btn-ghost post-like${like.reaction.likedByMe ? " liked" : ""}`}
-            onClick={like.toggle}
+            onClick={() => post.interactionDenied ? showInteractionDenial(post.interactionDenied) : like.toggle()}
             disabled={post.likePostId === null}
             aria-label={post.likePostId === null ? "Исходная публикация недоступна" : `Нравится · ${like.reaction.likeCount}`}
             aria-pressed={like.reaction.likedByMe}
@@ -190,7 +192,7 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
             <Icon name="comment" size={19} />
             <span>{post.commentCount}</span>
           </Link>}
-          <RepostButton source={{ post: post.id }} count={post.repostCount ?? 0} />
+          <RepostButton source={{ post: post.id }} count={post.repostCount ?? 0} denial={post.interactionDenied} />
           {canEdit && !showEditor && <button type="button" className="btn btn-ghost" aria-label="Редактировать запись" title="Редактировать запись" onClick={() => { if (retained) retained.editor = {}; setEditing(true); }}><Icon name="pencil" size={18} /></button>}
         </div>
         {del.error && <p className="error" role="alert">{del.error.message}</p>}

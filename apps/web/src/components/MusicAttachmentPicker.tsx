@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import type { MusicTrackDTO } from "@commune/shared";
+import type { MusicTrackDTO, MusicUploadJob } from "@commune/shared";
 import { api, withQuery } from "../lib/api";
 import { useAuth } from "../store/auth";
 import MusicTrackList from "./MusicTrackList";
+import MusicUploadDialog, { MusicProcessingCard } from "./MusicUploadDialog";
+import { useMusicUploads } from "../hooks/useMusicUploads";
 import { useMusicPlayer } from "../store/music";
 
 export default function MusicAttachmentPicker({
@@ -12,11 +14,13 @@ export default function MusicAttachmentPicker({
   onChange,
   onClose,
   maxSelection = 10,
+  allowUpload = false,
 }: {
   selected: MusicTrackDTO[];
   onChange: (tracks: MusicTrackDTO[]) => void;
   onClose: () => void;
   maxSelection?: number;
+  allowUpload?: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
@@ -29,14 +33,18 @@ export default function MusicAttachmentPicker({
   const [scope, setScope] = useState<"all" | "mine">("mine");
   const [search, setSearch] = useState("");
   const { user } = useAuth();
+  const [upload, setUpload] = useState<{ retry?: MusicUploadJob; userId: string }>();
+  const startUpload = (retry?: MusicUploadJob) => { if (user) setUpload({ retry, userId: user.id }); };
+  const uploadsQuery = useMusicUploads(user?.id, allowUpload && scope === "mine");
+  const uploads = (uploadsQuery.data ?? []).filter(job => scope === "mine" && (!search.trim() || `${job.title} ${job.artist}`.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())));
   const { track: playingTrack } = useMusicPlayer();
   const query = useInfiniteQuery({
     queryKey: ["music-picker", user?.id, scope, search],
     gcTime: 0,
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) =>
+    queryFn: ({ pageParam, signal }) =>
       api<{ tracks: MusicTrackDTO[]; nextCursor: string | null }>(
-        withQuery("/music/picker", { scope, q: search.trim() || undefined, cursor: pageParam }),
+        withQuery("/music/picker", { scope, q: search.trim() || undefined, cursor: pageParam }), { signal },
       ),
     getNextPageParam: (page) => page.nextCursor ?? undefined,
   });
@@ -93,15 +101,18 @@ export default function MusicAttachmentPicker({
         <span className="aero-window-controls music-player__window-controls"><span className="aero-window-control aero-window-close"><button type="button" className="music-player__close" aria-label="Закрыть" title="Закрыть" onClick={closePicker}><i className="aero-control-close" aria-hidden="true" /></button></span></span>
       </header>
       <div className="music-attachment-picker__body">
-        <input
-          className="aero-input music-attachment-picker__search"
-          type="search"
-          aria-label="Поиск музыки"
-          placeholder="Название или исполнитель"
-          value={search}
-          maxLength={100}
-          onChange={(event) => setSearch(event.target.value)}
-        />
+        <div className="music-attachment-picker__toolbar">
+          <input
+            className="aero-input music-attachment-picker__search"
+            type="search"
+            aria-label="Поиск музыки"
+            placeholder="Название или исполнитель"
+            value={search}
+            maxLength={100}
+            onChange={(event) => setSearch(event.target.value)}
+          />
+          {allowUpload && <button className="aero-button" type="button" aria-haspopup="dialog" disabled={!user} onClick={() => startUpload()}>Загрузить музыку</button>}
+        </div>
         <div className="tabs feed-tabs music-picker-tabs" role="group" aria-label="Источник музыки">
           <button
             type="button"
@@ -131,7 +142,9 @@ export default function MusicAttachmentPicker({
             </button>
           </p>
         )}
-        {query.isSuccess && !tracks.length && <p>Ничего не найдено.</p>}
+        {allowUpload && scope === "mine" && uploads.map(job => <MusicProcessingCard key={job.id} job={job} retry={startUpload} />)}
+        {allowUpload && scope === "mine" && uploadsQuery.isError && <p role="alert" className="aero-error">Не удалось получить статус загрузок. <button type="button" className="link-btn" onClick={() => void uploadsQuery.refetch()}>Проверить снова</button></p>}
+        {query.isSuccess && !tracks.length && (!allowUpload || !uploads.length) && <p>Ничего не найдено.</p>}
         <div className="music-attachment-picker__list">
           <MusicTrackList tracks={tracks} source={`picker:${user?.id}:${scope}`} selection={{ selected, onChange, max: maxSelection }} />
         </div>
@@ -151,6 +164,11 @@ export default function MusicAttachmentPicker({
         </button>
       </div>
     </dialog>
+    {allowUpload && upload && upload.userId === user?.id && <MusicUploadDialog retry={upload.retry} onClose={() => setUpload(undefined)} onUploaded={() => {
+      setScope("mine");
+      setSearch("");
+      setUpload(undefined);
+    }} />}
     </>, portalTarget,
   );
 }

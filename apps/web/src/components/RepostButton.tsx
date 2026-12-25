@@ -1,11 +1,12 @@
 import { useRef, useState } from "react";
-import type { RepostSource } from "@commune/shared";
+import type { InteractionDenial, RepostSource } from "@commune/shared";
+import { showInteractionDenial } from "../lib/api";
 import { useAuth } from "../store/auth";
 import { pluralRu } from "../lib/plural";
 import Icon from "./Icon";
 import RepostDialog from "./RepostDialog";
 
-export default function RepostButton({ source, count }: { source: RepostSource; count?: number }) {
+export default function RepostButton({ source, count, denial }: { source: RepostSource; count?: number; denial?: InteractionDenial }) {
   const { user } = useAuth();
   const [open, setOpen] = useState(false);
   const [success, setSuccess] = useState("");
@@ -28,7 +29,7 @@ export default function RepostButton({ source, count }: { source: RepostSource; 
         aria-label={label}
         aria-haspopup="dialog"
         title={count === undefined ? label : "Поделиться записью"}
-        onClick={() => { setSuccess(""); setOpen(true); }}
+        onClick={() => { if (denial) { showInteractionDenial(denial); return; } setSuccess(""); setOpen(true); }}
       >
         <Icon name="repost" size={count === undefined ? 15 : 19} />
         {count !== undefined && <span>{count}</span>}
