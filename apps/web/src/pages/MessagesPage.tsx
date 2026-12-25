@@ -879,13 +879,26 @@ function Thread({ id }: { id: string }) {
               }}
             >
               <div className={`bubble${m.hasRepost || m.musicAttachments?.length || m.imageIds?.length || splitLinks(m.text).some((part) => part.href) ? " bubble--music" : ""}`}
-                onContextMenu={(event) => {
-                  if (!canOpenMenu) return;
-                  event.preventDefault();
-                  cancelLongPress();
-                  const rect = event.currentTarget.getBoundingClientRect();
-                  setMessageMenu({ message: m, x: event.clientX || rect.right, y: event.clientY || rect.top });
-                }}
+               onContextMenu={(event) => {
+  if (!canOpenMenu) return;
+
+  const target = event.target as HTMLElement | null;
+  const isImage = Boolean(target?.closest("img"));
+  const viewerOpen = Boolean(
+    target?.closest('[data-media-viewer="true"], .media-viewer, .lightbox')
+  );
+
+  if (viewerOpen && isImage) return;
+
+  event.preventDefault();
+  cancelLongPress();
+  const rect = event.currentTarget.getBoundingClientRect();
+  setMessageMenu({
+    message: m,
+    x: event.clientX || rect.right,
+    y: event.clientY || rect.top,
+  });
+}}
                 onPointerDown={(event) => {
                   if (!canOpenMenu || event.pointerType !== "touch" || !event.isPrimary) return;
                   cancelLongPress();
