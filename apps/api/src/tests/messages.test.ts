@@ -204,8 +204,9 @@ describe("message routes", () => {
         _id: convoId,
         participants: [ME, OTHER],
         lastMessageAt: new Date(),
-        unread: { [ME]: 2 },
+        unread: { [ME]: 2, [OTHER.toString()]: 1 },
       })) as never);
+    vi.spyOn(User, "findById").mockImplementation((() => ({ select: () => leanOf({ _id: OTHER, username: "sam", banned: false }) })) as never);
     const base = Date.parse("2026-10-26T10:00:00Z");
     const rows = [3, 2, 1].map((i) => ({
       _id: oid(),
@@ -221,6 +222,7 @@ describe("message routes", () => {
 
     const res = await request(app).get(`/api/messages/${convoId}?limit=2`).set(auth);
     expect(res.status).toBe(200);
+    expect(res.body.conversation.unreadByOther).toBe(1);
     expect(res.body.items.map((m: { text: string }) => m.text)).toEqual(["m2", "m3"]);
     expect(res.body.nextCursor).toBe(`${new Date(base + 2000).toISOString()}~${rows[1]!._id}`);
     // reading the latest page clears the unread counter

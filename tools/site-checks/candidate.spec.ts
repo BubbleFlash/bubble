@@ -863,6 +863,44 @@ test("306 group header keeps the title readable with three actions and larger te
   }
 });
 
+test("profile header fits a narrow screen without shrinking the avatar", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const badges = Array.from({ length: 7 }, (_, index) => ({ id: `badge-${index}`, caption: `Значок ${index}` }));
+  const profile = { ...viewer, username: "qa_junior_fe7ac4", displayName: "QA Junior Moderator", badges, nicknameBadge: badges[0], hiddenBadgeIds: [], followedByMe: false, followsMe: false, banned: false };
+  await page.route(`**/api/users/${profile.username}`, route => route.fulfill({ json: profile }));
+  await page.route(`**/api/users/${profile.username}/posts*`, route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/users/author", route => route.fulfill({ json: { ...profile, id: "author", username: "author", badges: [], nicknameBadge: undefined } }));
+  await page.route("**/api/users/author/posts*", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  for (const width of [320, 390, 600]) {
+    await page.setViewportSize({ width, height: 850 });
+    await page.goto(`${origin}/u/${profile.username}`);
+    const header = page.locator(".user-profile .profile-top");
+    const title = header.getByRole("heading", { level: 1 });
+    const avatar = header.locator(".avatar");
+    const edit = header.getByRole("button", { name: "Редактировать профиль" });
+    await expect(title).toBeVisible();
+    await expect(edit).toBeVisible();
+    expect((await avatar.boundingBox())!.width).toBe(72);
+    expect((await avatar.boundingBox())!.height).toBe(72);
+    const identity = header.locator(".profile-id");
+    const bounds = (await identity.boundingBox())!;
+    const editBounds = (await edit.boundingBox())!;
+    expect(editBounds.y).toBeGreaterThanOrEqual(bounds.y + bounds.height - 1);
+    expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(100);
+    expect(await header.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    await edit.click();
+    await expect(header.getByRole("textbox", { name: "Отображаемый ник" })).toBeVisible();
+    expect((await avatar.boundingBox())!.width).toBe(72);
+    await page.goto(`${origin}/u/author`);
+    const actions = header.locator(".row .profile-action");
+    await expect(actions).toHaveCount(3);
+    expect((await avatar.boundingBox())!.width).toBe(72);
+    expect((await actions.first().boundingBox())!.y).toBeGreaterThanOrEqual((await identity.boundingBox())!.y + (await identity.boundingBox())!.height - 1);
+    expect(await header.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  }
+});
+
 test("321 group header has compact spacing when its description is empty", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -2483,6 +2521,202 @@ test("message composer is focused on opening a conversation and after sending", 
   await expect(page).toHaveURL(`${origin}/messages/new-thread`);
   await expect(field).toHaveValue("");
   await expect(field).toBeFocused();
+});
+
+test("155 message image viewer allows the native context menu", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const conversation = { id: "photo-thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 0, seenByOther: true };
+  const message = { id: "photo-message", conversationId: conversation.id, senderId: conversation.other.id, text: "Фото", createdAt, imageIds: ["photo-id"] };
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  await page.route(/\/api\/messages\/photo-thread(?:\?.*)?$/, route => route.fulfill({ json: { conversation, items: [message], nextCursor: null } }));
+  await page.route("**/api/messages/photo-thread/read", route => route.fulfill({ status: 204 }));
+  await page.route("**/api/messages/images/photo-id", route => route.fulfill({ json: { url: "/message-photo.svg" } }));
+  await page.route("**/message-photo.svg", route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="720" height="480"><rect width="100%" height="100%" fill="teal"/></svg>',
+  }));
+  await page.goto(`${origin}/messages/${conversation.id}`);
+
+  const thumbnail = page.getByRole("button", { name: "Открыть изображение 1 из 1" });
+  const menu = page.locator(".message-context-menu");
+  await thumbnail.click({ button: "right" });
+  await expect(menu.getByRole("menuitem", { name: "Ответить" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Переслать" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+
+  await thumbnail.click();
+  const viewerDialog = page.getByRole("dialog", { name: "Просмотр изображения" });
+  const image = viewerDialog.locator("img");
+  await expect(viewerDialog).toBeVisible();
+  await expect(image).toHaveJSProperty("naturalWidth", 720);
+  for (const originalSize of [false, true]) {
+    if (originalSize) await viewerDialog.getByRole("button", { name: "Исходный размер" }).click();
+    await image.evaluate(element => {
+      element.removeAttribute("data-contextmenu-prevented");
+      element.addEventListener("contextmenu", event => {
+        setTimeout(() => element.setAttribute("data-contextmenu-prevented", String(event.defaultPrevented)), 0);
+      }, { once: true });
+    });
+    await image.click({ button: "right" });
+    await expect(image).toHaveAttribute("data-contextmenu-prevented", "false");
+    await expect(menu).toHaveCount(0);
+  }
+  await page.mouse.click(2, 2, { button: "right" });
+  await expect(viewerDialog).toBeVisible();
+  await expect(menu).toHaveCount(0);
+  await viewerDialog.getByRole("button", { name: "Вместить", exact: true }).press("Shift+F10");
+  await expect(menu).toHaveCount(0);
+  await image.dispatchEvent("pointerdown", { pointerType: "touch", pointerId: 1, isPrimary: true, button: 0 });
+  await page.waitForTimeout(600);
+  await image.dispatchEvent("pointerup", { pointerType: "touch", pointerId: 1, isPrimary: true, button: 0 });
+  await expect(menu).toHaveCount(0);
+  await viewerDialog.getByRole("button", { name: "Закрыть просмотр" }).click();
+  await expect(viewerDialog).toBeHidden();
+  await thumbnail.click({ button: "right" });
+  await expect(menu.getByRole("menuitem", { name: "Ответить" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Переслать" })).toBeVisible();
+});
+
+test("155 forwarded sender opens the public profile and chat placeholder stays on one line", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.setViewportSize({ width: 320, height: 640 });
+  const conversation = { id: "forward-thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 0, seenByOther: true };
+  const userId = "a1b2c3d4e5f6789012345678";
+  const username = "qa_junior_fe7ac4";
+  const items = [
+    { id: "forwarded", conversationId: conversation.id, senderId: viewer.id, text: "Пересланное сообщение", createdAt, forwardedFrom: { userId, username } },
+    { id: "legacy-forwarded", conversationId: conversation.id, senderId: viewer.id, text: "Старое сообщение", createdAt },
+  ];
+  await page.addInitScript(nick => localStorage.setItem("bubble_forward_map_forward-thread", JSON.stringify({ "legacy-forwarded": `Тест (@${nick})` })), username);
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  await page.route("**/api/messages/forward-thread", route => route.fulfill({ json: { conversation, items, nextCursor: null } }));
+  await page.route("**/api/messages/forward-thread/read", route => route.fulfill({ status: 204 }));
+  await page.route(`**/api/users/${username}`, route => route.fulfill({ json: { ...viewer, id: userId, username, displayName: "Проверяемый пользователь" } }));
+  await page.route(`**/api/users/${username}/posts*`, route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.goto(`${origin}/messages/forward-thread`);
+  const field = page.getByRole("textbox", { name: "Сообщение", exact: true });
+  await expect(field).toBeVisible();
+  expect(await field.evaluate(element => ({ whiteSpace: getComputedStyle(element).whiteSpace, textOverflow: getComputedStyle(element).textOverflow }))).toEqual({ whiteSpace: "nowrap", textOverflow: "ellipsis" });
+  const links = page.getByRole("link", { name: `Переслано от ${username}` });
+  await expect(links).toHaveCount(2);
+  await expect(links.first()).toHaveAttribute("href", `/u/${username}`);
+  await expect(links.last()).toHaveAttribute("href", `/u/${username}`);
+  await links.first().click();
+  await expect(page).toHaveURL(`${origin}/u/${username}`);
+  await expect(page.getByText("Проверяемый пользователь", { exact: true }).first()).toBeVisible();
+});
+
+test("155 forwarding keeps a received photo and the quoted comment", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const author = posts[0]!.author;
+  const conversation = { id: "thread", other: author, lastMessage: null, lastMessageAt: createdAt, unread: 0 };
+  const item = {
+    id: "original", conversationId: "thread", senderId: author.id, text: "", createdAt,
+    imageIds: ["photo"], hasRepost: true,
+    repost: { kind: "comment", author, createdAt, content: "Comment", postId: "post", commentId: "quoted" },
+  };
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  await page.route(/\/api\/messages\/thread(?:\?.*)?$/, route => route.fulfill({ json:
+    route.request().method() === "POST" ? { ...item, id: "copy" } : { conversation, items: [item], nextCursor: null },
+  }));
+  await page.route("**/api/messages/thread/read", route => route.fulfill({ status: 204 }));
+  await page.goto(origin + "/messages/thread");
+  await page.locator("#message-original .bubble-menu-button").click();
+  await page.getByRole("menuitem", { name: "Переслать" }).click();
+  const request = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/api/messages/thread"));
+  await page.locator(".chat-forward-modal__list button").first().click();
+  expect((await request).postDataJSON()).toMatchObject({
+    forwardMessageId: "original", imageIds: ["photo"], repost: { post: "post", comment: "quoted" },
+  });
+});
+
+test("155 message action button opens the same menu as right click", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const conversation = { id: "menu-thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 0, seenByOther: false, unreadByOther: 1 };
+  const base = { conversationId: conversation.id, createdAt };
+  const items = [
+    { ...base, id: "incoming", senderId: conversation.other.id, text: "Привет" },
+    { ...base, id: "outgoing", senderId: viewer.id, text: "Длинное сообщение ".repeat(12) },
+    { ...base, id: "poll", senderId: viewer.id, text: "", poll: {
+      question: "Что выбрать?", options: [{ text: "Чай", votes: 0, percent: 0 }, { text: "Кофе", votes: 0, percent: 0 }],
+      totalVotes: 0, myVote: null, resultsVisibility: "afterVote", resultsVisible: true,
+    } },
+  ];
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  await page.route(/\/api\/messages\/menu-thread(?:\?.*)?$/, route => route.fulfill({ json: { conversation, items, nextCursor: null } }));
+  await page.route("**/api/messages/menu-thread/read", route => route.fulfill({ status: 204 }));
+  await page.goto(`${origin}/messages/${conversation.id}`);
+
+  const menu = page.locator(".message-context-menu");
+  const incoming = page.locator("#message-incoming");
+  const outgoing = page.locator("#message-outgoing");
+  const poll = page.locator("#message-poll");
+  await expect(outgoing.getByRole("img", { name: "Прочитано" })).toBeVisible();
+  await expect(poll.getByRole("img", { name: "Отправлено" })).toBeVisible();
+  await expect(incoming.locator(".bubble-time")).toHaveText(/\d+ .+, \d{2}:\d{2}/);
+  const action = (row: Locator) => row.getByRole("button", { name: "Действия с сообщением", exact: true });
+  const openActions = async (row: Locator) => {
+    const button = action(row);
+    if (page.viewportSize()!.width <= 600) await button.tap();
+    else await button.click();
+  };
+  await expect(page.getByRole("button", { name: "Действия с сообщением", exact: true })).toHaveCount(3);
+  for (const row of [incoming, outgoing, poll]) {
+    const button = action(row);
+    await expect(button).toBeVisible();
+    const bubble = row.locator(".bubble");
+    expect(await bubble.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      const trigger = element.querySelector(".bubble-menu-button")!.getBoundingClientRect();
+      const padding = parseFloat(getComputedStyle(element).paddingRight);
+      return trigger.top >= bounds.top && trigger.top - bounds.top <= 6 &&
+        trigger.right <= bounds.right && bounds.right - trigger.right <= 6 &&
+        bounds.right - padding <= trigger.left;
+    })).toBe(true);
+  }
+
+  const incomingActions = ["Ответить", "Переслать"];
+  const ownActions = [...incomingActions, "Редактировать", "Удалить"];
+  if (page.viewportSize()!.width > 600) {
+    await incoming.getByText("Привет", { exact: true }).click({ button: "right" });
+    await expect(menu.getByRole("menuitem")).toHaveText(incomingActions);
+    await page.keyboard.press("Escape");
+  }
+  await openActions(incoming);
+  await expect(menu.getByRole("menuitem")).toHaveText(incomingActions);
+  const menuBounds = (await menu.boundingBox())!;
+  const triggerBounds = (await action(incoming).boundingBox())!;
+  expect(Math.abs(menuBounds.x + menuBounds.width - Math.max(triggerBounds.x + triggerBounds.width, 8 + menuBounds.width))).toBeLessThan(2);
+  await expect(action(incoming)).toHaveAttribute("aria-expanded", "true");
+  await openActions(incoming);
+  await expect(menu).toHaveCount(0);
+  await expect(action(incoming)).toHaveAttribute("aria-expanded", "false");
+
+  await openActions(incoming);
+  await menu.getByRole("menuitem", { name: "Ответить" }).click();
+  await expect(page.locator(".chat-reply-bar")).toContainText("Привет");
+  await page.getByRole("button", { name: "Отменить ответ" }).click();
+  await openActions(incoming);
+  await menu.getByRole("menuitem", { name: "Переслать" }).click();
+  const forward = page.getByRole("dialog", { name: "Переслать сообщение" });
+  await expect(forward).toBeVisible();
+  await forward.getByRole("button", { name: "Закрыть", exact: true }).click();
+
+  await openActions(outgoing);
+  await expect(menu.getByRole("menuitem")).toHaveText(ownActions);
+  await openActions(poll);
+  await expect(menu.getByRole("menuitem")).toHaveText(["Ответить", "Редактировать", "Удалить"]);
+  await expect(action(outgoing)).toHaveAttribute("aria-expanded", "false");
+  await openActions(outgoing);
+  await menu.getByRole("menuitem", { name: "Редактировать" }).click();
+  await expect(outgoing.getByRole("textbox", { name: "Текст сообщения" })).toBeVisible();
+  await expect(action(outgoing)).toHaveCount(0);
+  await outgoing.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(action(outgoing)).toBeVisible();
 });
 
 test("74 conversation mute persists, expires and reports failed changes", async ({ page }) => {
@@ -4191,6 +4425,44 @@ test("notification navigation resets scroll and preserves comment links and comm
   await page.getByRole("link", { name: /Вернуться в сообщество/ }).click();
   await expect(page).toHaveURL(/\/c\/group$/);
   await expect.poll(async () => Math.abs(await cardTop() - savedTop)).toBeLessThanOrEqual(5);
+});
+
+test("narrow settings tabs and notification text fit without splitting words", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.goto(origin + "/settings");
+  const tabs = page.locator(".settings-tabs .tab");
+  await expect(tabs).toHaveCount(4);
+  for (const width of [320, 360, 390, 460, 461, 600]) {
+    await page.setViewportSize({ width, height: 640 });
+    expect(await tabs.evaluateAll(nodes => nodes.every(node => {
+      const label = Array.from(node.children).find(child => child.getBoundingClientRect().width > 0)!;
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const bounds = node.getBoundingClientRect();
+      const bar = node.parentElement!.getBoundingClientRect();
+      return bounds.top === nodes[0]!.getBoundingClientRect().top &&
+        bounds.left >= bar.left - 1 && bounds.right <= bar.right + 1 &&
+        range.getClientRects().length === 1 && node.scrollWidth <= node.clientWidth;
+    })), String(width)).toBe(true);
+  }
+  await page.setViewportSize({ width: 320, height: 640 });
+  await tabs.last().click();
+  await expect(tabs.last()).toHaveAttribute("aria-selected", "true");
+  const actor = { id: "sender", username: "sender", displayName: "Тест Отправитель" };
+  await page.route("**/api/notifications?**", route => route.fulfill({ json: {
+    items: [{ id: "accepted", type: "follow", actor, friendRequestAccepted: true, read: false, createdAt }], nextCursor: null,
+  } }));
+  await page.goto(origin + "/notifications");
+  const row = page.locator(".notification-list:not(.notification-list-compact) .notification").first();
+  await expect(row).toBeVisible();
+  expect(await row.evaluate(node => {
+    const avatar = node.querySelector(".notification-avatar")!.getBoundingClientRect();
+    const time = node.querySelector("time")!.getBoundingClientRect();
+    const text = node.querySelector(".notification-actor")!.parentElement!.getBoundingClientRect();
+    return time.top < avatar.bottom && time.bottom > avatar.top && time.left > avatar.right &&
+      text.top >= avatar.bottom && text.left <= avatar.left + 1 && text.right >= time.right - 1;
+  })).toBe(true);
 });
 
 test("notification actor and event have independent links and type icons", async ({ page }) => {

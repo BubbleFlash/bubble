@@ -103,31 +103,29 @@
 }
 
 @media (max-width: 650px) {
-  .profile .profile-id:has(.profile-badges) { width: 100%; }
-  .profile-top:has(.profile-badges):has(> .profile-action-wrap) {
-    position: relative;
+  .user-profile .profile-top { flex-wrap: wrap; gap: 8px; }
+  .user-profile .profile-id,
+  .user-profile .profile-id:has(.profile-badges) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    width: 100%;
+    min-width: 0;
+    gap: 6px 8px;
   }
-  .profile-top:has(.profile-badges) > .profile-action-wrap {
-    position: absolute;
-    top: 0;
-    right: 0;
-  }
-  .profile-top:has(.profile-badges) > .profile-action-wrap .profile-action-tooltip {
-    left: auto;
-    right: 0;
-  }
-  .profile-top:has(> .profile-action-wrap) .profile-id:has(.profile-badges) .profile-name-row {
-    padding-right: 50px;
-    min-height: 28px;
-  }
-  .profile-top:has(> .profile-action-wrap) .profile-id:has(.profile-badges) .profile-username {
-    display: block;
-    padding-right: 50px;
-  }
-  .profile-id:has(.profile-badges) > :first-child { grid-row: auto; }
-  .profile-id:has(.profile-badges) p { display: block; padding: 0; margin: 0; border: 0; }
+  .user-profile .profile-id > :first-child { grid-row: auto; }
+  .user-profile .profile-name-row { display: flex; }
+  .user-profile .profile-name:has(> .badge-tooltip-anchor) { display: block; }
+  .user-profile .profile-username { display: block; }
+  .user-profile .profile-id p { display: block; padding: 0; margin: 2px 0 0; border: 0; font-size: .8rem; overflow-wrap: anywhere; }
+  .user-profile .profile-top > .row { flex-wrap: wrap; max-width: 100%; }
+  .user-profile .profile-top > .profile-action-wrap .profile-action-tooltip { left: 0; right: auto; }
   .profile-badges { grid-column: 1 / -1; gap: 7px; margin-top: 6px; }
   .profile-badges .badge-icon { width: clamp(20px, 7vw, 28px); height: clamp(20px, 7vw, 28px); }
+}
+@media (max-width: 400px) {
+  .user-profile { padding: 10px 8px; }
+  .user-profile .profile-name { font-size: 1.0625rem; line-height: 1.2; }
+  .user-profile .profile-username, .user-profile .profile-id p { font-size: .75rem; line-height: 1.4; }
 }
 
 .badge-tooltip-anchor {

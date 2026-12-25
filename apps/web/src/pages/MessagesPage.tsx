@@ -25,7 +25,6 @@ import PollEditor, { PollAttachment } from "../components/PollEditor";
 import PollCard from "../components/PollCard";
 import SendButton from "../components/SendButton";
 import PlusBadge from "../components/PlusBadge";
-import { timeAgo } from "../components/PostCard";
 import { api } from "../lib/api";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -51,6 +50,19 @@ const EmojiPicker = lazy(() => import("../components/EmojiPicker"));
 
 function MessageText({ text }: { text: string }) {
   return <LinkedText text={text} hashtags renderText={(value) => <EmojiText text={value} />} />;
+}
+
+function isInsideOpenDialog(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("dialog[open]") !== null;
+}
+
+function messageTime(value: string) {
+  const date = new Date(value);
+  const today = new Date();
+  const time = date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  if (date.toDateString() === today.toDateString()) return time;
+  const day = date.toLocaleDateString("ru-RU", { day: "numeric", month: "short", ...(date.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}) });
+  return `${day}, ${time}`;
 }
 
 function useMuteExpiry(deadline: number) {
@@ -435,7 +447,7 @@ function Composer({
                 }
               }}
               className={text ? "chat-form__text--mirrored" : undefined}
-              placeholder="Сообщение..."
+              placeholder="Сообщение…"
               rows={1}
               maxLength={MESSAGE_MAX_LENGTH}
               aria-label="Сообщение"
@@ -526,6 +538,11 @@ function ForwardDialog({
 
   const handleForward = async (targetConversationId: string) => {
     if (sendingTo) return;
+    const preview = message.repost;
+    if (preview?.kind === "unavailable" || (message.hasRepost && !preview)) {
+      setError("Репост недоступен для пересылки");
+      return;
+    }
     setSendingTo(targetConversationId);
     setError(null);
     try {
@@ -535,6 +552,11 @@ function ForwardDialog({
           text: message.text,
           musicTrackIds: (message.musicAttachments ?? []).map((t) => t.id),
           imageIds: message.imageIds ?? [],
+          forwardMessageId: message.id,
+          repost: preview && {
+            post: preview.postId,
+            ...(preview.kind === "comment" ? { comment: preview.commentId } : {}),
+          },
           clientMessageId: createId(),
           forwardedFrom: buildForwardedFrom(),
         },
@@ -759,7 +781,7 @@ function Thread({ id }: { id: string }) {
   };
   const [hoveredMuteIdx, setHoveredMuteIdx] = useState<number | null>(null);
   const muteMenuRef = useRef<HTMLDivElement>(null);
-  const [messageMenu, setMessageMenu] = useState<{ message: MessageDTO; x: number; y: number }>();
+  const [messageMenu, setMessageMenu] = useState<{ message: MessageDTO; x: number; y: number; alignRight?: boolean }>();
   const longPress = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number }>();
   const longPressOpened = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
@@ -904,7 +926,9 @@ function Thread({ id }: { id: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastMessage?.id, lastFromOther]);
 
-  const lastMineId = [...messages].reverse().find((m) => m.senderId === user?.id)?.id;
+  const sentMessages = messages.filter(m => m.senderId === user?.id && !m.id.startsWith(PENDING_PREFIX));
+  const unreadByOther = latest?.conversation?.unreadByOther ?? (latest?.conversation?.seenByOther ? 0 : sentMessages.length);
+  const readIds = new Set(sentMessages.slice(0, Math.max(0, sentMessages.length - unreadByOther)).map(m => m.id));
 
   const onScroll = () => {
     const el = listRef.current;
@@ -1040,6 +1064,8 @@ function Thread({ id }: { id: string }) {
           const draft = editing?.id === m.id ? editing : undefined;
           const canOpenMenu = !pending && !draft && !denial;
           const replyPreview = resolveMessageReply(m);
+          const hasRichContent = Boolean(m.hasRepost || m.poll || m.musicAttachments?.length || m.imageIds?.length || splitLinks(m.text).some((part) => part.href));
+          const textOnly = Boolean(m.text && !hasRichContent && !replyPreview && !m.forwardedFrom && !draft);
 
           return (
             <div
@@ -1048,22 +1074,23 @@ function Thread({ id }: { id: string }) {
               tabIndex={canOpenMenu ? 0 : -1}
               className={`bubble-row${mine ? " mine" : ""}${pending ? " pending" : ""}`}
               onKeyDown={(event) => {
-                if (!canOpenMenu || !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
+                if (!canOpenMenu || isInsideOpenDialog(event.target) || !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
                 event.preventDefault();
                 const rect = event.currentTarget.getBoundingClientRect();
                 setMessageMenu({ message: m, x: rect.right, y: rect.top });
               }}
             >
-              <div className={`bubble${m.hasRepost || m.poll || m.musicAttachments?.length || m.imageIds?.length || splitLinks(m.text).some((part) => part.href) ? " bubble--music" : ""}`}
+              <div className={`bubble${hasRichContent ? " bubble--music" : ""}${canOpenMenu ? " bubble--with-menu" : ""}${textOnly ? " bubble--text-only" : ""}`}
                 onContextMenu={(event) => {
-                  if (!canOpenMenu) return;
+                  // Dialogs rendered inside the message keep their own context-menu behavior.
+                  if (!canOpenMenu || isInsideOpenDialog(event.target)) return;
                   event.preventDefault();
                   cancelLongPress();
                   const rect = event.currentTarget.getBoundingClientRect();
                   setMessageMenu({ message: m, x: event.clientX || rect.right, y: event.clientY || rect.top });
                 }}
                 onPointerDown={(event) => {
-                  if (!canOpenMenu || event.pointerType !== "touch" || !event.isPrimary) return;
+                  if (!canOpenMenu || isInsideOpenDialog(event.target) || event.pointerType !== "touch" || !event.isPrimary) return;
                   cancelLongPress();
                   longPressOpened.current = false;
                   const { clientX: x, clientY: y } = event;
@@ -1074,6 +1101,29 @@ function Thread({ id }: { id: string }) {
                 onPointerCancel={cancelLongPress}
                 onClickCapture={(event) => { if (longPressOpened.current) { event.preventDefault(); event.stopPropagation(); longPressOpened.current = false; } }}
               >
+                {canOpenMenu && (
+                  <button
+                    type="button"
+                    className="bubble-menu-button"
+                    title="Действия с сообщением"
+                    aria-label="Действия с сообщением"
+                    aria-haspopup="menu"
+                    aria-expanded={messageMenu?.message.id === m.id}
+                    onPointerDown={(event) => {
+                      event.stopPropagation();
+                      cancelLongPress();
+                      longPressOpened.current = false;
+                    }}
+                    onClick={(event) => {
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      setMessageMenu(current => current?.message.id === m.id ? undefined : { message: m, x: rect.right, y: rect.bottom, alignRight: true });
+                    }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
+                      <circle cx="6" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="18" cy="12" r="2" />
+                    </svg>
+                  </button>
+                )}
                 {(() => {
                   const rawCache = localStorage.getItem(`bubble_forward_map_${id}`);
                   const cached = rawCache
@@ -1081,26 +1131,18 @@ function Thread({ id }: { id: string }) {
                     : undefined;
                   const fromObj = m.forwardedFrom ?? (typeof cached === "object" && cached ? cached : undefined);
                   const rawLabel = fromObj?.username ?? (typeof cached === "string" ? cached : "");
-                  const cleanNick = rawLabel
-                    .replace(/\s*\(@[^)]*\)/g, "")
+                  const nickname = rawLabel.match(/\(@([^)]*)\)\s*$/)?.[1] ?? rawLabel;
+                  const cleanNick = nickname
                     .replace(/^@+/, "")
                     .trim();
 
                   if (!cleanNick) return null;
 
-                  const profileTarget =
-                    fromObj && "userId" in fromObj && fromObj.userId
-                      ? fromObj.userId
-                      : cleanNick;
-
                   return (
-                    <button
-                      type="button"
+                    <Link
+                      to={`/u/${encodeURIComponent(cleanNick)}`}
                       className="chat-forwarded-label small"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        window.location.assign(`/u/${encodeURIComponent(profileTarget)}`);
-                      }}
+                      onClick={(e) => e.stopPropagation()}
                       style={{
                         display: "block",
                         background: "none",
@@ -1114,7 +1156,7 @@ function Thread({ id }: { id: string }) {
                       }}
                     >
                       Переслано от {cleanNick}
-                    </button>
+                    </Link>
                   );
                 })()}
                 {replyPreview && <ReplyQuoteBlock reply={replyPreview} onJump={jumpToMessage} inBubble />}
@@ -1139,14 +1181,14 @@ function Thread({ id }: { id: string }) {
                   dateTime={m.createdAt}
                   title={new Date(m.createdAt).toLocaleString("ru-RU")}
                 >
-                  {pending ? "Отправка…" : `${timeAgo(m.createdAt)}${m.editedAt ? " · изменено" : ""}`}
+                  {pending ? "Отправка…" : `${messageTime(m.createdAt)}${m.editedAt ? " · изменено" : ""}`}
+                  {mine && !pending && <span className="bubble-receipt" role="img" aria-label={readIds.has(m.id) ? "Прочитано" : "Отправлено"} title={readIds.has(m.id) ? "Прочитано" : "Отправлено"}>
+                    <svg width="16" height="14" viewBox="0 0 20 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="m2 8 4 4 9-9" />
+                      {readIds.has(m.id) && <path d="m10 11 1 1 8-9" />}
+                    </svg>
+                  </span>}
                 </time>
-                {mine &&
-                  m.id === lastMineId &&
-                  !pending &&
-                  latest.conversation?.seenByOther && (
-                    <span className="bubble-seen">Прочитано</span>
-                  )}
               </div>
             </div>
           );
@@ -1167,6 +1209,7 @@ function Thread({ id }: { id: string }) {
           key={`${messageMenu.message.id}:${messageMenu.x}:${messageMenu.y}`}
           x={messageMenu.x}
           y={messageMenu.y}
+          alignRight={messageMenu.alignRight}
           busy={change.isPending}
           canModify={messageMenu.message.senderId === user?.id}
           onReply={() => {
@@ -1375,7 +1418,7 @@ export default function MessagesPage() {
                     </svg>
                   )}
                   <span className="muted small" style={{ flexShrink: 0 }}>
-                    {timeAgo(c.lastMessageAt)}
+                    {messageTime(c.lastMessageAt)}
                   </span>
                 </span>
               </span>

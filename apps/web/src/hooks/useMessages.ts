@@ -151,8 +151,11 @@ export function useSendMessage(id: string) {
           : old.items.some((m) => m.id === ctx?.tempId)
             ? old.items.map((m) => (m.id === ctx?.tempId ? mergedSaved : m))
             : [...old.items, mergedSaved];
-        return { ...old, items };
+        return { ...old, items, conversation: !already && old.conversation
+          ? { ...old.conversation, seenByOther: false, unreadByOther: old.conversation.unreadByOther === undefined ? undefined : old.conversation.unreadByOther + 1 }
+          : old.conversation };
       });
+      void qc.invalidateQueries({ queryKey: ["thread", id], exact: true });
       void qc.invalidateQueries({ queryKey: ["conversations"] });
     },
     onError: (_err, _text, ctx) => {

@@ -5,6 +5,7 @@ import Icon from "./Icon";
 export default function MessageContextMenu({
   x,
   y,
+  alignRight = false,
   busy,
   canModify = true,
   onReply,
@@ -15,6 +16,7 @@ export default function MessageContextMenu({
 }: {
   x: number;
   y: number;
+  alignRight?: boolean;
   busy: boolean;
   canModify?: boolean;
   onReply?: () => void;
@@ -31,10 +33,10 @@ export default function MessageContextMenu({
     if (!element) return;
     const { width, height } = element.getBoundingClientRect();
     setPosition({
-      left: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
+      left: Math.max(8, Math.min(alignRight ? x - width : x, window.innerWidth - width - 8)),
       top: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
     });
-  }, [x, y]);
+  }, [x, y, alignRight]);
 
   useLayoutEffect(() => {
     if (position) menu.current?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });

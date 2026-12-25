@@ -12,6 +12,7 @@ import { Follow } from "../models/Follow.js";
 import { Membership } from "../models/Membership.js";
 import { MusicTrack } from "../models/MusicTrack.js";
 import { Message } from "../models/Message.js";
+import { MessageImage } from "../models/MessageImage.js";
 import { Post } from "../models/Post.js";
 import { StoredImageDimensions } from "../models/StoredImageDimensions.js";
 import { User } from "../models/User.js";
@@ -466,6 +467,29 @@ integration("reposts on isolated MongoDB", () => {
     expect(mismatched.body).toEqual([]);
     await Comment.deleteOne({ _id: reply.body.id });
     expect((await get("vera", `/posts/${share.body.id}`)).body.repost).toEqual({ kind: "unavailable" });
+  });
+
+  it("forwards a received gallery and repost together only from a conversation the sender participates in", async () => {
+    const post = await newPost("alice", "Gallery post");
+    const photos = await MessageImage.create(["a", "b"].map(key => ({
+      owner: ids.get("alice"), storageKey: "message-images/" + key,
+    })));
+    const imageIds = photos.map(photo => photo.id);
+    const content = { imageIds, repost: { post } };
+    const original = await api.post("/api/messages/with/boris").set(auth("alice")).send(content).expect(201);
+    const forward = {
+      ...content, forwardMessageId: original.body.message.id,
+      forwardedFrom: { userId: String(ids.get("alice")), username: "alice" },
+    };
+    await api.post("/api/messages/with/boris").set(auth("vera")).send(forward).expect(400);
+    const send = (input: object) => api.post("/api/messages/with/vera").set(auth("boris")).send(input);
+    await send(content).expect(400);
+    await send({ ...forward, imageIds: imageIds.slice(1) }).expect(400);
+    const result = await send(forward).expect(201);
+    const thread = await get("vera", "/messages/" + result.body.conversationId);
+    expect(thread.body.items).toContainEqual(expect.objectContaining({
+      imageIds, repost: expect.objectContaining({ kind: "post", postId: post }),
+    }));
   });
 
   it("notifies the quoted comment author for reposts in posts and private messages", async () => {
