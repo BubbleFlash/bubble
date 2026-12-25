@@ -985,6 +985,11 @@ html[data-aero-no-scroll]:has(.aero-home)::-webkit-scrollbar-thumb {
   .aero-home .moderation-tabs.feed-tabs:has(> :nth-child(7)) { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 }
 .aero-home .moderation-tabs.feed-tabs .tab { height: auto; min-height: 40px; padding: 6px 3px; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  .aero-home .moderation-tabs.feed-tabs {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr));
+  }
+}
 .moderation-person { display: flex; align-items: center; gap: 10px; min-width: 0; text-align: left; }
 .moderation-person .avatar { flex-shrink: 0; }
 .moderation-person .link-btn { text-align: left; }

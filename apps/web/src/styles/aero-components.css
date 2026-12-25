@@ -870,12 +870,12 @@
   font: inherit;
   text-align: left;
 }
-.poll-card__choice { position: relative; z-index: 1; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; min-height: 28px; min-width: 0; color: inherit; }
+.poll-card__choice { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; min-height: 28px; min-width: 0; color: inherit; }
 button.poll-card__option { cursor: pointer; }
 button.poll-card__option:hover:not(:disabled) { border-color: var(--aero-color-border-strong); background: var(--aero-gradient-button-hover); }
 .poll-card__option[data-selected] { border-color: var(--aero-color-border-strong); box-shadow: 0 0 0 1px var(--aero-color-primary), inset 0 0 0 1px #ffffffb3; }
 button.poll-card__option:disabled { cursor: default; opacity: 1; }
-.poll-card__stats { white-space: nowrap; font-size: .85em; }
+.poll-card__stats { margin-inline-start: auto; font-size: .85em; text-align: end; }
 .poll-card__option .aero-progress {
   position: absolute;
   inset: 0;
@@ -913,6 +913,14 @@ button.poll-card__option:disabled { cursor: default; opacity: 1; }
 .chat .bubble--text-only > span { min-width: 0; }
 .chat .bubble--text-only .bubble-time { margin-inline-start: auto; }
 .chat .bubble--text-only .chat-forwarded-label { flex-basis: 100%; }
+.aero-dialog-frame.chat-forward-modal {
+  box-sizing: border-box;
+  width: min(420px, calc(100% - 24px));
+  height: min(420px, calc(100dvh - 24px));
+}
+.chat-forward-modal .aero-dialog-frame__body { flex: 1; padding: 10px; }
+.chat-forward-modal__list { display: flex; flex-direction: column; gap: 6px; }
+.chat-forward-modal__list > button { min-width: 0; max-width: 100%; }
 .bubble-menu-button { position: absolute; inset-block-start: 4px; inset-inline-end: 4px; display: grid; place-items: center; width: var(--bubble-menu-size); height: var(--bubble-menu-size); padding: 0; border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
 .bubble-menu-button:hover, .bubble-menu-button[aria-expanded="true"] { background: color-mix(in srgb, currentColor 12%, transparent); }
 .bubble-menu-button:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }

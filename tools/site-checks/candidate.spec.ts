@@ -325,6 +325,11 @@ test("polls can be composed and voted on in posts and messages", async ({ page, 
     await card.getByRole("button", { name: /Кофе/ }).locator(".aero-progress").click({ position: { x: 2, y: 2 } });
     await expect(card.getByRole("button", { name: /Кофе/ })).toHaveAttribute("aria-pressed", "true");
     await expect(card.getByRole("button", { name: /Кофе/ })).toContainText("100%");
+    expect(await card.locator(".poll-card__option[data-selected] .poll-card__option-label > span").evaluate(label => {
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return range.getClientRects().length;
+    })).toBe(1);
     await expect(card.getByRole("button", { name: /Чай/ })).toContainText("0%");
     await expect(card.getByRole("button", { name: /Чай/ })).toBeDisabled();
     await card.getByRole("button", { name: "Действия с опросом" }).click();
@@ -595,10 +600,17 @@ test("wallpaper author can remove a recent background and the control expires", 
   await expect(remove("Чужой фон")).toHaveCount(0);
   await page.getByRole("button", { name: "Мастерская фонов" }).click();
   const workshop = page.getByRole("dialog", { name: "Мастерская фонов" });
+  await workshop.getByRole("button", { name: "Загрузить фон" }).click();
+  await page.getByLabel("Название фона").fill("Удаляемый фон");
+  await page.getByLabel("Изображение", { exact: true }).setInputFiles("apps/web/public/icons/icon-512.png");
+  await page.getByRole("button", { name: "Загрузить в каталог" }).click();
+  await expect(workshop.getByText("Фон опубликован")).toBeVisible();
   await expect(workshop.getByRole("button", { name: "Удалить фон из каталога" })).toHaveCount(2);
   page.once("dialog", (dialog) => void dialog.accept());
   await workshop.locator(".wallpaper-tile").filter({ hasText: "Удаляемый фон" }).getByRole("button", { name: "Удалить фон из каталога" }).click();
   await expect(workshop.getByText("Удаляемый фон")).toHaveCount(0);
+  await expect(workshop.getByText("Фон удалён из каталога")).toBeVisible();
+  await expect(workshop.getByText("Фон опубликован")).toHaveCount(0);
   await page.clock.fastForward(61_000);
   await expect(workshop.getByRole("button", { name: "Удалить фон из каталога" })).toHaveCount(0);
   await expect(workshop.getByText("Фон с истекающим сроком")).toBeVisible();
@@ -1414,6 +1426,13 @@ test("326 moderator creates, grants, revokes and deletes a badge", async ({ page
   await page.goto(`${origin}/moderation`);
   await page.getByRole("button", { name: "Значки", exact: true }).click();
   await page.getByLabel("Подпись значка").fill(badge.caption);
+  const usersTab = page.locator(".moderation-tabs .tab").filter({ hasText: "Пользователи" });
+  await expect(usersTab).toBeVisible();
+  expect(await usersTab.evaluate(tab => {
+    const text = document.createRange();
+    text.selectNodeContents(tab);
+    return text.getClientRects().length;
+  })).toBe(1);
   await page.getByLabel("Иконка", { exact: true }).setInputFiles({
     name: "badge.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZsAAAAASUVORK5CYII=", "base64"),
   });
@@ -1422,14 +1441,17 @@ test("326 moderator creates, grants, revokes and deletes a badge", async ({ page
   await expect(page.locator(".badge-line")).toContainText(badge.caption);
   await page.getByRole("button", { name: "Пользователи", exact: true }).click();
   await page.getByRole("button", { name: "author · @author" }).click();
-  await page.getByRole("button", { name: "Значки", exact: true }).last().click();
+  await page.locator(".moderation-card").getByRole("button", { name: "Значки", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Значки · @author" });
+  await expect(dialog).toBeVisible();
+  const initialBounds = await dialog.boundingBox();
   await dialog.getByRole("button", { name: "Выдать", exact: true }).click();
   await dialog.getByRole("button", { name: "Выданные (1)" }).click();
   await expect(dialog.locator(".badge-line")).toContainText(badge.caption);
   page.once("dialog", prompt => prompt.accept());
   await dialog.getByRole("button", { name: "Снять" }).click();
   await expect(dialog.getByText("У пользователя пока нет значков.")).toBeVisible();
+  expect(await dialog.boundingBox()).toEqual(initialBounds);
   await dialog.getByRole("button", { name: "Закрыть значки" }).click();
   await page.getByRole("navigation", { name: "Панель модерации" }).getByRole("button", { name: "Значки", exact: true }).click();
   page.once("dialog", prompt => prompt.accept());
@@ -2586,7 +2608,7 @@ test("155 forwarded sender opens the public profile and chat placeholder stays o
   const userId = "a1b2c3d4e5f6789012345678";
   const username = "qa_junior_fe7ac4";
   const items = [
-    { id: "forwarded", conversationId: conversation.id, senderId: viewer.id, text: "Пересланное сообщение", createdAt, forwardedFrom: { userId, username } },
+    { id: "forwarded", conversationId: conversation.id, senderId: conversation.other.id, text: "Пересланное сообщение", createdAt, forwardedFrom: { userId, username } },
     { id: "legacy-forwarded", conversationId: conversation.id, senderId: viewer.id, text: "Старое сообщение", createdAt },
   ];
   await page.addInitScript(nick => localStorage.setItem("bubble_forward_map_forward-thread", JSON.stringify({ "legacy-forwarded": `Тест (@${nick})` })), username);
@@ -2603,6 +2625,9 @@ test("155 forwarded sender opens the public profile and chat placeholder stays o
   await expect(links).toHaveCount(2);
   await expect(links.first()).toHaveAttribute("href", `/u/${username}`);
   await expect(links.last()).toHaveAttribute("href", `/u/${username}`);
+  expect(await links.evaluateAll(labels => labels.every(label =>
+    getComputedStyle(label).color === getComputedStyle(label.closest(".bubble")!).color
+  ))).toBe(true);
   await links.first().click();
   await expect(page).toHaveURL(`${origin}/u/${username}`);
   await expect(page.getByText("Проверяемый пользователь", { exact: true }).first()).toBeVisible();
@@ -2704,6 +2729,12 @@ test("155 message action button opens the same menu as right click", async ({ pa
   await menu.getByRole("menuitem", { name: "Переслать" }).click();
   const forward = page.getByRole("dialog", { name: "Переслать сообщение" });
   await expect(forward).toBeVisible();
+  expect(await forward.evaluate(dialog => {
+    const rect = dialog.getBoundingClientRect();
+    const body = dialog.querySelector(".aero-dialog-frame__body")!;
+    return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight &&
+      body.scrollWidth <= body.clientWidth && dialog.matches("dialog[open]");
+  })).toBe(true);
   await forward.getByRole("button", { name: "Закрыть", exact: true }).click();
 
   await openActions(outgoing);
@@ -4456,6 +4487,12 @@ test("narrow settings tabs and notification text fit without splitting words", a
   await page.goto(origin + "/notifications");
   const row = page.locator(".notification-list:not(.notification-list-compact) .notification").first();
   await expect(row).toBeVisible();
+  expect(await page.locator(".notification-filter select").evaluate(select => {
+    const style = getComputedStyle(select);
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.font = style.fontSize + " " + style.fontFamily;
+    return select.clientWidth >= ctx.measureText("Все уведомления").width + 36;
+  })).toBe(true);
   expect(await row.evaluate(node => {
     const avatar = node.querySelector(".notification-avatar")!.getBoundingClientRect();
     const time = node.querySelector("time")!.getBoundingClientRect();
