@@ -1,4 +1,7 @@
 import { interactionText, showInteractionDenial } from "../lib/api";
+import { createPortal } from "react-dom";
+import AeroDialogTitlebar from "../components/AeroDialogTitlebar";
+import { useDialogBackdrop } from "../hooks/useDialogBackdrop";
 import BadgeIcon from "../components/BadgeIcon";
 import { useProfile } from "../hooks/useSocial";
 import { displayNameOf, type ConversationDTO, type ForwardedFromDTO, type MessageDTO, type ReplyPreviewDTO } from "@commune/shared";
@@ -586,64 +589,22 @@ function ForwardDialog({
     }
   };
 
-  return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Переслать сообщение" onClick={onClose}>
-      <div
-        className="card chat-forward-modal"
-        style={{
-          width: "min(420px, 92vw)",
-          padding: "14px",
-          borderRadius: "14px",
-          border: "1px solid var(--aero-color-border-strong, rgba(255, 255, 255, 0.45))",
-          backgroundColor: "var(--aero-color-surface-solid, rgba(248, 244, 252, 0.92))",
-          backgroundImage: "var(--aero-gradient-panel, none)",
-          boxShadow: "0 14px 32px rgba(24, 18, 42, 0.22)",
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div
-          className="chat-forward-modal__head"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: "10px",
-            paddingBottom: "8px",
-            borderBottom: "1px solid rgba(120, 110, 145, 0.16)",
-          }}
-        >
-          <strong style={{ fontSize: "15px" }}>Переслать сообщение</strong>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            aria-label="Закрыть"
-            onClick={onClose}
-            style={{
-              width: "28px",
-              height: "28px",
-              padding: 0,
-              borderRadius: "8px",
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              fontSize: "18px",
-              lineHeight: 1,
-            }}
-          >
-            ×
-          </button>
-        </div>
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const backdrop = useDialogBackdrop(onClose);
+  useEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
+
+  return createPortal(
+    <dialog ref={dialog} className="aero-dialog-frame chat-forward-modal" aria-labelledby={titleId}
+      {...backdrop} onCancel={onClose}>
+      <AeroDialogTitlebar title="Переслать сообщение" titleId={titleId} closeLabel="Закрыть" onClose={onClose} />
+      <div className="aero-dialog-frame__body">
         {error && <p className="error small">{error}</p>}
-        <div
-          className="chat-forward-modal__list"
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: "6px",
-            maxHeight: "320px",
-            overflowY: "auto",
-          }}
-        >
+        <div className="chat-forward-modal__list">
           {conversations.length === 0 && <p className="muted center">Нет доступных переписок</p>}
           {conversations.map((c) => {
             const isHovered = hoveredId === c.id;
@@ -699,7 +660,8 @@ function ForwardDialog({
           })}
         </div>
       </div>
-    </div>
+    </dialog>,
+    document.querySelector(".aero-home .aero-window") ?? document.body,
   );
 }
 function Thread({ id }: { id: string }) {
@@ -1149,8 +1111,8 @@ function Thread({ id }: { id: string }) {
                         border: "none",
                         padding: 0,
                         cursor: "pointer",
-                        color: "rgba(255, 255, 255, 0.78)",
-                        fontWeight: 500,
+                        color: "inherit",
+                        fontWeight: 600,
                         marginBottom: "4px",
                         textAlign: "left",
                       }}

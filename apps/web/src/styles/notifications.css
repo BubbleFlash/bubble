@@ -87,7 +87,8 @@
 .notification-filter__action { flex: 0 0 auto; width: auto; }
 @media (max-width: 480px) {
   .notification-filter:has(.notification-filter__action) label { flex-basis: 100%; }
-  .notification-filter:has(.notification-filter__action) select { flex: 1 1 120px; }
+  .notification-filter:has(.notification-filter__action) select { flex: 1 1 max-content; }
+  .notification-filter__action { flex-grow: 1; }
 }
 
 .notification-popup .notification-filter {

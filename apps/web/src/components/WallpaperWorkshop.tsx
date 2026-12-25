@@ -30,7 +30,7 @@ export default function WallpaperWorkshop({
   const [search, setSearch] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [published, setPublished] = useState(false);
+  const [status, setStatus] = useState("");
   const uploadTrigger = useRef<HTMLButtonElement>(null);
   const [reportTarget, setReportTarget] = useState<WallpaperDTO>();
   const backdrop = useDialogBackdrop(() => {
@@ -41,7 +41,7 @@ export default function WallpaperWorkshop({
   const queryClient = useQueryClient();
   const key = ["wallpapers", userId];
   const reaction = useWallpaperReaction(userId);
-  const removal = useWallpaperRemoval(userId);
+  const removal = useWallpaperRemoval(userId, () => setStatus("Фон удалён из каталога"));
 
   useEffect(() => {
     const element = dialog.current!;
@@ -134,14 +134,14 @@ export default function WallpaperWorkshop({
                     className="btn wallpaper-upload-trigger"
                     aria-haspopup="dialog"
                     onClick={() => {
-                      setPublished(false);
+                      setStatus("");
                       setUploadOpen(true);
                     }}
                   >
                     Загрузить фон
                   </button>
                 </div>
-                {published && <p role="status">Фон опубликован</p>}
+                {status && <p role="status">{status}</p>}
                 {reaction.error && (
                   <p role="alert" className="error">
                     {reaction.error.message}
@@ -207,7 +207,7 @@ export default function WallpaperWorkshop({
             setSearchQuery("");
             setView("new");
             query.goToPage(1);
-            setPublished(true);
+            setStatus("Фон опубликован");
             closeUpload();
             void queryClient.invalidateQueries({ queryKey: key });
           }}

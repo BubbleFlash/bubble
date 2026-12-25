@@ -48,10 +48,11 @@ export function useWallpaperReaction(userId: string) {
   });
 }
 
-export function useWallpaperRemoval(userId: string) {
+export function useWallpaperRemoval(userId: string, onRemoved?: () => void) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api<void>(`/wallpapers/${id}`, { method: "DELETE" }),
+    onSuccess: onRemoved,
     onSettled: () => queryClient.invalidateQueries({ queryKey: ["wallpapers", userId] }),
   });
 }
