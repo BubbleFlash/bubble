@@ -1,3 +1,4 @@
+import BadgeIcon from "./BadgeIcon";
 import { displayNameOf } from "@commune/shared";
 import NavigationIcon from "./NavigationIcon";
 import ServerFundraiser from "./ServerFundraiser";
@@ -115,7 +116,7 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onOpenGam
               <>
                 <Link to={`/u/${user.username}`} className="nav-link nav-profile">
                   <Avatar username={user.username} displayName={user.displayName} url={user.avatarUrl} frame={user.avatarFrame} size={26} online />
-                  <span className="nav-profile-name">{displayNameOf(user)}</span>
+                  <span className="nav-profile-name">{displayNameOf(user)}<BadgeIcon badge={user.nicknameBadge} /></span>
                   <PlusBadge plus={user.plus} />
                 </Link>
                 <button className="btn btn-ghost" onClick={confirmLogout}>Выйти</button>
@@ -166,8 +167,10 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onOpenGam
                 {gamesInDrawer}
                 {user.role === "admin" && item("/admin", "shield", "Админка")}
                 {(user.role === "moderator" || user.role === "juniorModerator") && item("/moderation", "shield", "Модерация")}
-                {item("/about", "info", "О проекте")}
-                {item("/rules", "info", "Правила сообщества")}
+                <div className="drawer-info-links">
+                  {item("/about", "info", "О проекте")}
+                  {item("/rules", "info", "Правила сообщества")}
+                </div>
               </nav>
               {open && <><OnlineCount /><ServerFundraiser /></>}
               {open && <TelegramWidget />}
@@ -180,8 +183,10 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onOpenGam
               <nav className="drawer-links" aria-label="Меню">
                 {navigationFor("guest", "drawer").map((entry) => <span key={entry.id}>{item(entry.to(""), entry.icon, entry.guestLabel ?? entry.label, undefined, entry.end)}</span>)}
                 {gamesInDrawer}
-                {item("/about", "info", "О проекте")}
-                {item("/rules", "info", "Правила сообщества")}
+                <div className="drawer-info-links">
+                  {item("/about", "info", "О проекте")}
+                  {item("/rules", "info", "Правила сообщества")}
+                </div>
               </nav>
             </>
           )}

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { Request, Response } from "express";
 import mongoose from "mongoose";
 import { env } from "../config/env.js";
+import { personalBlock } from "../services/interactionAccess.js";
 import { Conversation } from "../models/Conversation.js";
 import { checkSession } from "../middleware/auth.js";
 import { notFound } from "../utils/errors.js";
@@ -37,5 +38,7 @@ export async function conversationParticipants(req: Request, res: Response) {
   if (!mongoose.isValidObjectId(id)) throw notFound("Not found");
   const convo = await Conversation.findById(id).select("participants").lean();
   if (!convo) throw notFound("Not found");
-  res.json({ participants: convo.participants.map((p) => String(p)) });
+  const participants = convo.participants.map(String);
+  if (participants.length === 2 && await personalBlock(participants[0]!, participants[1]!)) return res.json({ participants: [] });
+  res.json({ participants });
 }

@@ -1,3 +1,4 @@
+import BadgeIcon from "./BadgeIcon";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
@@ -11,9 +12,10 @@ import AeroTitlebar from "./AeroTitlebar";
 import Avatar from "./Avatar";
 import Icon from "./Icon";
 import ProfileAction, { ProfileActionIcon } from "./ProfileAction";
+import CommunityBanSettings from "./CommunityBanSettings";
 import { useDialogBackdrop } from "../hooks/useDialogBackdrop";
 
-type Section = "permissions" | "members" | "managers";
+type Section = "permissions" | "members" | "managers" | "bans";
 type MemberRole = Exclude<CommunityRole, "owner">;
 type MemberAction =
   | { kind: "remove"; member: CommunityMemberDTO }
@@ -23,6 +25,7 @@ const SECTIONS = [
   { id: "permissions", label: "Права", icon: "shield" },
   { id: "members", label: "Участники", icon: "users" },
   { id: "managers", label: "Управляющие", icon: "settings" },
+  { id: "bans", label: "Баны", icon: "shield" },
 ] as const;
 
 const ROLE_OPTIONS = [
@@ -36,6 +39,7 @@ const PERMISSION_FIELDS = [
   ["publish", "Публикация записей и репостов"],
   ["managePosts", "Редактирование и удаление записей"],
   ["editAppearance", "Название, описание и аватар"],
+  ["manageBans", "Управление банами"],
 ] as const;
 
 function MemberDialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
@@ -131,7 +135,7 @@ function CommunityPermissionsForm({ community, onEditAppearance }: {
   onEditAppearance: () => void;
 }) {
   const qc = useQueryClient();
-  const [draft, setDraft] = useState<CommunityPermissions>(community.permissions);
+  const [draft, setDraft] = useState<CommunityPermissions>({ ...community.permissions, manageBans: community.permissions.manageBans ?? "owner" });
   const editable = community.myRole === "owner";
   const save = useMutation({
     mutationFn: () => api<CommunityDTO>(`/communities/${community.slug}/permissions`, { method: "PUT", body: draft }),
@@ -140,7 +144,7 @@ function CommunityPermissionsForm({ community, onEditAppearance }: {
       void refreshCommunity(qc, community.slug);
     },
   });
-  const dirty = PERMISSION_FIELDS.some(([field]) => draft[field] !== community.permissions[field]);
+  const dirty = PERMISSION_FIELDS.some(([field]) => draft[field] !== (field === "manageBans" ? community.permissions[field] ?? "owner" : community.permissions[field]));
   return (
     <form className="community-management__permissions" onSubmit={(event) => {
       event.preventDefault();
@@ -150,11 +154,11 @@ function CommunityPermissionsForm({ community, onEditAppearance }: {
         {PERMISSION_FIELDS.map(([field, label]) => (
           <label key={field}>
             {label}
-            <select className="aero-input" value={editable ? draft[field] : community.permissions[field]} disabled={!editable || save.isPending} onChange={(event) => {
+            <select className="aero-input" value={(editable ? draft[field] : community.permissions[field]) ?? "owner"} disabled={!editable || save.isPending} onChange={(event) => {
               save.reset();
               setDraft({ ...draft, [field]: event.target.value as CommunityRole });
             }}>
-              {ROLE_OPTIONS.map(([role, name]) => <option key={role} value={role}>{name}</option>)}
+              {ROLE_OPTIONS.filter(([role]) => field !== "manageBans" || role !== "member").map(([role, name]) => <option key={role} value={role}>{name}</option>)}
             </select>
           </label>
         ))}
@@ -170,10 +174,11 @@ function CommunityPermissionsForm({ community, onEditAppearance }: {
   );
 }
 
-function MemberList({ community, scope, onTransferred }: {
+function MemberList({ community, scope, onTransferred, onBan }:  {
   community: CommunityDTO;
   scope: "members" | "managers";
   onTransferred: () => void;
+  onBan: (member: CommunityMemberDTO) => void;
 }) {
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
@@ -181,7 +186,7 @@ function MemberList({ community, scope, onTransferred }: {
   const [confirmation, setConfirmation] = useState("");
   const [noteMember, setNoteMember] = useState<CommunityMemberDTO | null>(null);
   const [note, setNote] = useState("");
-  const query = useCommunityMembers(community.slug, scope, search, community.actions.manageMembers);
+  const query = useCommunityMembers(community.slug, scope, search, community.actions.manageMembers || Boolean(community.actions.manageBans));
   const rows = query.data?.pages.flatMap((page) => page.items) ?? [];
   const owner = community.myRole === "owner";
   const base = `/communities/${community.slug}`;
@@ -268,7 +273,7 @@ function MemberList({ community, scope, onTransferred }: {
             <div className="community-management__identity">
               <Avatar username={member.username} displayName={member.displayName ?? undefined} url={member.avatarUrl} size={36} trackOnline />
               <span>
-                <Link to={`/u/${member.username}`}>{displayNameOf(member)}</Link>
+                <Link to={`/u/${member.username}`}>{displayNameOf(member)}<BadgeIcon badge={member.nicknameBadge} /></Link>
                 <small className="muted">@{member.username} · {COMMUNITY_ROLES[member.role]}</small>
                 {member.note && <small>{member.note}</small>}
               </span>
@@ -279,7 +284,8 @@ function MemberList({ community, scope, onTransferred }: {
                 {owner && member.role !== "member" && <ProfileAction className="aero-button" icon="edit" label={`Изменить подпись @${member.username}`} disabled={change.isPending || Boolean(action)} onClick={() => { change.reset(); setNoteMember(member); setNote(member.note ?? ""); }} />}
                 {owner && member.role !== "member" && <ProfileAction className="aero-button" icon={member.visibleInTeam === false ? "visibility" : "visibility_off"} label={`${member.visibleInTeam === false ? "Показать в списке" : "Скрыть из списка"} @${member.username}`} disabled={change.isPending || Boolean(action)} onClick={() => change.mutate({ kind: "visibility", member, visible: member.visibleInTeam === false })} />}
                 {owner && member.role !== "owner" && <ProfileAction className="aero-button" icon="swap_horiz" label={`Передать владение @${member.username}`} disabled={change.isPending || Boolean(action)} onClick={() => selectAction({ kind: "transfer", member })} />}
-                {member.role !== "owner" && (owner || member.role === "member") && <ProfileAction className="aero-button" icon="person_remove" label={`Исключить @${member.username}`} disabled={change.isPending || Boolean(action)} onClick={() => selectAction({ kind: "remove", member })} />}
+                {community.actions.manageBans && member.role !== "owner" && (owner || member.role === "member") && <ProfileAction className="aero-button" icon="block" label={`Забанить @${member.username}`} onClick={() => onBan(member)} />}
+                {community.actions.manageMembers && member.role !== "owner" && (owner || member.role === "member") && <ProfileAction className="aero-button" icon="person_remove" label={`Исключить @${member.username}`} disabled={change.isPending || Boolean(action)} onClick={() => selectAction({ kind: "remove", member })} />}
               </div>
             )}
           </li>
@@ -296,6 +302,8 @@ export default function CommunityManagement({ community, onClose, onEditAppearan
   onEditAppearance: () => void;
 }) {
   const [section, setSection] = useState<Section>("permissions");
+  const [banTarget, setBanTarget] = useState<CommunityMemberDTO>();
+  const sections = SECTIONS.filter(item => item.id !== "bans" || community.actions.manageBans);
   const dialog = useRef<HTMLDialogElement>(null);
   const backdrop = useDialogBackdrop(onClose);
   const id = useId();
@@ -322,13 +330,13 @@ export default function CommunityManagement({ community, onClose, onEditAppearan
           <div><strong>{community.name}</strong><small className="muted">c/{community.slug}</small></div>
         </div>
         <div className="tabs feed-tabs community-management__tabs" role="tablist" aria-label="Раздел управления">
-          {SECTIONS.map(({ id: key, label }) => (
+          {sections.map(({ id: key, label }) => (
             <button key={key} type="button" role="tab" aria-selected={section === key} tabIndex={section === key ? 0 : -1} className={`tab ${section === key ? "active" : ""}`} onClick={() => setSection(key)} onKeyDown={(event) => {
               if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
               event.preventDefault();
-              const index = SECTIONS.findIndex((item) => item.id === key);
-              const next = (index + (event.key === "ArrowRight" ? 1 : -1) + SECTIONS.length) % SECTIONS.length;
-              setSection(SECTIONS[next]!.id);
+              const index = sections.findIndex((item) => item.id === key);
+              const next = (index + (event.key === "ArrowRight" ? 1 : -1) + sections.length) % sections.length;
+              setSection(sections[next]!.id);
               event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
             }}>{label}</button>
           ))}
@@ -336,7 +344,8 @@ export default function CommunityManagement({ community, onClose, onEditAppearan
         <div className="community-management__content" role="tabpanel" aria-label={SECTIONS.find((item) => item.id === section)?.label} tabIndex={0}>
         {section === "permissions"
           ? <CommunityPermissionsForm community={community} onEditAppearance={onEditAppearance} />
-          : <MemberList key={section} community={community} scope={section} onTransferred={onClose} />}
+          : section === "bans" ? <CommunityBanSettings community={community} target={banTarget} />
+          : <MemberList key={section} community={community} scope={section} onTransferred={onClose} onBan={member => { setBanTarget(member); setSection("bans"); }} />}
         </div>
       </div>
     </dialog>

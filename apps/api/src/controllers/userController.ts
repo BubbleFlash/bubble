@@ -1,6 +1,9 @@
 import type { Request, Response } from "express";
 import mongoose from "mongoose";
-import { fontUploadUrlSchema, usernameSchema, type UpdateAppearanceInput } from "@commune/shared";
+import { fontUploadUrlSchema, usernameSchema, type BadgeSettings, type UpdateAppearanceInput } from "@commune/shared";
+import { UserBlock } from "../models/InteractionBlock.js";
+import { blockId, pairBlocks, pairScope, personalDenial, requirePair } from "../services/interactionAccess.js";
+import { locked } from "../services/writeLocks.js";
 import { Follow } from "../models/Follow.js";
 import { Notification } from "../models/Notification.js";
 import { emitToUsers } from "../services/realtime.js";
@@ -16,12 +19,12 @@ import { sendPostPage } from "./postController.js";
 import { listProfileMusic } from "../services/musicService.js";
 
 /** Usernames are case-insensitive, so lookups use the same collation as the unique index. */
-export async function findByUsername(raw: string | undefined) {
+export async function findByUsername(raw: string | undefined, includeBadges = false) {
   const parsed = usernameSchema.safeParse(raw);
   if (!parsed.success) throw notFound("User not found");
-  const user = await User.findOne({ username: parsed.data })
-    .collation({ locale: "en", strength: 2 })
-    .lean();
+  const query = User.findOne({ username: parsed.data }).collation({ locale: "en", strength: 2 });
+  if (includeBadges) query.select("+badges +hiddenBadgeIds");
+  const user = await query.lean();
   if (!user || user.deletionExpiresAt || user.anonymizedAt) throw notFound("User not found");
   return user;
 }
@@ -39,19 +42,24 @@ export async function onlineProfiles(req: Request, res: Response) {
 }
 
 async function buildProfile(user: Awaited<ReturnType<typeof findByUsername>>, viewerId: string) {
-  const [followerCount, followingCount, follows, followedBy, online] = await Promise.all([
+  const [followerCount, followingCount, follows, followedBy, online, blocks] = await Promise.all([
     Follow.countDocuments({ following: user._id }),
     Follow.countDocuments({ follower: user._id }),
     Follow.exists({ follower: viewerId, following: user._id }),
     Follow.exists({ follower: user._id, following: viewerId, requestDeclined: { $ne: true } }),
     onlineUsers([user._id.toString()]),
+    pairBlocks(viewerId, user._id),
   ]);
-  return { ...toProfileDTO(
+  const owner = String(user._id) === viewerId;
+  const hidden = new Set(user.hiddenBadgeIds);
+  const badges = user.badges?.filter(b => owner || !hidden.has(b.id));
+  return { badges, hiddenBadgeIds: owner ? user.hiddenBadgeIds : undefined, ...toProfileDTO(
     user,
     { followerCount, followingCount },
     Boolean(follows),
     Boolean(followedBy),
-  ), online: !accountRestriction(user) && online.has(user._id.toString()) };
+  ), online: !accountRestriction(user) && online.has(user._id.toString()),
+    ...(blocks.length ? { interactionDenied: personalDenial, blockedByMe: blocks.some(block => String(block.blocker) === viewerId) } : {}) };
 }
 
 export async function me(req: Request, res: Response) {
@@ -96,7 +104,8 @@ export async function userMusic(req: Request, res: Response) {
 
 /** Updates the supplied profile fields. A null avatarUrl removes the avatar. */
 export async function updateMe(req: Request, res: Response) {
-  const existing = await User.findById(req.userId).select("avatarUrl").lean();
+  const settings: BadgeSettings | undefined = req.body.badgeSettings;
+  const existing = await User.findById(req.userId).select(settings ? "avatarUrl badges" : "avatarUrl").lean();
   if (!existing) throw notFound("User not found");
 
   const update: Record<string, unknown> = {};
@@ -104,10 +113,20 @@ export async function updateMe(req: Request, res: Response) {
   if (req.body.bio !== undefined) update.bio = req.body.bio;
   if (req.body.avatarUrl !== undefined) update.avatarUrl = req.body.avatarUrl;
 
-  const user = await User.findByIdAndUpdate(req.userId, update, {
-    new: true,
-    runValidators: true,
-  }).lean();
+  const options = { new: true, runValidators: true };
+  const required = new Set(settings?.hidden);
+  if (settings) {
+    if (settings.nickname) required.add(settings.nickname);
+    const owned = new Map(existing.badges?.map(b => [b.id, b]));
+    if ([...required].some(id => !owned.has(id))) throw badRequest("Значок недоступен. Обновите профиль.");
+    update.hiddenBadgeIds = [...new Set(settings.hidden)];
+    if (settings.nickname) update.nicknameBadge = owned.get(settings.nickname);
+    else update.$unset = { nicknameBadge: 1 };
+  }
+  // Recheck ownership in the write so a concurrent revocation always wins.
+  const user = required.size
+    ? await User.findOneAndUpdate({ _id: req.userId, "badges.id": { $all: [...required] } }, update, options).lean()
+    : await User.findByIdAndUpdate(req.userId, update, options).lean();
   if (!user) throw notFound("User not found");
 
   // Remove the old photo from disk once nothing references it.
@@ -151,7 +170,7 @@ export async function updateAppearance(req: Request, res: Response) {
 }
 
 export async function getProfile(req: Request, res: Response) {
-  const user = await findByUsername(req.params.username);
+  const user = await findByUsername(req.params.username, true);
   res.json(await buildProfile(user, req.userId!));
 }
 
@@ -172,43 +191,82 @@ export async function pinPost(req: Request, res: Response) {
   res.status(204).end();
 }
 
+async function notifyNewFollow(user: mongoose.Types.ObjectId, actor: string) {
+  const reverse = await Follow.exists({ follower: user, following: actor });
+  await notify({ user, actor, type: "follow", ...(reverse && { friendRequestAccepted: true }) });
+}
+
 /** Toggles following. Returns the updated profile so the UI can refresh counts in one step. */
 export async function toggleFollow(req: Request, res: Response) {
-  const user = await findByUsername(req.params.username);
+  const user = await findByUsername(req.params.username, true);
   if (user._id.toString() === req.userId) throw badRequest("You can't follow yourself");
 
-  const removed = await Follow.findOneAndDelete({ follower: req.userId, following: user._id });
-  if (!removed) {
-    try {
-      await Follow.create({ follower: req.userId, following: user._id });
-      await notify({ user: user._id, actor: req.userId!, type: "follow" });
-    } catch (err) {
-      // A concurrent request already created the follow; treat as success.
-      if ((err as { code?: number }).code !== 11000) throw err;
+  await locked([pairScope(req.userId, user._id)], async () => {
+    await requirePair(req.userId!, user._id);
+    const removed = await Follow.findOneAndDelete({ follower: req.userId, following: user._id });
+    if (!removed) {
+      try {
+        await Follow.create({ follower: req.userId, following: user._id });
+        await notifyNewFollow(user._id, req.userId!);
+      } catch (err) {
+        // A concurrent request already created the follow; treat as success.
+        if ((err as { code?: number }).code !== 11000) throw err;
+      }
     }
-  }
-  res.json(await buildProfile(user, req.userId!));
+    res.json(await buildProfile(user, req.userId!));
+  });
 }
 
 /** Idempotent creation; the unique pair index arbitrates concurrent inserts. */
 export async function follow(req: Request, res: Response) {
-  const user = await findByUsername(req.params.username);
+  const user = await findByUsername(req.params.username, true);
   if (user._id.toString() === req.userId) throw badRequest("You can't follow yourself");
-  try {
-    await Follow.create({ follower: req.userId, following: user._id });
-    if (!(await Follow.exists({ follower: user._id, following: req.userId }))) {
-      await notify({ user: user._id, actor: req.userId!, type: "follow" });
+  await locked([pairScope(req.userId, user._id)], async () => {
+    await requirePair(req.userId!, user._id);
+    try {
+      await Follow.create({ follower: req.userId, following: user._id });
+      await notifyNewFollow(user._id, req.userId!);
+    } catch (err) {
+      if ((err as { code?: number }).code !== 11000) throw err;
     }
-  } catch (err) {
-    if ((err as { code?: number }).code !== 11000) throw err;
-  }
-  res.json(await buildProfile(user, req.userId!));
+    res.json(await buildProfile(user, req.userId!));
+  });
 }
 
 export async function unfollow(req: Request, res: Response) {
-  const user = await findByUsername(req.params.username);
+  const user = await findByUsername(req.params.username, true);
   await Follow.findOneAndDelete({ follower: req.userId, following: user._id });
   res.json(await buildProfile(user, req.userId!));
+}
+
+export async function blockUser(req: Request, res: Response) {
+  const me = req.userId!;
+  const target = await findByUsername(req.params.username, true);
+  const other = String(target._id);
+  if (me === other) throw badRequest("You can't block yourself");
+  await locked([pairScope(me, other)], async () => {
+    const _id = blockId(me, other);
+    const pairs = [{ follower: me, following: other }, { follower: other, following: me }];
+    if (req.method === "DELETE") {
+      // Finish the relationship cleanup even if a previous block request failed partway.
+      if (await UserBlock.exists({ _id })) await Follow.deleteMany({ $or: pairs });
+      await UserBlock.deleteOne({ _id });
+    } else {
+      await UserBlock.updateOne({ _id }, { $setOnInsert: { blocker: me, blocked: other } }, { upsert: true });
+      await Follow.deleteMany({ $or: pairs });
+      await Notification.deleteMany({ type: "follow", $or: [{ user: me, actor: other }, { user: other, actor: me }] });
+    }
+    await emitToUsers([me, other], "notification:new");
+    await emitToUsers([me, other], "interaction:changed", { peerIds: [me, other] });
+    res.json(await buildProfile(target, me));
+  });
+}
+export async function listBlockedUsers(req: Request, res: Response) {
+  const after = typeof req.query.after === "string" ? req.query.after : undefined;
+  const rows = await UserBlock.find({ blocker: req.userId, ...(after ? { _id: { $gt: after } } : {}) }).sort({ _id: 1 }).limit(51).lean();
+  const blocks = rows.slice(0, 50);
+  const users = await User.find({ _id: { $in: blocks.map(b => b.blocked) } }).select("username displayName avatarUrl").lean();
+  res.json({ items: users.map(u => ({ id: String(u._id), username: u.username, displayName: u.displayName, avatarUrl: u.avatarUrl })), nextCursor: rows.length > 50 ? blocks.at(-1)!._id : null });
 }
 
 export async function declineFriendRequest(req: Request, res: Response) {
@@ -216,7 +274,7 @@ export async function declineFriendRequest(req: Request, res: Response) {
   if (String(sender._id) === req.userId) throw badRequest("You can't follow yourself");
   if (await Follow.exists({ follower: req.userId, following: sender._id })) throw forbidden("Friend request has already been accepted");
   await Follow.updateOne({ follower: sender._id, following: req.userId }, { $set: { requestDeclined: true } });
-  await Notification.deleteMany({ user: req.userId, actor: sender._id, type: "follow" });
+  await Notification.deleteMany({ user: req.userId, actor: sender._id, type: "follow", friendRequestAccepted: { $ne: true } });
   await emitToUsers([req.userId!, sender._id], "notification:new");
   res.status(204).end();
 }

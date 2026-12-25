@@ -12,6 +12,7 @@ import { Follow } from "../models/Follow.js";
 import { Membership } from "../models/Membership.js";
 import { MusicTrack } from "../models/MusicTrack.js";
 import { Message } from "../models/Message.js";
+import { MessageImage } from "../models/MessageImage.js";
 import { Post } from "../models/Post.js";
 import { StoredImageDimensions } from "../models/StoredImageDimensions.js";
 import { User } from "../models/User.js";
@@ -468,6 +469,29 @@ integration("reposts on isolated MongoDB", () => {
     expect((await get("vera", `/posts/${share.body.id}`)).body.repost).toEqual({ kind: "unavailable" });
   });
 
+  it("forwards a received gallery and repost together only from a conversation the sender participates in", async () => {
+    const post = await newPost("alice", "Gallery post");
+    const photos = await MessageImage.create(["a", "b"].map(key => ({
+      owner: ids.get("alice"), storageKey: "message-images/" + key,
+    })));
+    const imageIds = photos.map(photo => photo.id);
+    const content = { imageIds, repost: { post } };
+    const original = await api.post("/api/messages/with/boris").set(auth("alice")).send(content).expect(201);
+    const forward = {
+      ...content, forwardMessageId: original.body.message.id,
+      forwardedFrom: { userId: String(ids.get("alice")), username: "alice" },
+    };
+    await api.post("/api/messages/with/boris").set(auth("vera")).send(forward).expect(400);
+    const send = (input: object) => api.post("/api/messages/with/vera").set(auth("boris")).send(input);
+    await send(content).expect(400);
+    await send({ ...forward, imageIds: imageIds.slice(1) }).expect(400);
+    const result = await send(forward).expect(201);
+    const thread = await get("vera", "/messages/" + result.body.conversationId);
+    expect(thread.body.items).toContainEqual(expect.objectContaining({
+      imageIds, repost: expect.objectContaining({ kind: "post", postId: post }),
+    }));
+  });
+
   it("notifies the quoted comment author for reposts in posts and private messages", async () => {
     const post = await newPost("alice", "Запись с цитируемым комментарием");
     const reply = await api.post(`/api/posts/${post}/comments`).set(auth("vera")).send({ content: "Цитата для уведомления" });
@@ -842,16 +866,18 @@ integration("reposts on isolated MongoDB", () => {
   it("applies community limits to create and edit without changing the personal limit", async () => {
     const community = "limitscheck";
     await Community.create({ name: "Лимит публикаций", slug: community, creator: ids.get("alice") });
-    const id = await newPost("alice", "Старая запись", { community });
-    for (const length of [1999, 2000, 2001]) {
-      const content = "a".repeat(length);
-      const create = await api.post("/api/posts").set(auth("alice")).send({ content, community });
-      const edit = await api.patch(`/api/posts/${id}`).set(auth("alice")).send({ content });
-      expect(create.status).toBe(length > 2000 ? 400 : 201);
-      expect(edit.status).toBe(length > 2000 ? 400 : 200);
+    for (const { options, limit } of [
+      { options: { community }, limit: 20_000 },
+      { options: {}, limit: 10_000 },
+    ]) {
+      const id = await newPost("alice", "Старая запись", options);
+      for (const length of [limit - 1, limit, limit + 1]) {
+        const content = "я".repeat(length);
+        const create = await api.post("/api/posts").set(auth("alice")).send({ content, ...options });
+        const edit = await api.patch(`/api/posts/${id}`).set(auth("alice")).send({ content });
+        expect(create.status).toBe(length > limit ? 400 : 201);
+        expect(edit.status).toBe(length > limit ? 400 : 200);
+      }
     }
-    await newPost("alice", "a".repeat(500));
-    expect((await api.post("/api/posts").set(auth("alice")).send({ content: "a".repeat(2000) })).status).toBe(201);
-    expect((await api.post("/api/posts").set(auth("alice")).send({ content: "a".repeat(2001) })).status).toBe(400);
   });
 });

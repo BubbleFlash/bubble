@@ -99,7 +99,7 @@ export function useCreatePost() {
   const qc = useQueryClient();
   const { user } = useAuth();
   return useMutation({
-    mutationFn: (input: CreatePostInput) => api<PostDTO>("/posts", { method: "POST", body: input }),
+    mutationFn: (input: CreatePostInput) => api<PostDTO>(input.poll ? "/posts/poll" : "/posts", { method: "POST", body: input }),
     // ["feed"] also covers community feeds, which are keyed ["feed", "community", slug].
     onSuccess: () => qc.invalidateQueries({ queryKey: ["feed"] }),
     onError: async (error) => {
@@ -131,11 +131,11 @@ export function useDeletePost() {
 export function useModeratePost() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, reason }: { id: string; reason: string }) =>
-      api<void>(`/moderation/content/post/${id}`, { method: "POST", body: { state: "removed", reason } }),
+    mutationFn: ({ id, reason, state }: { id: string; reason: string; state: "hidden" | "removed" }) =>
+      api<void>(`/moderation/content/post/${id}`, { method: "POST", body: { state, reason } }),
     onSuccess: (_result, { id }) => {
-      qc.removeQueries({ queryKey: ["post", id], exact: true });
-      for (const key of [["feed"], ["post"], ["search", "posts"], ["public", "posts"], ["thread"], ["moderation"]]) {
+      void qc.resetQueries({ queryKey: ["post", id], exact: true });
+      for (const key of [["feed"], ["search", "posts"], ["public", "posts"], ["public", "post"], ["thread"], ["moderation"]]) {
         void qc.invalidateQueries({ queryKey: key });
       }
     },

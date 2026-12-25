@@ -8,7 +8,7 @@ import { log } from "./log.js";
 import { Membership } from "./membership.js";
 
 /** Events the API is allowed to push to users. Anything else is refused. */
-const PUSHABLE_EVENTS = new Set(["message:new", "message:read", "message:changed", "notification:new"]);
+const PUSHABLE_EVENTS = new Set(["message:new", "message:read", "message:changed", "notification:new", "interaction:changed", "poll:changed"]);
 
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
 const MAX_ACTIVE_LOOKUP = 50;
@@ -184,6 +184,25 @@ export function createRealtimeServer(config: Config, membership?: Membership) {
       if (typeof input.event !== "string" || !PUSHABLE_EVENTS.has(input.event)) {
         return send(res, 400, { error: "Unknown event" });
       }
+      if (input.event === "interaction:changed") {
+        const peers = (input.payload as { peerIds?: unknown } | undefined)?.peerIds;
+        if (Array.isArray(peers) && peers.length === 2 && peers.every(id => typeof id === "string" && OBJECT_ID.test(id))) {
+          members.invalidate();
+          for (const id of peers as string[]) {
+            const other = peers.find(peer => peer !== id) as string;
+            for (const socketId of online.get(id) ?? []) {
+              const socket = io.sockets.sockets.get(socketId);
+              if (!socket) continue;
+              const data = socket.data as SocketData;
+              for (const [conversation, peer] of data.conversations) if (peer === other) {
+                data.conversations.delete(conversation);
+                await socket.leave(convRoom(conversation));
+              }
+              await socket.leave(presenceRoom(other));
+            }
+          }
+        }
+      }
       for (const id of new Set(to as string[]))
         io.to(userRoom(id)).emit(input.event, input.payload ?? {});
       return send(res, 204);
@@ -280,12 +299,14 @@ export function createRealtimeServer(config: Config, membership?: Membership) {
       if (![...data.conversations.values()].includes(other)) void socket.leave(presenceRoom(other));
     });
 
-    socket.on("typing", (payload: unknown) => {
+    socket.on("typing", async (payload: unknown) => {
       const p = payload as { conversationId?: unknown; typing?: unknown } | null;
       if (typeof p?.conversationId !== "string" || typeof p.typing !== "boolean") return;
       // Only for conversations this socket was verified to belong to.
-      if (!data.conversations.has(p.conversationId)) return;
+      if (!data.conversations.has(p.conversationId) || !socket.rooms.has(convRoom(p.conversationId))) return;
       if (!bucket.take()) return;
+      if (!await members.canInteract(p.conversationId, userId)) return;
+      if (!socket.connected || !socket.rooms.has(convRoom(p.conversationId))) return;
       socket.to(convRoom(p.conversationId)).emit("typing", {
         conversationId: p.conversationId,
         userId,

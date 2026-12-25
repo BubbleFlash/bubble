@@ -187,6 +187,25 @@ describe("message routes", () => {
     expect((await request(app).get("/api/messages/not-an-id").set(auth)).status).toBe(404);
   });
 
+  it("validates mute settings and changes only the authenticated participant's deadline", async () => {
+    const convoId = oid();
+    const url = `/api/messages/${convoId}/mute`;
+    const find = vi.spyOn(Conversation, "findById").mockImplementation((() =>
+      leanOf({ _id: convoId, participants: [ME, OTHER], lastMessageAt: new Date() })) as never);
+    const update = vi.spyOn(Conversation, "updateOne").mockResolvedValue({} as never);
+    expect((await request(app).patch(url).set(auth).send({ mutedUntil: "invalid" })).status).toBe(400);
+    expect((await request(app).patch(url).set(auth).send({})).status).toBe(400);
+    expect(find).not.toHaveBeenCalled();
+    const deadline = new Date(Date.now() + 3600000);
+    expect((await request(app).patch(url).set(auth).send({ mutedUntil: deadline.toISOString() })).status).toBe(204);
+    expect(update).toHaveBeenLastCalledWith({ _id: convoId }, { $set: { [`mutedUntil.${ME}`]: deadline } });
+    expect((await request(app).patch(url).set(auth).send({ mutedUntil: null })).status).toBe(204);
+    expect(update).toHaveBeenLastCalledWith({ _id: convoId }, { $set: { [`mutedUntil.${ME}`]: null } });
+    find.mockImplementation((() => leanOf({ _id: convoId, participants: [oid(), OTHER] })) as never);
+    expect((await request(app).patch(url).set(auth).send({ mutedUntil: deadline.toISOString() })).status).toBe(404);
+    expect(update).toHaveBeenCalledTimes(2);
+  });
+
   it("list messages oldest first, with a cursor when there are more", async () => {
     const convoId = oid();
     vi.spyOn(Conversation, "findById").mockImplementation((() =>
@@ -194,8 +213,9 @@ describe("message routes", () => {
         _id: convoId,
         participants: [ME, OTHER],
         lastMessageAt: new Date(),
-        unread: { [ME]: 2 },
+        unread: { [ME]: 2, [OTHER.toString()]: 1 },
       })) as never);
+    vi.spyOn(User, "findById").mockImplementation((() => ({ select: () => leanOf({ _id: OTHER, username: "sam", banned: false }) })) as never);
     const base = Date.parse("2026-10-26T10:00:00Z");
     const rows = [3, 2, 1].map((i) => ({
       _id: oid(),
@@ -211,6 +231,7 @@ describe("message routes", () => {
 
     const res = await request(app).get(`/api/messages/${convoId}?limit=2`).set(auth);
     expect(res.status).toBe(200);
+    expect(res.body.conversation.unreadByOther).toBe(1);
     expect(res.body.items.map((m: { text: string }) => m.text)).toEqual(["m2", "m3"]);
     expect(res.body.nextCursor).toBe(`${new Date(base + 2000).toISOString()}~${rows[1]!._id}`);
     // reading the latest page clears the unread counter

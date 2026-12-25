@@ -1,3 +1,5 @@
+import PollCard from "./PollCard";
+import BadgeIcon from "./BadgeIcon";
 import { displayNameOf, type RepostPreviewDTO } from "@commune/shared";
 import { Link } from "react-router-dom";
 import Avatar, { ProfileAvatar } from "./Avatar";
@@ -11,10 +13,12 @@ export default function RepostCard({
   preview,
   source,
   guest = false,
+  pollReadOnly = guest,
 }: {
   preview: RepostPreviewDTO;
   source: string;
   guest?: boolean;
+  pollReadOnly?: boolean;
 }) {
   const postLink = (id: string, commentId?: string) =>
     guest ? "/login" : `/posts/${id}${commentId ? `?comment=${commentId}#comment-${commentId}` : ""}`;
@@ -33,7 +37,7 @@ export default function RepostCard({
       <div className="repost-card__header">
         {preview.kind === "post" && preview.community ? <Link to={`/c/${preview.community.slug}`}><Avatar username={preview.community.slug} displayName={preview.community.name} url={preview.community.avatarUrl} size={30} /></Link> : <ProfileAvatar username={author.username} displayName={author.displayName} url={author.avatarUrl} frame={author.avatarFrame} size={30} online={author.online} />}
         <div>
-          {preview.kind === "post" && preview.community ? <Link to={`/c/${preview.community.slug}`} className="user-link community-name">{preview.community.name}</Link> : <Link to={`/u/${author.username}`} className="user-link">{displayNameOf(author)}</Link>}
+          {preview.kind === "post" && preview.community ? <Link to={`/c/${preview.community.slug}`} className="user-link community-name">{preview.community.name}</Link> : <Link to={`/u/${author.username}`} className="user-link">{displayNameOf(author)}<BadgeIcon badge={author.nicknameBadge} /></Link>}
           <Link className="repost-card__date" to={postLink(preview.postId, preview.kind === "comment" ? preview.commentId : undefined)}>
             {preview.kind === "comment" ? "Комментарий" : "Запись"} · <time dateTime={preview.createdAt}>{new Date(preview.createdAt).toLocaleDateString("ru-RU")}</time>
           </Link>
@@ -44,6 +48,7 @@ export default function RepostCard({
       {imageUrls.length > 0 && <PostImages images={imageUrls} adult={preview.adult} dimensions={preview.imageDimensions}
         alt={comment ? "Изображение комментария" : `Изображение пользователя ${displayNameOf(author)}`}
         mobileCarouselFrom={comment ? 2 : undefined} />}
+      {preview.kind === "post" && preview.poll && <PollCard poll={preview.poll} target={{ kind: "post", id: preview.postId }} disabled={pollReadOnly} denial={preview.interactionDenied} />}
       {musicAttachments.length > 0 && (
         guest
           ? musicAttachments.map((track) => <p className="muted" key={track.id}>{track.unavailable ? "Трек недоступен" : `${track.artist} — ${track.title}`}</p>)
@@ -51,9 +56,9 @@ export default function RepostCard({
       )}
       {preview.kind === "post" && (
         <>
-          {preview.repost && <RepostCard preview={preview.repost} source={source} guest={guest} />}
+          {preview.repost && <RepostCard preview={preview.repost} source={source} guest={guest} pollReadOnly={pollReadOnly} />}
           {preview.community && author.id && <p className="muted community-post-author">
-            <Link to={`/u/${author.username}`}>{displayNameOf(author)}</Link>
+            <Link to={`/u/${author.username}`}>{displayNameOf(author)}<BadgeIcon badge={author.nicknameBadge} /></Link>
             {preview.hideAuthor && <span title="Автор скрыт для остальных пользователей" aria-label="Автор скрыт для остальных пользователей"><Icon name="eye-off" size={15} /></span>}
           </p>}
         </>

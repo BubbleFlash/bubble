@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import NavigationIcon from "./NavigationIcon";
+import Icon from "./Icon";
 import { fitTooltip } from "../lib/tooltip";
 
 // Google Material Symbols Outlined. See docs/licenses/material-symbols.txt.
@@ -34,7 +35,7 @@ export function ProfileActionIcon({ icon }: { icon: keyof typeof paths }) {
 }
 
 type Props = {
-  icon: keyof typeof paths | "settings";
+  icon: keyof typeof paths | "settings" | "shield-ban" | "shield-check";
   label: string;
   className?: string;
 } & ({ to: string } | { onClick?: () => void; disabled?: boolean; type?: "button" | "submit" });
@@ -45,9 +46,9 @@ export default function ProfileAction({
   className = "btn btn-outline",
   ...action
 }: Props) {
-  const symbol = icon === "settings" ? <NavigationIcon name="settings" size={24} /> : (
-    <ProfileActionIcon icon={icon} />
-  );
+  const symbol = icon === "settings" ? <NavigationIcon name="settings" size={24} />
+    : icon === "shield-ban" || icon === "shield-check" ? <Icon name={icon} size={22} />
+    : <ProfileActionIcon icon={icon} />;
   const classes = `profile-action ${className}`;
   return (
     <span className="profile-action-wrap" onPointerDown={(event) => fitTooltip(event.currentTarget)} onMouseEnter={(event) => fitTooltip(event.currentTarget)} onFocus={(event) => fitTooltip(event.currentTarget)}>

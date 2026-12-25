@@ -1,4 +1,4 @@
-import { maxRateLimitWindowSeconds, type AuthResponse } from "@commune/shared";
+import { maxRateLimitWindowSeconds, type AuthResponse, type InteractionDenial } from "@commune/shared";
 import { assertSessionGeneration, SessionChanged, sessionGeneration, withSessionCookie } from "./browserSession";
 import { observeFetch, retrySeconds } from "./networkTelemetry";
 
@@ -164,10 +164,16 @@ export class ApiError extends Error {
     message: string,
     public readonly serverMessage?: string,
     public readonly restriction?: Restriction,
+    public readonly interactionDenied?: InteractionDenial,
   ) {
     super(message);
   }
 }
+
+export function interactionText(denial: InteractionDenial) {
+  return denial.kind === "personalBlock" ? "Действие недоступно из-за личной блокировки." : `Вы заблокированы в этой группе${denial.until ? ` до ${new Date(denial.until).toLocaleString("ru-RU")}` : " бессрочно"}.${denial.reason ? ` Причина: ${denial.reason}` : ""}`;
+}
+export function showInteractionDenial(denial: InteractionDenial) { window.dispatchEvent(new CustomEvent("interaction-denied", { detail: denial })); }
 
 function waitText(seconds: number) {
   const hours = Math.floor(seconds / 3600);
@@ -255,7 +261,7 @@ export async function api<T>(
   }
 
   if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string; restriction?: Restriction };
+    const data = (await res.json().catch(() => ({}))) as { error?: string; restriction?: Restriction; interactionDenied?: InteractionDenial };
     assertSessionGeneration(generation);
     // Hosting platforms answer some failures (too large, overloaded) with a plain page, not our JSON.
     const fallback =
@@ -268,6 +274,16 @@ export async function api<T>(
             : "Something went wrong";
     const known: Record<string, string> = {
       "Invalid input": "Проверьте введённые данные.",
+      "Опрос завершён": "Опрос завершён",
+      "Дата и время завершения опроса должны быть в будущем": "Выберите будущую дату и время завершения опроса.",
+      "Сначала отмените предыдущий голос": "Сначала отмените предыдущий голос",
+      "Отмена голоса недоступна": "Отмена голоса недоступна",
+      "Только автор может завершить опрос": "Только автор может завершить опрос",
+      "Список голосовавших недоступен": "Список голосовавших недоступен",
+      "Опрос изменился": "Опрос изменился. Обновите страницу.",
+      "Нельзя заблокировать владельца группы или себя": "Нельзя заблокировать владельца группы или себя",
+      "Только владелец может заблокировать управляющего": "Только владелец может заблокировать управляющего",
+      "Срок бана должен быть в будущем": "Срок бана должен быть в будущем",
       "Set test access credentials first": "Сначала задайте логин и пароль тестового доступа.",
       "Invalid email or password": "Неверный адрес почты или пароль.",
       "Email confirmation required": "Подтвердите почту. Мы отправили новую ссылку на ваш адрес.",
@@ -322,6 +338,7 @@ export async function api<T>(
       "This post changed. Refresh and try again.": "Запись изменилась. Обновите страницу и попробуйте ещё раз.",
       "Join this community to post in it": "Вступите в группу, чтобы публиковать записи.",
       "You can only delete your own posts": "Вы можете удалять только свои записи.",
+      "You can only delete your own wallpaper within five minutes of publishing": "Удалить можно только свой фон в течение пяти минут после загрузки.",
       "Not found": "Запрошенные данные не найдены.",
       "Invalid JSON": "Не удалось обработать запрос.",
       "Invalid request": "Не удалось обработать запрос.",
@@ -331,10 +348,15 @@ export async function api<T>(
       "Too many attempts, try again later.": "Слишком много попыток. Попробуйте позже.",
     };
     const safe = (data.error && known[data.error]) ||
+      (options.method === "POST" && path.endsWith("/poll") && res.status === 404 && data.error?.startsWith("Route not found:") ? "Сервер пока не поддерживает опросы. Обновите API и повторите отправку." : "") ||
       (path === "/auth/register" && res.status === 409 ? "Этот адрес почты или ID профиля уже заняты." : "") ||
       (res.status === 413 ? "Файл слишком большой." : res.status === 429 ? "Слишком много запросов. Попробуйте позже." : `Не удалось выполнить запрос (код ${res.status}).`);
     if (data.restriction?.kind === "account" && !path.startsWith("/auth/")) {
       window.dispatchEvent(new CustomEvent("account-restricted", { detail: data.restriction }));
+    }
+    if (data.interactionDenied) {
+      showInteractionDenial(data.interactionDenied);
+      throw new ApiError(res.status, interactionText(data.interactionDenied), data.error, undefined, data.interactionDenied);
     }
     const wait = res.status === 429 ? retrySeconds(res, maxRateLimitWindowSeconds) : undefined;
     throw new ApiError(res.status, data.restriction ? restrictionText(data.restriction) : wait

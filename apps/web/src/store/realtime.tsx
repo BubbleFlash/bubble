@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient, type InfiniteData, type QueryKey } from "@tanstack/react-query";
 import type { MessageDTO, NotificationDTO, Page } from "@commune/shared";
+import InteractionToasts from "../components/InteractionToasts";
+import { refreshInteractionQueries } from "../hooks/useInteraction";
+import { invalidatePostPoll } from "../hooks/usePollVote";
 import NotificationToasts from "../components/NotificationToasts";
 import { refreshMessageQueries, updateLatestThreadPage, type ThreadPage } from "../hooks/useMessages";
 import { isRealtimeConnected, realtimeEnabled, startRealtime, stopRealtime } from "../lib/realtime";
 import { hideNotificationToasts, invalidateNotificationQueries, notificationVersion } from "../lib/notifications";
-import { isViewingConversation, playSound } from "../lib/sound";
+import { isConversationMuted, isViewingConversation, playSound } from "../lib/sound";
 import { useAuth } from "./auth";
 import { useUnreadCount } from "../hooks/useSocial";
 
@@ -73,7 +76,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
     });
 
     startRealtime({
-      onMessage: ({ message }) => {
+      onMessage: ({ message, muted }) => {
         const key = ["thread", message.conversationId];
         const fetching = qc.getQueryState(key)?.fetchStatus === "fetching";
         // An older REST snapshot must never overwrite this event. This also covers
@@ -82,17 +85,23 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         updateLatestThreadPage(qc, message.conversationId, (old) => {
           const next = appendUnique(old, message);
           // A new message from me means the other person has not seen it yet.
-          if (message.senderId === userId && old.conversation) {
-            return { ...next, conversation: { ...old.conversation, seenByOther: false } };
+          if (message.senderId === userId && old.conversation && next !== old) {
+            return { ...next, conversation: { ...old.conversation, seenByOther: false, unreadByOther: old.conversation.unreadByOther === undefined ? undefined : old.conversation.unreadByOther + 1 } };
           }
           return next;
         });
-        if (fetching || message.hasRepost) void invalidate(key, true);
+        if (fetching || message.hasRepost || message.poll) void invalidate(key, true);
         void invalidate(["conversations"]);
         if (message.senderId !== userId) {
           void invalidate(["unread-messages"]);
-          // A chime for someone else's message, unless you are already reading that conversation.
-          if (!isViewingConversation(message.conversationId)) void playSound("message", { userId, eventId: `message/${message.id}` });
+          const convos = qc.getQueryData<Array<{ id: string; mutedUntil?: string | null }>>(["conversations"]);
+          const cachedMute = convos?.find((c) => c.id === message.conversationId)?.mutedUntil;
+          if (
+            !isViewingConversation(message.conversationId) &&
+            !muted && !isConversationMuted(cachedMute)
+          ) {
+            void playSound("message", { userId, eventId: `message/${message.id}` });
+          }
         }
       },
       onRead: ({ conversationId, readerId }) => {
@@ -103,11 +112,14 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         }
         updateLatestThreadPage(qc, conversationId, (old) =>
           old.conversation
-            ? { ...old, conversation: { ...old.conversation, seenByOther: true } }
+            ? { ...old, conversation: { ...old.conversation, seenByOther: true, unreadByOther: 0 } }
             : old,
         );
+        void invalidate(["thread", conversationId], true);
         void invalidate(["conversations"]);
       },
+      onInteractionChanged: () => { void refreshInteractionQueries(qc); },
+      onPollChanged: ({ postId }) => invalidatePostPoll(qc, postId),
       onMessageChanged: ({ conversationId }) => {
         if (document.visibilityState === "visible") void refreshMessageQueries(qc, conversationId);
         else {
@@ -170,6 +182,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         }
       },
       onResync: () => {
+        void refreshInteractionQueries(qc);
         // Events sent while the connection was down are gone, so ask the server what changed.
         for (const key of [
           "thread",
@@ -194,6 +207,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   return (
     <>
       {children}
+      {userId && <InteractionToasts key={userId} appearance={user?.appearance} />}
       {userId && <NotificationToasts
         appearance={user?.appearance}
         items={toasts.filter((toast) => toast.userId === userId).map(({ item }) => item)}

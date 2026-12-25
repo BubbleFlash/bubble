@@ -194,3 +194,8 @@ export function isViewingConversation(conversationId: string): boolean {
     window.location.pathname === `/messages/${conversationId}`
   );
 }
+export function isConversationMuted(mutedUntil?: string | null): boolean {
+  if (!mutedUntil) return false;
+  const untilMs = Date.parse(mutedUntil);
+  return Number.isFinite(untilMs) && untilMs > Date.now();
+}

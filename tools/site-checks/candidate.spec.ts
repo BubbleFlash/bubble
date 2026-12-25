@@ -1,6 +1,6 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-import { DEFAULT_COMMUNITY_PERMISSIONS, SITE_TEAM_DEFAULT_NOTE, SITE_TEAM_DEFAULT_ORDER, SITE_TEAM_DEFAULT_TITLES, rateLimitDefaults, type RateLimitSettingsDTO, type SiteTeamSettingsDTO } from "@commune/shared";
+import { DEFAULT_COMMUNITY_PERMISSIONS, POLL_MAX_OPTIONS, SITE_TEAM_DEFAULT_NOTE, SITE_TEAM_DEFAULT_ORDER, SITE_TEAM_DEFAULT_TITLES, rateLimitDefaults, type RateLimitSettingsDTO, type SiteTeamSettingsDTO } from "@commune/shared";
 import type { AccountUser, ClientNetworkEvent, CommentDTO, CreateCommentInput, MetricsReport, MusicUploadJob, NetworkReport, NotificationDTO, NotificationNewEvent, PostDTO, ReadNotificationsInput, UserSummaryDTO } from "@commune/shared";
 
 const createdAt = "2026-11-17T00:00:00Z";
@@ -73,6 +73,7 @@ async function installFixtures(
       developers: [], artists: [], testers: [], moderators: [], administrators: [],
     } } });
     if (path === "/music/picker") return route.fulfill({ json: { tracks: [], nextCursor: null } });
+    if (path === "/music/uploads") return route.fulfill({ json: [] });
     if (path === "/posts/fixture-0") return route.fulfill({ json: posts[0] });
     if (path === "/music/library/status") return route.fulfill({ json: { ids: [] } });
     if (path === "/link-preview") return route.fulfill({ json: { preview: null } });
@@ -87,11 +88,536 @@ async function installFixtures(
   return () => refreshes;
 }
 
+test("polls can be composed and voted on in posts and messages", async ({ page, browserName }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const postId = "poll-post";
+  const messageId = "poll-message";
+  const conversation = { id: "poll-thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 0, seenByOther: true };
+  const targetDate = new Date();
+  targetDate.setDate(targetDate.getDate() + 2);
+  targetDate.setHours(18, 45, 0, 0);
+  const dateLabel = targetDate.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" });
+  const closesAt = targetDate.toISOString();
+  const draft = { question: "Что выбрать?", options: ["Чай", "Кофе"], closesAt, resultsVisibility: "afterVote" as const };
+  const empty = { closesAt, question: draft.question, options: draft.options.map(text => ({ text, votes: 0, percent: 0 })), totalVotes: 0, myVote: null, resultsVisibility: draft.resultsVisibility, resultsVisible: true };
+  const voted = { ...empty, options: [{ text: "Чай", votes: 0, percent: 0 }, { text: "Кофе", votes: 1, percent: 100 }], totalVotes: 1, myVote: 1, resultsVisible: true };
+  let savedPost: PostDTO | undefined;
+  let savedMessage: import("@commune/shared").MessageDTO | undefined;
+  let supportsPolls = false;
+  let legacyWrites = 0;
+  await page.route(/\/api\/posts(?:\?.*)?$/, (route) => {
+    if (route.request().method() === "POST") {
+      legacyWrites++;
+      return route.fulfill({ status: 201, json: { ...posts[0], content: route.request().postDataJSON().content } });
+    }
+    return route.fulfill({ json: { items: savedPost ? [savedPost] : [], nextCursor: null } });
+  });
+  await page.route("**/api/posts/poll", (route) => {
+    if (!supportsPolls) return route.fulfill({ status: 404, json: { error: "Route not found: POST /api/posts/poll" } });
+    expect(route.request().postDataJSON()).toMatchObject({ content: "123", poll: draft, adult: true, visibility: "friends" });
+    savedPost = { ...posts[0]!, id: postId, content: "123", musicAttachments: [], poll: empty };
+    return route.fulfill({ status: 201, json: savedPost });
+  });
+  await page.route(`**/api/posts/${postId}/poll/vote`, (route) => {
+    if (route.request().method() === "DELETE") {
+      savedPost = { ...savedPost!, poll: empty };
+      return route.fulfill({ json: empty });
+    }
+    expect(route.request().postDataJSON()).toEqual({ options: [1] });
+    savedPost = { ...savedPost!, poll: voted };
+    return route.fulfill({ json: voted });
+  });
+  await page.route("**/api/messages", (route) => route.fulfill({ json: [conversation] }));
+  await page.route("**/api/messages/poll-thread", (route) => {
+    if (route.request().method() === "POST") {
+      legacyWrites++;
+      return route.fulfill({ status: 201, json: { id: messageId, conversationId: conversation.id, senderId: viewer.id, text: route.request().postDataJSON().text, createdAt } });
+    }
+    return route.fulfill({ json: { conversation, items: savedMessage ? [savedMessage] : [], nextCursor: null } });
+  });
+  await page.route("**/api/messages/poll-thread/poll", (route) => {
+    if (!supportsPolls) return route.fulfill({ status: 404, json: { error: "Route not found: POST /api/messages/poll-thread/poll" } });
+    expect(route.request().postDataJSON()).toMatchObject({ text: "123", poll: draft });
+    savedMessage = { id: messageId, conversationId: conversation.id, senderId: viewer.id, text: "123", createdAt, poll: empty };
+    return route.fulfill({ status: 201, json: savedMessage });
+  });
+  await page.route(`**/api/messages/poll-thread/items/${messageId}/poll/vote`, (route) => {
+    if (route.request().method() === "DELETE") {
+      savedMessage = { ...savedMessage!, poll: empty };
+      return route.fulfill({ json: empty });
+    }
+    expect(route.request().postDataJSON()).toEqual({ options: [1] });
+    savedMessage = { ...savedMessage!, poll: voted };
+    return route.fulfill({ json: voted });
+  });
+  await page.route("**/api/messages/poll-thread/read", (route) => route.fulfill({ status: 204 }));
+
+  const verifyModalFrame = async (dialog: Locator) => {
+    await expect(dialog.locator(":scope > .aero-dialog-frame__titlebar")).toHaveCSS("height", "26px");
+    const titlebar = (await dialog.locator(":scope > .aero-dialog-frame__titlebar").boundingBox())!;
+    const title = (await dialog.locator(":scope > .aero-dialog-frame__titlebar h2").boundingBox())!;
+    expect(Math.abs(title.y + title.height / 2 - titlebar.y - titlebar.height / 2)).toBeLessThan(2);
+  };
+  const fillPoll = async () => {
+    const modal = page.getByRole("dialog", { name: "Создание опроса" });
+    await expect(modal).toBeVisible();
+    await verifyModalFrame(modal);
+    await expect(modal.getByRole("checkbox", { name: "Скрыть результаты от участников до завершения" })).not.toBeChecked();
+    const modalBounds = await modal.boundingBox();
+    await modal.getByRole("textbox", { name: "Вопрос" }).fill(draft.question);
+    const addAnswer = modal.getByRole("textbox", { name: "Добавить ответ", exact: true });
+    await expect(addAnswer).toHaveCount(1);
+    await expect(modal.locator(".poll-editor__option input")).toHaveCount(1);
+    await modal.getByRole("textbox", { name: "Вопрос" }).press("Enter");
+    await expect(addAnswer).toBeFocused();
+    await addAnswer.fill(draft.options[0]!);
+    await modal.getByRole("textbox", { name: "Вариант 1", exact: true }).press("Enter");
+    await expect(addAnswer).toBeFocused();
+    const attach = modal.getByRole("button", { name: "Прикрепить опрос" });
+    await expect(attach).toBeDisabled();
+    await expect(addAnswer).toHaveCount(1);
+    await addAnswer.fill(draft.options[0]!);
+    await expect(attach).toBeEnabled();
+    await modal.getByRole("textbox", { name: "Вариант 2", exact: true }).fill(draft.options[1]!);
+    await modal.getByRole("textbox", { name: "Вариант 2", exact: true }).press("Enter");
+    await expect(addAnswer).toBeFocused();
+    await addAnswer.press("Enter");
+    await expect(modal).toBeVisible();
+    await addAnswer.fill("Лишний ответ");
+    await expect(modal.locator(".poll-editor__option input")).toHaveCount(4);
+    await modal.getByRole("textbox", { name: "Вариант 3", exact: true }).clear();
+    await modal.getByRole("textbox", { name: "Вопрос" }).focus();
+    await expect(modal.locator(".poll-editor__option input")).toHaveCount(3);
+    await expect(addAnswer).toHaveCount(1);
+    await modal.getByRole("button", { name: /Завершение опроса/ }).click();
+    const deadlineDialog = page.getByRole("dialog", { name: "Завершение опроса", exact: true });
+    await verifyModalFrame(deadlineDialog);
+    const saveDeadline = deadlineDialog.getByRole("button", { name: "Сохранить" });
+    await expect(saveDeadline).toBeInViewport({ ratio: 1 });
+    await expect(deadlineDialog.getByRole("button", { name: "Без срока" })).toBeInViewport({ ratio: 1 });
+    const editorHeight = await modal.locator(".poll-editor").evaluate(el => el.scrollHeight);
+    await deadlineDialog.getByRole("button", { name: "Выбрать дату" }).click();
+    const calendar = page.getByRole("dialog", { name: "Календарь" });
+    await expect(calendar).toBeVisible();
+    await verifyModalFrame(calendar);
+    expect(await modal.locator(".poll-editor").evaluate(el => el.scrollHeight)).toBe(editorHeight);
+    const calendarBounds = await calendar.boundingBox();
+    for (let month = 0; month < 3; month++) {
+      await calendar.getByRole("button", { name: "Следующий месяц" }).click();
+      expect(await calendar.boundingBox()).toEqual(calendarBounds);
+    }
+    for (let month = 0; month < 3; month++) {
+      await calendar.getByRole("button", { name: "Предыдущий месяц" }).click();
+      expect(await calendar.boundingBox()).toEqual(calendarBounds);
+    }
+    const now = new Date();
+    const todayLabel = now.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" });
+    const today = calendar.getByRole("button", { name: todayLabel, exact: true });
+    const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
+    const yesterdayLabel = yesterday.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" });
+    const pastDay = calendar.getByRole("button", { name: yesterdayLabel, exact: true });
+    if (await pastDay.count()) {
+      await expect(pastDay).toBeDisabled();
+      await expect(pastDay).toHaveCSS("opacity", "0.45");
+      await expect(pastDay).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    }
+    const previousMonth = calendar.getByRole("button", { name: "Предыдущий месяц" });
+    if (await previousMonth.isDisabled()) {
+      await expect(previousMonth).toHaveCSS("opacity", "0.45");
+      await expect(previousMonth).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    }
+    if (await today.count() && await today.isEnabled() && now.getHours() > 0) {
+      await today.click();
+      const hourField = deadlineDialog.getByRole("spinbutton", { name: "Часы" });
+      await hourField.fill("00");
+      await deadlineDialog.getByRole("spinbutton", { name: "Минуты" }).fill("00");
+      await expect(saveDeadline).toBeDisabled();
+      await hourField.press("ArrowDown");
+      await expect(hourField).toHaveValue("23");
+      await expect(saveDeadline).toBeEnabled();
+      await deadlineDialog.getByRole("button", { name: "Выбрать дату" }).click();
+    }
+    const day = calendar.getByRole("button", { name: dateLabel, exact: true });
+    if (!await day.count()) await calendar.getByRole("button", { name: "Следующий месяц" }).click();
+    await day.click();
+    await expect(calendar).toHaveCount(0);
+    const hourField = deadlineDialog.getByRole("spinbutton", { name: "Часы" });
+    const minuteField = deadlineDialog.getByRole("spinbutton", { name: "Минуты" });
+    await hourField.fill("00");
+    await minuteField.fill("35");
+    await hourField.hover();
+    await page.mouse.wheel(0, 100);
+    await expect(hourField).toHaveValue("23");
+    await expect(minuteField).toHaveValue("35");
+    await page.mouse.wheel(0, -100);
+    await expect(hourField).toHaveValue("00");
+    await expect(minuteField).toHaveValue("35");
+    await hourField.fill("23");
+    await minuteField.fill("55");
+    await minuteField.press("ArrowUp");
+    await expect(hourField).toHaveValue("00");
+    await expect(minuteField).toHaveValue("05");
+    await minuteField.press("ArrowDown");
+    await expect(hourField).toHaveValue("23");
+    await expect(minuteField).toHaveValue("55");
+    await hourField.fill("17");
+    await minuteField.fill("35");
+    await hourField.hover();
+    await page.mouse.wheel(0, -100);
+    await expect(hourField).toHaveValue("18");
+    await minuteField.hover();
+    await page.mouse.wheel(0, -100);
+    await expect(minuteField).toHaveValue("45");
+    await minuteField.press("ArrowDown");
+    await expect(minuteField).toHaveValue("35");
+    await minuteField.press("ArrowUp");
+    await expect(minuteField).toHaveValue("45");
+    if (browserName === "chromium" && (page.viewportSize()?.width ?? 1280) < 600) {
+      await minuteField.scrollIntoViewIfNeeded();
+      const box = (await minuteField.boundingBox())!;
+      const x = box.x + box.width / 2, y = box.y + box.height / 2;
+      const session = await page.context().newCDPSession(page);
+      try {
+        await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+        await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + 32 }] });
+        await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await expect(minuteField).toHaveValue("35");
+        await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+        await session.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - 32 }] });
+        await session.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await expect(minuteField).toHaveValue("45");
+      } finally { await session.detach(); }
+    }
+    await saveDeadline.click();
+    await expect(deadlineDialog).toHaveCount(0);
+    expect(await modal.boundingBox()).toEqual(modalBounds);
+    await expect(attach).toBeEnabled();
+    await attach.click();
+    await expect(modal).toHaveCount(0);
+    await expect(page.locator(".poll-attachment")).toContainText(draft.question);
+  };
+  const verifyDraft = async () => {
+    await page.getByRole("button", { name: "Редактировать опрос" }).click();
+    const modal = page.getByRole("dialog", { name: "Редактирование опроса" });
+    await expect(modal.getByRole("textbox", { name: "Вопрос" })).toHaveValue(draft.question);
+    await modal.getByRole("button", { name: /Завершение опроса/ }).click();
+    const deadlineDialog = page.getByRole("dialog", { name: "Завершение опроса", exact: true });
+    await expect(deadlineDialog.getByRole("button", { name: "Выбрать дату" })).toHaveAttribute("title", dateLabel);
+    await expect(deadlineDialog.getByRole("spinbutton", { name: "Часы" })).toHaveValue("18");
+    await expect(deadlineDialog.getByRole("spinbutton", { name: "Минуты" })).toHaveValue("45");
+    await deadlineDialog.getByRole("button", { name: "Выбрать дату" }).click();
+    await expect(page.getByRole("dialog", { name: "Календарь" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog", { name: "Календарь" })).toHaveCount(0);
+    await expect(deadlineDialog).toBeVisible();
+    await deadlineDialog.getByRole("button", { name: "Без срока" }).click();
+    await expect(modal.getByRole("button", { name: /Завершение опроса/ })).toContainText("Без срока");
+    await modal.getByRole("textbox", { name: "Вопрос" }).fill("Несохранённое изменение");
+    await modal.getByRole("button", { name: "Отмена" }).click();
+    await expect(page.locator(".poll-attachment")).toContainText(draft.question);
+  };
+  const vote = async (card: Locator) => {
+    await expect(card).toContainText(draft.question);
+    await expect(card.locator(".poll-card__stats")).toHaveCount(2);
+    await expect(card.locator(".poll-card__option-label > span").first()).toHaveCSS("-webkit-text-stroke-color", "rgba(0, 0, 0, 0)");
+    await expect(card.getByRole("button", { name: /Кофе/ })).toContainText("0%");
+    await card.getByRole("button", { name: /Кофе/ }).locator(".aero-progress").click({ position: { x: 2, y: 2 } });
+    await expect(card.getByRole("button", { name: /Кофе/ })).toHaveAttribute("aria-pressed", "true");
+    await expect(card.getByRole("button", { name: /Кофе/ })).toContainText("100%");
+    expect(await card.locator(".poll-card__option[data-selected] .poll-card__option-label > span").evaluate(label => {
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return range.getClientRects().length;
+    })).toBe(1);
+    await expect(card.getByRole("button", { name: /Чай/ })).toContainText("0%");
+    await expect(card.getByRole("button", { name: /Чай/ })).toBeDisabled();
+    await card.getByRole("button", { name: "Действия с опросом" }).click();
+    await card.getByRole("button", { name: "Отменить голос" }).click();
+    await expect(card.getByRole("button", { name: /Кофе/ })).toBeEnabled();
+    await card.getByRole("button", { name: /Кофе/ }).click();
+    await expect(card.getByRole("button", { name: /Кофе/ })).toHaveAttribute("aria-pressed", "true");
+  };
+  await page.goto(origin);
+  await page.getByRole("textbox", { name: "Написать запись" }).fill("123");
+  const addPoll = page.getByRole("button", { name: "Опрос", exact: true });
+  const pollButtonBox = await addPoll.boundingBox();
+  const audience = page.getByRole("button", { name: "Видимость записи: Для всех" });
+  const visibilityBox = await audience.boundingBox();
+  await expect(addPoll).toHaveText("");
+  await expect(page.locator(".composer-row > *")).toHaveCount(1);
+  expect(pollButtonBox).not.toBeNull();
+  expect(visibilityBox).not.toBeNull();
+  expect(pollButtonBox!.x + pollButtonBox!.width <= visibilityBox!.x || pollButtonBox!.y + pollButtonBox!.height <= visibilityBox!.y).toBe(true);
+  await audience.click();
+  const menu = page.getByRole("group", { name: "Видимость записи" });
+  expect((await menu.boundingBox())!.x).toBeCloseTo(visibilityBox!.x, 0);
+  await menu.getByText("Только друзья", { exact: true }).click();
+  await menu.getByText("18+", { exact: true }).click();
+  await expect(menu.getByRole("checkbox", { name: "Только друзья" })).toBeChecked();
+  await expect(menu.getByRole("checkbox", { name: "Фото 18+" })).toBeChecked();
+  await page.getByRole("button", { name: "Видимость записи: Друзья · 18+" }).click();
+  await expect(menu).toHaveCount(0);
+  await addPoll.click();
+  const firstModal = page.getByRole("dialog", { name: "Создание опроса" });
+  await firstModal.getByRole("textbox", { name: "Вопрос" }).fill("Отменённый опрос");
+  const firstBounds = await firstModal.boundingBox();
+  for (let count = 1; count <= POLL_MAX_OPTIONS; count++) await firstModal.getByRole("textbox", { name: "Добавить ответ", exact: true }).fill(`Ответ ${count}`);
+  await expect(firstModal.getByRole("textbox", { name: "Добавить ответ", exact: true })).toHaveCount(0);
+  await firstModal.getByRole("checkbox", { name: "Скрыть результаты от участников до завершения" }).check();
+  await expect(firstModal.getByRole("checkbox", { name: "Скрыть результаты от участников до завершения" })).toBeChecked();
+  const modalScrollbar = await firstModal.locator(".poll-editor").evaluate(el => CSS.supports("selector(::-webkit-scrollbar)") ? getComputedStyle(el, "::-webkit-scrollbar-thumb").backgroundImage : getComputedStyle(el).scrollbarColor);
+  expect(modalScrollbar).not.toBe("none");
+  expect(modalScrollbar).not.toBe("auto");
+  const width = await firstModal.locator(".poll-editor").evaluate(el => CSS.supports("selector(::-webkit-scrollbar)") ? getComputedStyle(el, "::-webkit-scrollbar").width : undefined);
+  if (width !== undefined) expect(width).toBe("16px");
+  expect(await firstModal.boundingBox()).toEqual(firstBounds);
+  await expect(firstModal.getByRole("button", { name: "Отмена" })).toBeInViewport();
+  await expect(firstModal.getByRole("button", { name: "Прикрепить опрос" })).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await expect(firstModal).toHaveCount(0);
+  await expect(page.locator(".poll-attachment")).toHaveCount(0);
+  await addPoll.click();
+  await fillPoll();
+  const publish = page.getByRole("button", { name: "Опубликовать" });
+  const attachment = page.locator(".composer > .poll-attachment");
+  await expect(attachment).toHaveCSS("margin-top", "8px");
+  await expect(attachment).toHaveCSS("margin-bottom", "8px");
+  await publish.click();
+  await expect(page.getByText("Сервер пока не поддерживает опросы. Обновите API и повторите отправку.")).toBeVisible();
+  await verifyDraft();
+  await expect(page.getByRole("textbox", { name: "Написать запись" })).toHaveValue("123");
+  expect(legacyWrites).toBe(0);
+  supportsPolls = true;
+  await publish.click();
+  await expect(page.getByRole("button", { name: "Видимость записи: Для всех" })).toBeVisible();
+  const post = page.locator(`[data-post-id="${postId}"]`).getByRole("region", { name: "Опрос" });
+  await vote(post);
+
+  supportsPolls = false;
+  await page.goto(`${origin}/messages/poll-thread`);
+  const messageDraft = page.getByRole("textbox", { name: "Сообщение", exact: true });
+  await messageDraft.fill(Array.from({ length: 40 }, (_, index) => `Строка ${index}`).join("\n"));
+  await expect.poll(() => messageDraft.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  await expect(messageDraft).toHaveCSS("scrollbar-width", "none");
+  await messageDraft.press("Control+Home");
+  await messageDraft.hover();
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => messageDraft.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await messageDraft.fill("123");
+  await page.getByRole("button", { name: "Вложения" }).click();
+  await page.getByRole("button", { name: "Опрос", exact: true }).click();
+  await fillPoll();
+  const send = page.getByRole("button", { name: "Отправить" });
+  await send.click();
+  await expect(page.getByText("Сервер пока не поддерживает опросы. Обновите API и повторите отправку.")).toBeVisible();
+  await verifyDraft();
+  await expect(page.getByRole("textbox", { name: "Сообщение", exact: true })).toHaveValue("123");
+  expect(legacyWrites).toBe(0);
+  supportsPolls = true;
+  await send.click();
+  const message = page.locator(`#message-${messageId}`).getByRole("region", { name: "Опрос" });
+  await vote(message);
+});
+
+test("poll author receives updated results without voting", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: { accessToken: "fixture", user: { ...viewer, appearance: { accentColor: "#000000" } } } }));
+  let totalVotes = 0;
+  let closed = false;
+  let changed: (() => void) | undefined;
+  await page.route(/\/api\/posts(?:\?.*)?$/, route => route.fulfill({ json: {
+    items: [{ ...posts[0], author: viewer, poll: {
+      question: "Опрос автора", options: [{ text: "Да", votes: totalVotes, percent: totalVotes ? 100 : 0 }, { text: "Нет", votes: 0, percent: 0 }],
+      totalVotes, myVote: null, myVotes: [], canClose: !closed, canVote: !closed, closed, resultsVisibility: "afterClose", resultsVisible: true,
+    } }], nextCursor: null,
+  } }));
+  await page.routeWebSocket("**/socket.io/?**", socket => {
+    socket.onMessage(message => {
+      if (String(message).startsWith("40")) {
+        socket.send('40{"sid":"fixture"}');
+        changed = () => socket.send('42["poll:changed",{"postId":"fixture-0"}]');
+      }
+    });
+    socket.send('0{"sid":"fixture","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}');
+  });
+  await page.goto(origin);
+  const poll = page.locator('[data-post-id="fixture-0"]').getByRole("region", { name: "Опрос" });
+  const answer = poll.getByRole("button", { name: /Да/ });
+  await expect(answer).toContainText("0%");
+  await expect(poll.getByText("До завершения результаты видите только вы", { exact: false })).toBeVisible();
+  await expect.poll(() => Boolean(changed)).toBe(true);
+  totalVotes = 1;
+  changed!();
+  await expect(answer).toContainText("100%");
+  const bar = answer.locator(".aero-progress");
+  const bounds = (await answer.boundingBox())!;
+  const barBounds = (await bar.boundingBox())!;
+  expect(barBounds.height).toBeCloseTo(bounds.height - 2, 0);
+  expect(barBounds.width).toBeCloseTo(bounds.width - 2, 0);
+  const fill = bar.locator(".aero-progress__fill");
+  expect((await fill.boundingBox())!.width).toBeCloseTo(barBounds.width, 0);
+  expect(await fill.evaluate(el => getComputedStyle(el).getPropertyValue("--poll-scale-accent").trim())).toBe("#000000");
+  const label = answer.locator(".poll-card__option-label > span");
+  await expect(label).toHaveCSS("-webkit-text-stroke-width", "1.6px");
+  await expect(label).not.toHaveCSS("-webkit-text-stroke-color", "rgba(0, 0, 0, 0)");
+  await expect(label).not.toHaveCSS("text-shadow", "none");
+  await expect(answer).toHaveAttribute("aria-pressed", "false");
+  await expect(answer).toBeEnabled();
+  closed = true;
+  changed!();
+  await expect(poll.getByText("До завершения результаты видите только вы", { exact: false })).toHaveCount(0);
+  await expect(answer).toBeDisabled();
+});
+
+
+test("open poll voters appear in a stable modal grouped into answer tabs", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const postId = "open-poll-voters";
+  const conversation = { id: "voter-thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 0, seenByOther: true };
+  const names = ["Чай", "Кофе", "Вода", ...Array.from({ length: 7 }, (_, index) => `Вариант ${index + 4}`)];
+  const poll = { question: "Напитки", options: names.map((text, index) => ({ text, votes: index === 0 ? 51 : index === 1 ? 2 : 0, percent: 0 })),
+    totalVotes: 52, myVote: null, anonymous: false, resultsVisibility: "always" as const, resultsVisible: true, canViewVoters: true };
+  const posted = { ...posts[0]!, id: postId, musicAttachments: [], poll };
+  const message = { id: "voter-message", conversationId: conversation.id, senderId: viewer.id, text: "", createdAt, poll };
+  const tea = Array.from({ length: 51 }, (_, index) => ({
+    id: `tea-${index}`, username: `tea_voter_${index}`, displayName: index === 0 ? "Мария" : `Гость ${index}`,
+    avatarUrl: index === 0 ? "/fixture-voter-avatar.svg" : null, options: index === 0 ? [0, 1] : [0],
+  }));
+  const coffee = [tea[0]!, { id: "coffee-1", username: "coffee_voter", displayName: "Алексей", avatarUrl: null, options: [1] }];
+  const requests: { path: string; option: string | null; after: string | null }[] = [];
+  await page.route("**/fixture-voter-avatar.svg*", route => route.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#438ac0"/></svg>' }));
+  await page.route(/\/api\/posts(?:\?.*)?$/, route => route.fulfill({ json: { items: [posted], nextCursor: null } }));
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  await page.route("**/api/messages/voter-thread", route => route.fulfill({ json: { conversation, items: [message], nextCursor: null } }));
+  await page.route("**/api/messages/voter-thread/read", route => route.fulfill({ status: 204 }));
+  await page.route(url => url.pathname.endsWith("/poll/voters"), route => {
+    const url = new URL(route.request().url());
+    const option = url.searchParams.get("option");
+    const after = url.searchParams.get("after");
+    requests.push({ path: url.pathname, option, after });
+    const items = option === "0" ? after ? tea.slice(50) : tea.slice(0, 50) : option === "1" ? coffee : [];
+    return route.fulfill({ json: { items, nextCursor: option === "0" && !after ? "tea-50" : null } });
+  });
+
+  async function open(card: Locator) {
+    await card.getByRole("button", { name: "Действия с опросом" }).click();
+    await card.getByRole("button", { name: "Посмотреть голоса" }).click();
+    const modal = page.getByRole("dialog", { name: "Проголосовавшие" });
+    await expect(modal).toBeVisible();
+    await expect(modal.locator(":scope > .aero-dialog-frame__titlebar")).toHaveCSS("height", "26px");
+    await expect(modal.getByRole("tab", { name: "Чай" })).toHaveAttribute("aria-selected", "true");
+    return modal;
+  }
+  await page.goto(origin);
+  const card = page.locator(`[data-post-id="${postId}"]`).getByRole("region", { name: "Опрос" });
+  const modal = await open(card);
+  const bounds = await modal.boundingBox();
+  const panel = modal.getByRole("tabpanel");
+  await expect(panel.getByRole("link", { name: "Мария", exact: true })).toHaveAttribute("href", "/u/tea_voter_0");
+  await expect(panel.getByRole("link", { name: "Мария", exact: true }).locator("img.avatar")).toHaveCount(1);
+  await panel.getByRole("link", { name: "Мария", exact: true }).hover();
+  await expect(panel.getByRole("link", { name: "Мария", exact: true })).toHaveCSS("background-image", "none");
+  await expect(panel.getByRole("link", { name: "Мария", exact: true })).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(panel.getByRole("link", { name: "Гость 1", exact: true }).locator(".avatar-fallback")).toHaveCount(1);
+  await expect(panel.getByRole("link")).toHaveCount(50);
+  await expect(panel).toHaveCSS("overflow-y", "auto");
+  await expect.poll(() => panel.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  const closeButton = modal.getByRole("button", { name: "Закрыть", exact: true });
+  const footerBounds = await closeButton.boundingBox();
+  const tabsBounds = await modal.getByRole("tablist").boundingBox();
+  await panel.hover();
+  await page.mouse.wheel(0, 400);
+  await expect.poll(() => panel.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect(await modal.boundingBox()).toEqual(bounds);
+  expect(await closeButton.boundingBox()).toEqual(footerBounds);
+  expect(await modal.getByRole("tablist").boundingBox()).toEqual(tabsBounds);
+  const scrollbarWidth = await panel.evaluate(el => CSS.supports("selector(::-webkit-scrollbar)") ? getComputedStyle(el, "::-webkit-scrollbar").width : undefined);
+  if (scrollbarWidth !== undefined) expect(scrollbarWidth).toBe("16px");
+  await modal.getByRole("button", { name: "Показать ещё" }).click();
+  await expect(panel.getByRole("link")).toHaveCount(51);
+  await panel.getByRole("link", { name: "Гость 50", exact: true }).scrollIntoViewIfNeeded();
+  await expect(panel.getByRole("link", { name: "Гость 50", exact: true })).toBeInViewport();
+  expect(await closeButton.boundingBox()).toEqual(footerBounds);
+  expect(requests.some(req => req.option === "0" && req.after === "tea-50")).toBe(true);
+  await modal.getByRole("tab", { name: "Кофе" }).click();
+  await expect(panel.getByRole("link")).toHaveCount(2);
+  await expect.poll(() => panel.evaluate(el => el.scrollHeight <= el.clientHeight)).toBe(true);
+  await expect(panel.getByRole("link", { name: "Мария" })).toBeVisible();
+  await expect(panel.getByRole("link", { name: "Алексей" })).toBeVisible();
+  await expect(panel.getByRole("link", { name: "Гость 1", exact: true })).toHaveCount(0);
+  expect(await modal.boundingBox()).toEqual(bounds);
+  await modal.getByRole("tab", { name: "Кофе" }).press("End");
+  await expect(modal.getByRole("tab", { name: "Вариант 10" })).toHaveAttribute("aria-selected", "true");
+  await expect(panel).toContainText("За этот вариант пока никто не проголосовал.");
+  expect(await modal.boundingBox()).toEqual(bounds);
+  await modal.getByRole("tab", { name: "Вариант 10" }).press("Home");
+  await expect(modal.getByRole("tab", { name: "Чай" })).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Escape");
+  await expect(modal).toHaveCount(0);
+  await expect(card).toBeVisible();
+
+  await page.goto(origin + "/messages/voter-thread");
+  const messageModal = await open(page.locator("#message-voter-message").getByRole("region", { name: "Опрос" }));
+  await messageModal.getByRole("tab", { name: "Кофе" }).click();
+  await expect(messageModal.getByRole("link", { name: "Алексей" })).toBeVisible();
+  expect(requests.some(req => req.path === "/api/messages/voter-thread/items/voter-message/poll/voters" && req.option === "1")).toBe(true);
+  await messageModal.getByRole("button", { name: "Закрыть", exact: true }).click();
+  await expect(messageModal).toHaveCount(0);
+});
+
 async function moveCaretToEnd(field: Locator) {
   await field.evaluate((element: HTMLTextAreaElement) => {
     element.setSelectionRange(element.value.length, element.value.length);
   });
 }
+
+test("wallpaper author can remove a recent background and the control expires", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.clock.install();
+  const deadline = Date.now() + 60_000;
+  const wallpaper = { imageUrl: "/bubble-background.jpg", author: "viewer", mine: true, likeCount: 0, liked: false, favorite: true, usedByFriends: false };
+  let items = [
+    { ...wallpaper, id: "delete", name: "Удаляемый фон", deleteUntil: deadline },
+    { ...wallpaper, id: "expire", name: "Фон с истекающим сроком", deleteUntil: deadline },
+    { ...wallpaper, id: "foreign", name: "Чужой фон", author: "friend", mine: false },
+  ];
+  await page.route("**/api/wallpapers**", async (route) => {
+    if (route.request().method() === "DELETE") {
+      expect(new URL(route.request().url()).pathname).toBe("/api/wallpapers/delete");
+      items = items.filter((item) => item.id !== "delete");
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ json: { items, totalPages: 1 } });
+  });
+  await page.goto(`${origin}/settings`);
+  await page.getByRole("tab", { name: "Визуал" }).click();
+  const remove = (name: string) => page.locator(".wallpaper-tile").filter({ hasText: name }).getByRole("button", { name: "Удалить фон из каталога" });
+  await expect(remove("Удаляемый фон")).toBeVisible();
+  await expect(remove("Чужой фон")).toHaveCount(0);
+  await page.getByRole("button", { name: "Мастерская фонов" }).click();
+  const workshop = page.getByRole("dialog", { name: "Мастерская фонов" });
+  await workshop.getByRole("button", { name: "Загрузить фон" }).click();
+  await page.getByLabel("Название фона").fill("Удаляемый фон");
+  await page.getByLabel("Изображение", { exact: true }).setInputFiles("apps/web/public/icons/icon-512.png");
+  await page.getByRole("button", { name: "Загрузить в каталог" }).click();
+  await expect(workshop.getByText("Фон опубликован")).toBeVisible();
+  await expect(workshop.getByRole("button", { name: "Удалить фон из каталога" })).toHaveCount(2);
+  page.once("dialog", (dialog) => void dialog.accept());
+  await workshop.locator(".wallpaper-tile").filter({ hasText: "Удаляемый фон" }).getByRole("button", { name: "Удалить фон из каталога" }).click();
+  await expect(workshop.getByText("Удаляемый фон")).toHaveCount(0);
+  await expect(workshop.getByText("Фон удалён из каталога")).toBeVisible();
+  await expect(workshop.getByText("Фон опубликован")).toHaveCount(0);
+  await page.clock.fastForward(61_000);
+  await expect(workshop.getByRole("button", { name: "Удалить фон из каталога" })).toHaveCount(0);
+  await expect(workshop.getByText("Фон с истекающим сроком")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("Удаляемый фон")).toHaveCount(0);
+  await expect(remove("Фон с истекающим сроком")).toHaveCount(0);
+});
 
 test("single photo is centered and clipped in personal and community posts", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
@@ -190,6 +716,275 @@ test("portrait photos are fitted and rounded in grids and carousels", async ({ p
     } else {
       for (const item of (await items.all()).slice(1)) await expectFit(item);
     }
+  }
+});
+
+test("306 mobile drawer uses the desktop icons and opens friends and communities", async ({ page }) => {
+  test.skip(page.viewportSize()!.width > 1100, "Mobile drawer only");
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.goto(origin);
+  const drawer = page.getByRole("dialog", { name: "Меню" });
+  for (const [label, path, icon] of [
+    ["Друзья", "/friends", "friends"], ["Группы", "/communities", "communities"],
+  ]) {
+    await page.locator(".bottom-menu-toggle").click();
+    const link = drawer.getByRole("link", { name: label, exact: true });
+    await expect.soft(link.locator("img")).toHaveAttribute("src", `/icons/navigation/${icon}.png`, { timeout: 1000 });
+    if (page.viewportSize()!.width <= 400) {
+      await expect(link).toHaveCSS("min-height", "36px");
+      await expect(drawer.locator(".drawer-info-links")).toHaveCSS("border-top-width", "1px");
+      await drawer.getByRole("button", { name: "Выйти", exact: true }).scrollIntoViewIfNeeded();
+      await expect(drawer.getByRole("button", { name: "Выйти", exact: true })).toBeInViewport();
+    }
+    await link.click();
+    await expect(page).toHaveURL(origin + path);
+    await expect(page.getByRole("heading", { name: label, exact: true })).toBeVisible();
+  }
+});
+
+test("306 landscape photo galleries fit the actual photos in posts", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const photos = Array.from({ length: 5 }, (_, i) => `/fixture-landscape/${i}.svg`);
+  const sizes = photos.map((_, i) => ({ width: 900, height: i % 2 ? 300 : 450 }));
+  const imageDimensions = Object.fromEntries(photos.map((url, i) => [url, sizes[i]!]));
+  const landscapePost = { ...posts[0]!, id: "landscape-2", imageUrls: photos.slice(0, 2), imageDimensions, musicAttachments: [] };
+  const release = Promise.withResolvers<void>();
+  await page.route("**/fixture-landscape/*.svg", async route => {
+    await release.promise;
+    const { width, height } = imageDimensions[new URL(route.request().url()).pathname]!;
+    return route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="teal"/></svg>` });
+  });
+  await page.route("**/api/posts?*", route => route.fulfill({ json: {
+    items: [1, 2, 3, 4, 5].map(count => ({ ...posts[0]!, id: `landscape-${count}`, imageUrls: photos.slice(0, count), imageDimensions, musicAttachments: [] }))
+      .concat([{ ...posts[0]!, id: "landscape-legacy", imageUrls: photos.slice(0, 2), imageDimensions: {}, musicAttachments: [] }]), nextCursor: null,
+  } }));
+  const group = { id: "group", slug: "group", name: "Тестовое сообщество", createdAt, description: "",
+    memberCount: 1, joinedByMe: true, myRole: "owner", permissions: DEFAULT_COMMUNITY_PERMISSIONS,
+    actions: { publish: true, editAppearance: true, manageMembers: true } };
+  await page.route("**/api/posts/landscape-2", route => route.fulfill({ json: landscapePost }));
+  await page.route("**/api/communities/group", route => route.fulfill({ json: group }));
+  await page.route("**/api/communities/group/team", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/communities/group/posts", route => route.fulfill({ json: { items: [{ ...landscapePost, community: group }], nextCursor: null } }));
+  await page.goto(origin, { waitUntil: "domcontentloaded" });
+  const twoPhotos = page.locator('[data-post-id="landscape-2"] .image-gallery');
+  let reservedHeight: number;
+  try {
+    await twoPhotos.scrollIntoViewIfNeeded();
+    const bounds = (await twoPhotos.boundingBox())!;
+    reservedHeight = bounds.height;
+    expect(reservedHeight).toBeCloseTo((bounds.width - 4) / 5, 0);
+  } finally {
+    release.resolve();
+  }
+
+  for (const [id, count] of [["1", 1], ["2", 2], ["3", 3], ["4", 4], ["5", 5], ["legacy", 2]] as const) {
+    const gallery = page.locator(`[data-post-id="landscape-${id}"] .image-gallery`);
+    await gallery.scrollIntoViewIfNeeded();
+    const images = gallery.locator(".image-gallery__item:not([hidden]) img");
+    const carousel = count >= (page.viewportSize()!.width <= 600 ? 3 : 5);
+    await expect(images).toHaveCount(carousel ? 1 : count);
+    for (const image of await images.all()) {
+      await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(900);
+      await expect(image.locator("..")).not.toHaveClass(/gallery-image--waiting/);
+      await expect.poll(() => image.evaluate(img => img.parentElement!.getBoundingClientRect().height - img.getBoundingClientRect().height)).toBeLessThan(2);
+    }
+    const bounds = (await gallery.boundingBox())!;
+    if (id === "2") expect(bounds.height).toBeCloseTo(reservedHeight, 0);
+    if (carousel) {
+      await gallery.getByRole("button", { name: "Следующее фото" }).click();
+      await expect(gallery.locator(".image-gallery__count")).toHaveText(`2 / ${count}`);
+      await expect.poll(() => images.first().evaluate(img => img.parentElement!.getBoundingClientRect().height - img.getBoundingClientRect().height)).toBeLessThan(2);
+      expect((await gallery.boundingBox())!.height).toBeCloseTo(bounds.height, 0);
+      await gallery.getByRole("button", { name: "Предыдущее фото" }).click();
+      await expect(gallery.locator(".image-gallery__count")).toHaveText(`1 / ${count}`);
+    } else if (count > 1) {
+      const expectedHeight = count === 4 ? (bounds.width - 4) / 5 * 2 + 4 : count === 3 ? (bounds.width + 0.8) / 3.2 : (bounds.width - 4) / 5;
+      expect(bounds.height).toBeCloseTo(expectedHeight, 0);
+    }
+    await gallery.getByRole("button", { name: `Открыть изображение 1 из ${count}` }).click();
+    await expect(page.getByRole("dialog", { name: "Просмотр изображения" })).toBeVisible();
+    await page.keyboard.press("Escape");
+  }
+  const initialViewport = page.viewportSize()!;
+  const threePhotos = page.locator('[data-post-id="landscape-3"] .image-gallery');
+  // WebKit can exclude the styled scrollbar from the media-query width.
+  const mediaGutter = await page.evaluate(() => matchMedia(`(width: ${innerWidth}px)`).matches ? 0 : innerWidth - document.documentElement.clientWidth);
+  for (const width of [600, 601]) {
+    await page.setViewportSize({ width: width + mediaGutter, height: initialViewport.height });
+    await threePhotos.scrollIntoViewIfNeeded();
+    await expect.poll(() => page.evaluate(size => matchMedia(`(width: ${size}px)`).matches, width)).toBe(true);
+    await expect(threePhotos.locator(".image-gallery__item:not([hidden])")).toHaveCount(width === 600 ? 1 : 3);
+    const bounds = (await threePhotos.boundingBox())!;
+    expect(bounds.height).toBeCloseTo(width === 600 ? bounds.width / 3 : (bounds.width + 0.8) / 3.2, 0);
+  }
+  await page.setViewportSize(initialViewport);
+  for (const path of ["/posts/landscape-2", "/c/group"]) {
+    await page.goto(origin + path);
+    const gallery = page.locator('[data-post-id="landscape-2"] .image-gallery');
+    await expect(gallery).toBeVisible();
+    const { width, height } = (await gallery.boundingBox())!;
+    expect(height).toBeCloseTo((width - 4) / 5, 0);
+  }
+});
+
+test("306 group header keeps the title readable with three actions and larger text", async ({ page }) => {
+  test.skip(page.viewportSize()!.width > 1100, "Narrow group header only");
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const group = { id: "header-group", slug: "header-group", name: "Очень длинное название любимой тестовой группы", createdAt, description: "",
+    memberCount: 123, joinedByMe: true, myRole: "admin", permissions: DEFAULT_COMMUNITY_PERMISSIONS,
+    actions: { publish: true, editAppearance: true, manageMembers: true } };
+  await page.route("**/api/communities/header-group", route => route.fulfill({ json: group }));
+  await page.route("**/api/communities/header-group/team", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/communities/header-group/posts", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  for (const width of [320, 360, 480, 481]) {
+    await page.setViewportSize({ width, height: 850 });
+    await page.goto(`${origin}/c/header-group`);
+    const title = page.getByRole("heading", { name: group.name, exact: true });
+    const buttons = page.locator(".community-head__actions button");
+    await expect(title).toBeVisible();
+    await expect(buttons).toHaveCount(3);
+    const normalSize = await title.evaluate(element => parseFloat(getComputedStyle(element).fontSize));
+    for (const fontSize of ["100%", "150%"]) {
+      await page.evaluate(size => { document.documentElement.style.fontSize = size; }, fontSize);
+      expect.soft((await title.boundingBox())!.width, `${width}px at ${fontSize} text`).toBeGreaterThanOrEqual(100);
+      expect.soft(await title.evaluate(element => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const bounds = element.closest(".community-head")!.getBoundingClientRect();
+        return [...range.getClientRects()].every(line => line.left >= bounds.left - 1 && line.right <= bounds.right + 1);
+      })).toBe(true);
+      const boxes = await Promise.all((await buttons.all()).map(button => button.boundingBox()));
+      for (const box of boxes) {
+        expect.soft(box!.width).toBeGreaterThanOrEqual(44);
+        expect.soft(box!.height).toBeGreaterThanOrEqual(44);
+        expect.soft(box!.x).toBeGreaterThanOrEqual(0);
+        expect.soft(box!.x + box!.width).toBeLessThanOrEqual(width);
+      }
+      for (let i = 1; i < boxes.length; i++) {
+        const previous = boxes[i - 1]!, current = boxes[i]!;
+        expect.soft(current.x >= previous.x + previous.width || current.y >= previous.y + previous.height).toBe(true);
+      }
+      expect.soft(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+    expect.soft(await title.evaluate(element => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThan(normalSize);
+    await page.getByRole("button", { name: "Управление группой", exact: true }).click();
+    await expect(page.locator(".community-management")).toBeVisible();
+  }
+});
+
+test("profile header fits a narrow screen without shrinking the avatar", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const badges = Array.from({ length: 7 }, (_, index) => ({ id: `badge-${index}`, caption: `Значок ${index}` }));
+  const profile = { ...viewer, username: "qa_junior_fe7ac4", displayName: "QA Junior Moderator", badges, nicknameBadge: badges[0], hiddenBadgeIds: [], followedByMe: false, followsMe: false, banned: false };
+  await page.route(`**/api/users/${profile.username}`, route => route.fulfill({ json: profile }));
+  await page.route(`**/api/users/${profile.username}/posts*`, route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/users/author", route => route.fulfill({ json: { ...profile, id: "author", username: "author", badges: [], nicknameBadge: undefined } }));
+  await page.route("**/api/users/author/posts*", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  for (const width of [320, 390, 600]) {
+    await page.setViewportSize({ width, height: 850 });
+    await page.goto(`${origin}/u/${profile.username}`);
+    const header = page.locator(".user-profile .profile-top");
+    const title = header.getByRole("heading", { level: 1 });
+    const avatar = header.locator(".avatar");
+    const edit = header.getByRole("button", { name: "Редактировать профиль" });
+    await expect(title).toBeVisible();
+    await expect(edit).toBeVisible();
+    expect((await avatar.boundingBox())!.width).toBe(72);
+    expect((await avatar.boundingBox())!.height).toBe(72);
+    const identity = header.locator(".profile-id");
+    const bounds = (await identity.boundingBox())!;
+    const editBounds = (await edit.boundingBox())!;
+    expect(editBounds.y).toBeGreaterThanOrEqual(bounds.y + bounds.height - 1);
+    expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(100);
+    expect(await header.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+    await edit.click();
+    await expect(header.getByRole("textbox", { name: "Отображаемый ник" })).toBeVisible();
+    expect((await avatar.boundingBox())!.width).toBe(72);
+    await page.goto(`${origin}/u/author`);
+    const actions = header.locator(".row .profile-action");
+    await expect(actions).toHaveCount(3);
+    expect((await avatar.boundingBox())!.width).toBe(72);
+    expect((await actions.first().boundingBox())!.y).toBeGreaterThanOrEqual((await identity.boundingBox())!.y + (await identity.boundingBox())!.height - 1);
+    expect(await header.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  }
+});
+
+test("321 group header has compact spacing when its description is empty", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  let description = "";
+  await page.route("**/api/communities/compact-header", route => route.fulfill({ json: {
+    id: "compact-header", slug: "compact-header", name: "Очень длинное название любимой тестовой группы", createdAt,
+    description, memberCount: 123, joinedByMe: true, myRole: "admin", permissions: DEFAULT_COMMUNITY_PERMISSIONS,
+    actions: { publish: true, editAppearance: true, manageMembers: true },
+  } }));
+  await page.route(/\/api\/communities\/compact-header\/(team|posts)(\?.*)?$/, route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/communities/compact-header/team*", route => route.fulfill({ json: {
+    items: [{ id: "manager", username: "manager", displayName: "Тестовый управляющий", role: "admin", avatarUrl: null }], nextCursor: null,
+  } }));
+  const compact = page.viewportSize()!.width < 600;
+  if (compact) await page.setViewportSize({ width: 360, height: 640 });
+
+  for (const value of ["", "  \n ", "Описание тестовой группы"]) {
+    description = value;
+    await page.goto(`${origin}/c/compact-header`);
+    const header = page.locator(".community-head");
+    const divider = header.getByRole("region", { name: "Управляющие группы" });
+    const bio = header.locator(".profile-bio");
+    await expect(divider).toBeVisible();
+    if (value.trim()) await expect(bio).toHaveText(value);
+    else {
+      await expect(bio).toHaveCount(0);
+      expect(await divider.evaluate(element => {
+        const top = element.previousElementSibling!.getBoundingClientRect();
+        return element.getBoundingClientRect().top - top.bottom;
+      })).toBeCloseTo(12, 0);
+      const gaps = await divider.evaluate(element => {
+        const actions = element.parentElement!.querySelector(".community-head__actions")!.getBoundingClientRect();
+        const line = element.getBoundingClientRect().top;
+        const border = parseFloat(getComputedStyle(element).borderTopWidth);
+        const heading = element.querySelector(".profile-friends-heading")!.getBoundingClientRect();
+        return { above: line - actions.bottom, below: heading.top - line - border };
+      });
+      expect(gaps.above).toBeCloseTo(12, 0);
+      expect(gaps.below).toBeCloseTo(4, 0);
+    }
+  }
+  await expect(page.getByRole("link", { name: /Тестовый управляющий/ })).toBeVisible();
+  if (compact) {
+    const nav = page.getByRole("navigation", { name: "Вкладки" });
+    for (const [label, path] of [["Профиль", `/u/${viewer.username}`], ["Лента", "/"]]) {
+      await nav.getByRole("link", { name: label, exact: true }).click();
+      await expect(page).toHaveURL(origin + path);
+      await expect(page.getByRole("banner").locator(".header-logo img")).toHaveCSS("width", "44px");
+      await expect(page.getByRole("banner").getByRole("link", { name: "Поиск" }).locator("img")).toHaveCSS("width", "28px");
+      await expect(nav.getByRole("link", { name: "Уведомления" }).locator("img")).toHaveCSS("width", "31px");
+    }
+    await expect(page.locator(".aero-window-chrome > .aero-titlebar")).toBeVisible();
+    const header = page.getByRole("banner");
+    const logo = header.getByRole("link", { name: "На главную Bubble" });
+    const notifications = header.getByRole("button", { name: "Уведомления" });
+    const search = header.getByRole("link", { name: "Поиск" });
+    await expect(logo).toHaveText("");
+    await expect(logo.locator("img")).toHaveCSS("width", "44px");
+    await expect(notifications.locator("img")).toHaveCSS("width", "28px");
+    await expect(search.locator("img")).toHaveCSS("width", "28px");
+    expect(await header.evaluate(element => {
+      const { left, right, width } = element.getBoundingClientRect();
+      const logo = element.querySelector(".brand")!.getBoundingClientRect();
+      const actions = element.querySelector(".header-actions")!.getBoundingClientRect();
+      return logo.right < left + width / 2 && actions.left > left + width / 2 && actions.right <= right;
+    })).toBe(true);
+    await expect(nav).toHaveCSS("border-top-left-radius", "0px");
+    await expect(nav).toHaveCSS("border-top-right-radius", "0px");
+    await expect(nav.getByRole("link", { name: "Сообщения" })).toBeVisible();
+    await expect(nav.getByRole("link", { name: "Уведомления" })).toBeVisible();
+    await expect(nav.getByRole("link", { name: "Уведомления" }).locator("img")).toHaveCSS("width", "31px");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
   }
 });
 
@@ -599,6 +1394,71 @@ test("expand the list of personal moderation warnings", async ({ page }) => {
   }
 });
 
+test("326 moderator creates, grants, revokes and deletes a badge", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const target = { _id: "a1b2c3d4e5f6789012345678", username: "author", role: "user" };
+  const badge = { id: "a1b2c3d4e5f6789012345679", caption: "Значок QA" };
+  let catalog: typeof badge[] = [];
+  let owned: typeof badge[] = [];
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: { accessToken: "fixture", user: { ...viewer, role: "moderator" } } }));
+  await page.route(/\/api\/moderation\/reports\?/, route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route(/\/api\/moderation\/users(?:\?|$)/, route => route.fulfill({ json: { items: [target], nextCursor: null } }));
+  await page.route(`**/api/moderation/users/${target._id}`, route => route.fulfill({ json: target }));
+  await page.route(/\/api\/moderation\/badges(?:\?|$)/, route => {
+    if (route.request().method() === "POST") {
+      expect(route.request().postData()).toContain(badge.caption);
+      catalog = [badge];
+      return route.fulfill({ status: 201, json: badge });
+    }
+    return route.fulfill({ json: { items: catalog, nextCursor: null } });
+  });
+  await page.route(`**/api/moderation/badges/${badge.id}`, route => {
+    expect(route.request().method()).toBe("DELETE");
+    catalog = [];
+    return route.fulfill({ status: 204 });
+  });
+  await page.route(`**/api/moderation/users/${target._id}/badges`, route => route.fulfill({ json: owned }));
+  await page.route(`**/api/moderation/users/${target._id}/badges/${badge.id}`, route => {
+    owned = route.request().method() === "PUT" ? [badge] : [];
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(`${origin}/moderation`);
+  await page.getByRole("button", { name: "Значки", exact: true }).click();
+  await page.getByLabel("Подпись значка").fill(badge.caption);
+  const usersTab = page.locator(".moderation-tabs .tab").filter({ hasText: "Пользователи" });
+  await expect(usersTab).toBeVisible();
+  expect(await usersTab.evaluate(tab => {
+    const text = document.createRange();
+    text.selectNodeContents(tab);
+    return text.getClientRects().length;
+  })).toBe(1);
+  await page.getByLabel("Иконка", { exact: true }).setInputFiles({
+    name: "badge.png", mimeType: "image/png", buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZsAAAAASUVORK5CYII=", "base64"),
+  });
+  await page.getByRole("button", { name: "Создать значок" }).click();
+  await expect(page.getByText("Значок создан.")).toBeVisible();
+  await expect(page.locator(".badge-line")).toContainText(badge.caption);
+  await page.getByRole("button", { name: "Пользователи", exact: true }).click();
+  await page.getByRole("button", { name: "author · @author" }).click();
+  await page.locator(".moderation-card").getByRole("button", { name: "Значки", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Значки · @author" });
+  await expect(dialog).toBeVisible();
+  const initialBounds = await dialog.boundingBox();
+  await dialog.getByRole("button", { name: "Выдать", exact: true }).click();
+  await dialog.getByRole("button", { name: "Выданные (1)" }).click();
+  await expect(dialog.locator(".badge-line")).toContainText(badge.caption);
+  page.once("dialog", prompt => prompt.accept());
+  await dialog.getByRole("button", { name: "Снять" }).click();
+  await expect(dialog.getByText("У пользователя пока нет значков.")).toBeVisible();
+  expect(await dialog.boundingBox()).toEqual(initialBounds);
+  await dialog.getByRole("button", { name: "Закрыть значки" }).click();
+  await page.getByRole("navigation", { name: "Панель модерации" }).getByRole("button", { name: "Значки", exact: true }).click();
+  page.once("dialog", prompt => prompt.accept());
+  await page.getByRole("button", { name: "Удалить", exact: true }).click();
+  await expect(page.getByText("Пока нет значков.")).toBeVisible();
+});
+
 test("open junior moderation, hide a reported post and apply and lift a publishing restriction", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -607,13 +1467,37 @@ test("open junior moderation, hide a reported post and apply and lift a publishi
     accessToken: "fixture", user: { ...viewer, role: "juniorModerator" },
   } }));
   const reportId = "a1b2c3d4e5f6789012345679";
+  const dismissedId = "a1b2c3d4e5f6789012345680";
+  const commentId = "a1b2c3d4e5f6789012345681";
+  const wallpaperId = "a1b2c3d4e5f6789012345682";
   let hidden = false;
-  await page.route(/\/api\/moderation\/reports\?/, (route) => route.fulfill({ json: {
-    items: [{
-      _id: reportId, kind: "post", post: "fixture-0", reason: "spam", status: "open", author: target,
+  await page.route(/\/api\/moderation\/reports\?/, (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const reports = [{
+      _id: reportId, kind: "post", post: "fixture-0", reason: "spam", status: "open", author: target, canOpenPost: !hidden,
       target: { _id: "fixture-0", content: "Запись по жалобе", moderationState: hidden ? "hidden" : "published", moderationReviewPending: hidden },
-    }], nextCursor: null,
-  } }));
+    }, {
+      _id: dismissedId, kind: "post", post: "fixture-dismissed", reason: "spam", status: "dismissed", author: target,
+      reporter: { username: viewer.username }, decision: "Нарушение не обнаружено",
+      target: { _id: "fixture-dismissed", content: "Отклонённая запись", moderationState: "published" },
+    }, {
+      _id: commentId, kind: "comment", post: "fixture-comment", reason: "spam", status: "resolved", author: target,
+      decision: "Комментарий проверен", target: { _id: "fixture-comment", content: "Проверенный комментарий", moderationState: "hidden" },
+    }, {
+      _id: wallpaperId, kind: "wallpaper", post: "fixture-wallpaper", reason: "spam", status: "resolved", author: target,
+      decision: "Фон скрыт", target: { _id: "fixture-wallpaper", name: "Фон по жалобе", imageUrl: "/uploads/fixture.png", moderationState: "hidden" },
+    }, {
+      _id: "a1b2c3d4e5f6789012345683", kind: "comment", post: "fixture-open-comment", reason: "spam", status: "open", author: target,
+      target: { _id: "fixture-open-comment", content: "Открытый комментарий", moderationState: "published" },
+    }];
+    return route.fulfill({ json: { items: reports.filter(report =>
+      (query.get("kind") === "all" || query.get("kind") === report.kind) &&
+      (query.get("status") === "all" || query.get("status") === report.status) &&
+      (!query.has("report") || query.get("report") === report._id)), nextCursor: null } });
+  });
+  await page.route(`**/api/moderation/content/wallpaper/fixture-wallpaper/images/0?report=${wallpaperId}`, route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="blue"/></svg>',
+  }));
   await page.route("**/api/moderation/content/post/fixture-0", (route) => {
     const body = route.request().postDataJSON();
     expect(body).toMatchObject({ state: "hidden", reportId });
@@ -637,13 +1521,48 @@ test("open junior moderation, hide a reported post and apply and lift a publishi
   if (page.viewportSize()!.width <= 1100) await page.getByRole("button", { name: "Открыть меню" }).click();
   await page.getByRole("link", { name: "Модерация", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Панель модерации" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Журнал", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Журнал", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Контент", exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: "Скрыть до проверки" }).click();
+  const typeFilter = page.getByRole("combobox", { name: "Тип", exact: true });
+  const statusFilter = page.getByRole("combobox", { name: "Статус", exact: true });
+  await expect(typeFilter).toHaveValue("all");
+  await expect(statusFilter).toHaveValue("open");
+  await expect(page.getByText("Открытый комментарий")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Скрыть до проверки" })).toHaveCount(2);
+  await page.getByRole("link", { name: "Открыть запись" }).click();
+  await expect(page).toHaveURL(`${origin}/posts/fixture-0`);
+  await expect(page.getByText("Тестовая запись 0", { exact: false })).toBeVisible();
+  await page.goBack();
+  await statusFilter.selectOption("dismissed");
+  await expect(page.getByText("Отклонённая запись")).toBeVisible();
+  await expect(page.getByText("Решение · Нарушение не обнаружено")).toBeVisible();
+  await expect(page.getByText("Отклонённая", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Скрыть до проверки" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Отклонить", exact: true })).toHaveCount(0);
+  await typeFilter.selectOption("comment");
+  await expect(page.getByText("Жалоб в этом разделе нет.")).toBeVisible();
+  await statusFilter.selectOption("resolved");
+  await expect(page.getByText("Решение · Комментарий проверен")).toBeVisible();
+  await typeFilter.selectOption("wallpaper");
+  await expect(page.getByText("Решение · Фон скрыт")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Открыть изображение 1 из 1" })).toBeVisible();
+  await expect(page.getByText("Не удалось загрузить вложения.")).toHaveCount(0);
+  await typeFilter.selectOption("all");
+  await statusFilter.selectOption("all");
+  await expect(page.getByText("Отклонённая запись")).toBeVisible();
+  await expect(page.getByText("Проверенный комментарий")).toBeVisible();
+  await expect(page.getByText("Открытый комментарий")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Скрыть до проверки" })).toHaveCount(2);
+  await page.goto(`${origin}/moderation?kind=comment&report=${commentId}`);
+  await expect(page.getByText("Решение · Комментарий проверен")).toBeVisible();
+  await expect(page.getByText("Отклонённая запись")).toHaveCount(0);
+  await page.getByRole("button", { name: "Все жалобы" }).click();
+  await page.getByRole("article").filter({ hasText: "Запись по жалобе" }).getByRole("button", { name: "Скрыть до проверки" }).click();
   const hideDialog = page.getByRole("dialog", { name: "Скрыть до проверки" });
   await hideDialog.getByLabel("Причина").selectOption({ index: 1 });
   await hideDialog.getByRole("button", { name: "Подтвердить" }).click();
-  await expect(page.getByText("Запись скрыта младшим модератором и ожидает проверки.")).toBeVisible();
+  await expect(page.getByText("Материал скрыт младшим модератором и ожидает проверки.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Открыть запись" })).toHaveCount(0);
   await page.getByRole("button", { name: "Пользователи", exact: true }).click();
   await page.getByRole("button", { name: "author · @author" }).click();
   await expect(page.getByRole("button", { name: "Временная блокировка", exact: true })).toHaveCount(0);
@@ -663,6 +1582,156 @@ test("open junior moderation, hide a reported post and apply and lift a publishi
   await expect(lift).toHaveCount(0);
 });
 
+test("hide a post as junior moderator from its card without reporting it", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, role: "juniorModerator" },
+  } }));
+  let hidden = false;
+  await page.route("**/api/posts/fixture-0", route => hidden
+    ? route.fulfill({ status: 404, json: { error: "Post not found" } })
+    : route.fulfill({ json: { ...posts[0], canHideForReview: true } }));
+  await page.route("**/api/moderation/content/post/fixture-0", route => {
+    expect(route.request().postDataJSON()).toEqual({ state: "hidden", reason: "Спам" });
+    hidden = true;
+    return route.fulfill({ status: 204 });
+  });
+  await page.route("**/api/moderation/reports?**", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/moderation/history", route => route.fulfill({ json: {
+    items: hidden ? [{ kind: "post", target: "fixture-0", actorName: viewer.username,
+      event: { _id: "hide-event", actor: viewer.id, actorRole: "juniorModerator", action: "hidden", reason: "Спам", time: createdAt } }] : [],
+    nextCursor: null,
+  } }));
+  await page.route("**/api/moderation/content?kind=post&target=fixture-0", route => route.fulfill({ json: {
+    items: [{ _id: "fixture-0", kind: "post", content: "Скрытая запись на проверке", moderationState: "hidden",
+      moderationReviewPending: true, hiddenReason: "Спам", imageUrl: "/uploads/fixture.png" }], nextCursor: null,
+  } }));
+  await page.route("**/api/moderation/content/post/fixture-0/images/0", route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="blue"/></svg>',
+  }));
+  await page.goto(`${origin}/posts/fixture-0`);
+  await page.getByRole("button", { name: "Действия с записью" }).click();
+  await page.getByRole("menuitem", { name: "Скрыть запись до проверки" }).click();
+  const dialog = page.getByRole("dialog", { name: "Скрыть запись до проверки" });
+  await dialog.getByLabel("Причина").selectOption("Спам");
+  await dialog.getByRole("button", { name: "Скрыть", exact: true }).click();
+  await expect(page.getByText("Запись не найдена.")).toBeVisible();
+  await expect(page.locator('[data-post-id="fixture-0"]')).toHaveCount(0);
+  await page.goto(`${origin}/moderation`);
+  await page.getByRole("button", { name: "Журнал", exact: true }).click();
+  await expect(page.getByText("Скрытие", { exact: true })).toBeVisible();
+  await expect(page.getByText("Спам", { exact: true })).toBeVisible();
+  await expect(page.getByText("Запись · fixture-0")).toBeVisible();
+  await page.getByRole("button", { name: "Посмотреть запись" }).click();
+  await expect(page.getByText("Скрытая запись на проверке")).toBeVisible();
+  await expect(page.getByText("Ожидает проверки")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Открыть изображение 1 из 1" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Восстановить" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Подтвердить скрытие" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Свернуть просмотр" }).click();
+  await expect(page.getByText("Скрытая запись на проверке")).toHaveCount(0);
+});
+
+test("hide comments and wallpapers directly as junior and senior moderators", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  const expectThemedDialog = async (dialog: Locator) => {
+    await expect(dialog.getByRole("combobox")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await expect(dialog.getByRole("button", { name: "Отмена" })).toHaveCSS("border-radius", "6px");
+    await expect(dialog.getByRole("button", { name: "Отмена" })).toHaveCSS("background-image", /gradient/);
+    await expect(dialog.getByRole("button", { name: "Скрыть", exact: true })).toBeDisabled();
+    await dialog.getByRole("combobox").selectOption("other");
+    await expect(dialog.getByLabel("Укажите причину")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  };
+  for (const role of ["juniorModerator", "moderator", "admin", "user"] as const) {
+    await page.unrouteAll({ behavior: "wait" });
+    await installFixtures(page, origin);
+    await page.route("**/api/auth/refresh", route => route.fulfill({ json: { accessToken: "fixture", user: { ...viewer, role } } }));
+    let commentHidden = false;
+    let wallpaperHidden = false;
+    let ownWallpaperHidden = false;
+    await page.route("**/api/posts/fixture-0/comments**", route => route.fulfill({ json: commentHidden ? [] : [{
+      id: "comment-319", postId: "fixture-0", content: "Комментарий на проверку", author: posts[0].author,
+      createdAt, likeCount: 0, likedByMe: false, replyCount: 0, canHideForReview: true,
+    }] }));
+    await page.route("**/api/wallpapers?**", route => route.fulfill({ json: {
+      items: [
+        ...(wallpaperHidden ? [] : [{ id: "wallpaper-319", imageUrl: "/test-wallpaper.png", name: "Фон на проверку", author: "author", mine: false, liked: false, favorite: true, likeCount: 0, canHide: role !== "user" }]),
+        { id: "staff-wallpaper", imageUrl: "/staff.png", name: "Фон модератора", author: "staff", mine: false, liked: false, favorite: true, likeCount: 0, canHide: role === "admin" || role === "moderator" },
+        { id: "admin-wallpaper", imageUrl: "/admin.png", name: "Фон администратора", author: "admin", mine: false, liked: false, favorite: true, likeCount: 0, canHide: role === "admin" },
+        ...(ownWallpaperHidden ? [] : [{ id: "own-wallpaper", imageUrl: "/own.png", name: "Собственный фон", author: viewer.username, mine: true, liked: false, favorite: true, likeCount: 0, canHide: role !== "user" }]),
+      ], totalPages: 1,
+    } }));
+    await page.route("**/api/moderation/content/comment/comment-319", route => {
+      expect(route.request().postDataJSON()).toEqual({ state: "hidden", reason: "Спам" }); commentHidden = true; return route.fulfill({ status: 204 });
+    });
+    await page.route("**/api/moderation/content/wallpaper/wallpaper-319", route => {
+      expect(route.request().postDataJSON()).toEqual({ state: "hidden", reason: "Спам" }); wallpaperHidden = true; return route.fulfill({ status: 204 });
+    });
+    await page.route("**/api/moderation/content/wallpaper/own-wallpaper", route => {
+      expect(role).not.toBe("user");
+      expect(route.request().postDataJSON()).toEqual({ state: "hidden", reason: "Спам" });
+      ownWallpaperHidden = true;
+      return route.fulfill({ status: 204 });
+    });
+    const suffix = role === "juniorModerator" ? " до проверки" : "";
+    if (role === "user") {
+      await page.goto(`${origin}/settings`);
+      await page.getByRole("tab", { name: "Визуал" }).click();
+      const favoriteTile = page.locator(".wallpaper-tile").filter({ hasText: "Фон на проверку" });
+      await expect(favoriteTile.getByRole("button", { name: "Пожаловаться на фон" })).toBeEnabled();
+      await expect(favoriteTile.getByRole("button", { name: /Скрыть фон|Скрытие недоступно/ })).toHaveCount(0);
+      await page.getByRole("button", { name: "Мастерская фонов" }).click();
+      const workshop = page.getByRole("dialog", { name: "Мастерская фонов" });
+      await expect(workshop.getByRole("button", { name: "Пожаловаться на фон" })).toHaveCount(4);
+      await expect(workshop.getByRole("button", { name: /Скрыть фон|Скрытие недоступно/ })).toHaveCount(0);
+      continue;
+    }
+    await page.goto(`${origin}/posts/fixture-0`);
+    await page.getByRole("button", { name: `Скрыть комментарий${suffix}` }).click();
+    let dialog = page.getByRole("dialog", { name: `Скрыть комментарий${suffix}` });
+    await expectThemedDialog(dialog);
+    await dialog.getByLabel("Причина").selectOption("Спам");
+    await dialog.getByRole("button", { name: "Скрыть", exact: true }).click();
+    await expect(page.getByText("Комментарий на проверку")).toHaveCount(0);
+    await page.goto(`${origin}/settings`);
+    await page.getByRole("tab", { name: "Визуал" }).click();
+    const wallpaperTile = page.locator(".wallpaper-tile").filter({ hasText: "Фон на проверку" });
+    await expect(wallpaperTile.locator(".wallpaper-tile-actions").getByRole("button", { name: `Скрыть фон${suffix}` })).toBeEnabled();
+    await page.getByRole("button", { name: "Мастерская фонов" }).click();
+    const workshop = page.getByRole("dialog", { name: "Мастерская фонов" });
+    const ownTile = workshop.locator(".wallpaper-tile").filter({ hasText: "Собственный фон" });
+    {
+      await expect(ownTile.getByRole("button", { name: `Скрыть фон${suffix}` })).toBeEnabled();
+      await ownTile.getByRole("button", { name: `Скрыть фон${suffix}` }).click();
+      const ownDialog = page.getByRole("dialog", { name: `Скрыть фон${suffix}` });
+      await ownDialog.getByLabel("Причина").selectOption("Спам");
+      await ownDialog.getByRole("button", { name: "Скрыть", exact: true }).click();
+      await expect(ownTile).toHaveCount(0);
+    }
+    const catalogTile = workshop.locator(".wallpaper-tile").filter({ hasText: "Фон на проверку" });
+    const hideWallpaper = catalogTile.locator(".wallpaper-tile-actions").getByRole("button", { name: `Скрыть фон${suffix}` });
+    await expect(hideWallpaper).toBeEnabled();
+    await expect(hideWallpaper).toHaveText("");
+    await expect(hideWallpaper).toHaveCSS("height", "18px");
+    await expect(hideWallpaper).toHaveCSS("width", await catalogTile.getByRole("button", { name: "Пожаловаться на фон" }).evaluate(button => getComputedStyle(button).width));
+    const staffTile = workshop.locator(".wallpaper-tile").filter({ hasText: "Фон модератора" });
+    if (role === "juniorModerator") {
+      await expect(staffTile.getByRole("button", { name: "Скрытие недоступно" })).toBeDisabled();
+      await expect(staffTile.getByRole("button", { name: "Пожаловаться на фон" })).toBeEnabled();
+    } else await expect(staffTile.getByRole("button", { name: "Скрыть фон" })).toBeEnabled();
+    const adminTile = workshop.locator(".wallpaper-tile").filter({ hasText: "Фон администратора" });
+    if (role === "admin") await expect(adminTile.getByRole("button", { name: "Скрыть фон" })).toBeEnabled();
+    else await expect(adminTile.getByRole("button", { name: "Скрытие недоступно" })).toBeDisabled();
+    await hideWallpaper.click();
+    dialog = page.getByRole("dialog", { name: `Скрыть фон${suffix}` });
+    await expectThemedDialog(dialog);
+    await dialog.getByLabel("Причина").selectOption("Спам");
+    await dialog.getByRole("button", { name: "Скрыть", exact: true }).click();
+    await expect(page.getByText("Фон на проверку")).toHaveCount(0);
+  }
+});
+
 test("show the public user ID for a restriction in the moderation journal", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -670,11 +1739,19 @@ test("show the public user ID for a restriction in the moderation journal", asyn
     accessToken: "fixture", user: { ...viewer, role: "moderator" },
   } }));
   const target = "a1b2c3d4e5f6789012345678";
+  const postId = "a1b2c3d4e5f6789012345679";
   await page.route("**/api/moderation/history", (route) => route.fulfill({ json: {
     items: [{
       kind: "user", target, targetUsername: "wAs", actorName: "viewer",
       event: { _id: "event", action: "publishing", reason: "Спам", time: createdAt },
+    }, {
+      kind: "post", target: postId, actorName: "junior",
+      event: { _id: "hide-event", action: "hidden", reason: "Спам", time: createdAt },
     }], nextCursor: null,
+  } }));
+  await page.route(`**/api/moderation/content?kind=post&target=${postId}`, route => route.fulfill({ json: {
+    items: [{ _id: postId, kind: "post", content: "Запись для проверки старшим составом", moderationState: "hidden",
+      moderationReviewPending: true, hiddenReason: "Спам" }], nextCursor: null,
   } }));
   await page.goto(`${origin}/moderation`);
   await page.getByRole("button", { name: "Журнал", exact: true }).click();
@@ -682,6 +1759,62 @@ test("show the public user ID for a restriction in the moderation journal", asyn
   await expect(entry.getByRole("link", { name: "@wAs", exact: true })).toHaveAttribute("href", "/u/wAs");
   await expect(entry).toContainText("@viewer");
   await expect(entry).not.toContainText(target);
+  await page.getByRole("button", { name: "Посмотреть запись" }).click();
+  await expect(page.getByText("Запись для проверки старшим составом")).toBeVisible();
+  await expect(page.getByText("Причина скрытия · Спам")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Подтвердить скрытие" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Восстановить" })).toBeVisible();
+});
+
+test("open the junior hide review queue from the flag and confirm a hide", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, role: "moderator" },
+  } }));
+  const postId = "a1b2c3d4e5f6789012345678";
+  const reviewEventId = "a1b2c3d4e5f6789012345679";
+  let pending = true;
+  await page.route("**/api/moderation/reports?**", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/moderation/review-count", route => route.fulfill({ json: { count: pending ? 1 : 0 } }));
+  await page.route("**/api/moderation/content?review=pending", route => route.fulfill({ json: {
+    items: pending ? [{ _id: postId, kind: "post", content: "Скрытая запись на проверку", moderationState: "hidden",
+      moderationReviewPending: true, hiddenReason: "Спам", reviewEventId,
+      author: { _id: "author-id", username: "author", displayName: "Автор тестовой записи" },
+      hiddenBy: { username: "junior", displayName: "Тестовый младший модератор" } }] : [], nextCursor: null,
+  } }));
+  await page.route(`**/api/moderation/content/post/${postId}`, route => {
+    expect(route.request().postDataJSON()).toEqual({ state: "hidden", reason: "Спам", reviewEventId });
+    pending = false;
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(origin);
+  const flag = page.getByRole("button", { name: "Жалобы пользователей" });
+  await expect(flag).toHaveAttribute("aria-description", "Материалов на проверке: 1");
+  await flag.click();
+  await page.getByRole("link", { name: "Материалы на проверке · 1" }).click();
+  await expect(page).toHaveURL(`${origin}/moderation?tab=review`);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "На проверке" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("Скрытая запись на проверку")).toBeVisible();
+  const author = page.getByRole("link", { name: "Автор тестовой записи" });
+  const hider = page.getByRole("link", { name: "Тестовый младший модератор" });
+  await expect(author).toHaveAttribute("href", "/u/author");
+  await expect(hider).toHaveAttribute("href", "/u/junior");
+  await hider.click();
+  await expect(page).toHaveURL(`${origin}/u/junior`);
+  await page.goBack();
+  await author.click();
+  await expect(page).toHaveURL(`${origin}/u/author`);
+  await page.goBack();
+  await page.getByRole("button", { name: "Подтвердить скрытие" }).click();
+  const dialog = page.getByRole("dialog", { name: "Подтвердить скрытие" });
+  await dialog.getByLabel("Причина").selectOption("Спам");
+  await dialog.getByRole("button", { name: "Подтвердить" }).click();
+  await expect(page.getByText("Нет материалов, ожидающих проверки.")).toBeVisible();
+  await expect(flag).not.toHaveAttribute("aria-description", /Материалов на проверке/);
+  await flag.click();
+  await expect(page.getByRole("link", { name: /Материалы на проверке/ })).toHaveCount(0);
 });
 
 test("manage the team roster and show unique themed cards on About", async ({ page }) => {
@@ -1412,6 +2545,259 @@ test("message composer is focused on opening a conversation and after sending", 
   await expect(field).toBeFocused();
 });
 
+test("155 message image viewer allows the native context menu", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const conversation = { id: "photo-thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 0, seenByOther: true };
+  const message = { id: "photo-message", conversationId: conversation.id, senderId: conversation.other.id, text: "Фото", createdAt, imageIds: ["photo-id"] };
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  await page.route(/\/api\/messages\/photo-thread(?:\?.*)?$/, route => route.fulfill({ json: { conversation, items: [message], nextCursor: null } }));
+  await page.route("**/api/messages/photo-thread/read", route => route.fulfill({ status: 204 }));
+  await page.route("**/api/messages/images/photo-id", route => route.fulfill({ json: { url: "/message-photo.svg" } }));
+  await page.route("**/message-photo.svg", route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="720" height="480"><rect width="100%" height="100%" fill="teal"/></svg>',
+  }));
+  await page.goto(`${origin}/messages/${conversation.id}`);
+
+  const thumbnail = page.getByRole("button", { name: "Открыть изображение 1 из 1" });
+  const menu = page.locator(".message-context-menu");
+  await thumbnail.click({ button: "right" });
+  await expect(menu.getByRole("menuitem", { name: "Ответить" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Переслать" })).toBeVisible();
+  const download = page.waitForEvent("download");
+  await menu.getByRole("menuitem", { name: "Сохранить изображение" }).click();
+  expect(await (await download).failure()).toBeNull();
+  await expect(menu).toHaveCount(0);
+
+  await thumbnail.click();
+  const viewerDialog = page.getByRole("dialog", { name: "Просмотр изображения" });
+  const image = viewerDialog.locator("img");
+  await expect(viewerDialog).toBeVisible();
+  await expect(image).toHaveJSProperty("naturalWidth", 720);
+  for (const originalSize of [false, true]) {
+    if (originalSize) await viewerDialog.getByRole("button", { name: "Исходный размер" }).click();
+    await image.evaluate(element => {
+      element.removeAttribute("data-contextmenu-prevented");
+      element.addEventListener("contextmenu", event => {
+        setTimeout(() => element.setAttribute("data-contextmenu-prevented", String(event.defaultPrevented)), 0);
+      }, { once: true });
+    });
+    await image.click({ button: "right" });
+    await expect(image).toHaveAttribute("data-contextmenu-prevented", "false");
+    await expect(menu).toHaveCount(0);
+  }
+  await page.mouse.click(2, 2, { button: "right" });
+  await expect(viewerDialog).toBeVisible();
+  await expect(menu).toHaveCount(0);
+  await viewerDialog.getByRole("button", { name: "Вместить", exact: true }).press("Shift+F10");
+  await expect(menu).toHaveCount(0);
+  await image.dispatchEvent("pointerdown", { pointerType: "touch", pointerId: 1, isPrimary: true, button: 0 });
+  await page.waitForTimeout(600);
+  await image.dispatchEvent("pointerup", { pointerType: "touch", pointerId: 1, isPrimary: true, button: 0 });
+  await expect(menu).toHaveCount(0);
+  await viewerDialog.getByRole("button", { name: "Закрыть просмотр" }).click();
+  await expect(viewerDialog).toBeHidden();
+  await thumbnail.click({ button: "right" });
+  await expect(menu.getByRole("menuitem", { name: "Ответить" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Переслать" })).toBeVisible();
+});
+
+test("155 forwarded sender opens the public profile and chat placeholder stays on one line", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.setViewportSize({ width: 320, height: 640 });
+  const conversation = { id: "forward-thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 0, seenByOther: true };
+  const userId = "a1b2c3d4e5f6789012345678";
+  const username = "qa_junior_fe7ac4";
+  const items = [
+    { id: "forwarded", conversationId: conversation.id, senderId: conversation.other.id, text: "Пересланное сообщение", createdAt, forwardedFrom: { userId, username } },
+    { id: "legacy-forwarded", conversationId: conversation.id, senderId: viewer.id, text: "Старое сообщение", createdAt },
+  ];
+  await page.addInitScript(nick => localStorage.setItem("bubble_forward_map_forward-thread", JSON.stringify({ "legacy-forwarded": `Тест (@${nick})` })), username);
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  await page.route("**/api/messages/forward-thread", route => route.fulfill({ json: { conversation, items, nextCursor: null } }));
+  await page.route("**/api/messages/forward-thread/read", route => route.fulfill({ status: 204 }));
+  await page.route(`**/api/users/${username}`, route => route.fulfill({ json: { ...viewer, id: userId, username, displayName: "Проверяемый пользователь" } }));
+  await page.route(`**/api/users/${username}/posts*`, route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.goto(`${origin}/messages/forward-thread`);
+  const field = page.getByRole("textbox", { name: "Сообщение", exact: true });
+  await expect(field).toBeVisible();
+  expect(await field.evaluate(element => ({ whiteSpace: getComputedStyle(element).whiteSpace, textOverflow: getComputedStyle(element).textOverflow }))).toEqual({ whiteSpace: "nowrap", textOverflow: "ellipsis" });
+  const links = page.getByRole("link", { name: `Переслано от ${username}` });
+  await expect(links).toHaveCount(2);
+  await expect(links.first()).toHaveAttribute("href", `/u/${username}`);
+  await expect(links.last()).toHaveAttribute("href", `/u/${username}`);
+  expect(await links.evaluateAll(labels => labels.every(label =>
+    getComputedStyle(label).color === getComputedStyle(label.closest(".bubble")!).color
+  ))).toBe(true);
+  await links.first().click();
+  await expect(page).toHaveURL(`${origin}/u/${username}`);
+  await expect(page.getByText("Проверяемый пользователь", { exact: true }).first()).toBeVisible();
+});
+
+test("155 forwarding keeps a received photo and the quoted comment", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const author = posts[0]!.author;
+  const conversation = { id: "thread", other: author, lastMessage: null, lastMessageAt: createdAt, unread: 0 };
+  const item = {
+    id: "original", conversationId: "thread", senderId: author.id, text: "", createdAt,
+    imageIds: ["photo"], hasRepost: true,
+    repost: { kind: "comment", author, createdAt, content: "Comment", postId: "post", commentId: "quoted" },
+  };
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  await page.route(/\/api\/messages\/thread(?:\?.*)?$/, route => route.fulfill({ json:
+    route.request().method() === "POST" ? { ...item, id: "copy" } : { conversation, items: [item], nextCursor: null },
+  }));
+  await page.route("**/api/messages/thread/read", route => route.fulfill({ status: 204 }));
+  await page.goto(origin + "/messages/thread");
+  await page.locator("#message-original .bubble-menu-button").click();
+  await page.getByRole("menuitem", { name: "Переслать" }).click();
+  const request = page.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/api/messages/thread"));
+  await page.locator(".chat-forward-modal__list button").first().click();
+  expect((await request).postDataJSON()).toMatchObject({
+    forwardMessageId: "original", imageIds: ["photo"], repost: { post: "post", comment: "quoted" },
+  });
+});
+
+test("155 message action button opens the same menu as right click", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const conversation = { id: "menu-thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 0, seenByOther: false, unreadByOther: 1 };
+  const base = { conversationId: conversation.id, createdAt };
+  const items = [
+    { ...base, id: "incoming", senderId: conversation.other.id, text: "Привет" },
+    { ...base, id: "outgoing", senderId: viewer.id, text: "Длинное сообщение ".repeat(12) },
+    { ...base, id: "poll", senderId: viewer.id, text: "", poll: {
+      question: "Что выбрать?", options: [{ text: "Чай", votes: 0, percent: 0 }, { text: "Кофе", votes: 0, percent: 0 }],
+      totalVotes: 0, myVote: null, resultsVisibility: "afterVote", resultsVisible: true,
+    } },
+  ];
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  await page.route(/\/api\/messages\/menu-thread(?:\?.*)?$/, route => route.fulfill({ json: { conversation, items, nextCursor: null } }));
+  await page.route("**/api/messages/menu-thread/read", route => route.fulfill({ status: 204 }));
+  await page.goto(`${origin}/messages/${conversation.id}`);
+
+  const menu = page.locator(".message-context-menu");
+  const incoming = page.locator("#message-incoming");
+  const outgoing = page.locator("#message-outgoing");
+  const poll = page.locator("#message-poll");
+  await expect(outgoing.getByRole("img", { name: "Прочитано" })).toBeVisible();
+  await expect(poll.getByRole("img", { name: "Отправлено" })).toBeVisible();
+  await expect(incoming.locator(".bubble-time")).toHaveText(/\d+ .+, \d{2}:\d{2}/);
+  const action = (row: Locator) => row.getByRole("button", { name: "Действия с сообщением", exact: true });
+  const openActions = async (row: Locator) => {
+    const button = action(row);
+    if (page.viewportSize()!.width <= 600) await button.tap();
+    else await button.click();
+  };
+  await expect(page.getByRole("button", { name: "Действия с сообщением", exact: true })).toHaveCount(3);
+  for (const row of [incoming, outgoing, poll]) {
+    const button = action(row);
+    await expect(button).toBeVisible();
+    const bubble = row.locator(".bubble");
+    expect(await bubble.evaluate(element => {
+      const bounds = element.getBoundingClientRect();
+      const trigger = element.querySelector(".bubble-menu-button")!.getBoundingClientRect();
+      const padding = parseFloat(getComputedStyle(element).paddingRight);
+      return trigger.top >= bounds.top && trigger.top - bounds.top <= 6 &&
+        trigger.right <= bounds.right && bounds.right - trigger.right <= 6 &&
+        bounds.right - padding <= trigger.left;
+    })).toBe(true);
+  }
+
+  const incomingActions = ["Ответить", "Переслать"];
+  const ownActions = [...incomingActions, "Редактировать", "Удалить"];
+  if (page.viewportSize()!.width > 600) {
+    await incoming.getByText("Привет", { exact: true }).click({ button: "right" });
+    await expect(menu.getByRole("menuitem")).toHaveText(incomingActions);
+    await page.keyboard.press("Escape");
+  }
+  await openActions(incoming);
+  await expect(menu.getByRole("menuitem")).toHaveText(incomingActions);
+  const menuBounds = (await menu.boundingBox())!;
+  const triggerBounds = (await action(incoming).boundingBox())!;
+  expect(Math.abs(menuBounds.x + menuBounds.width - Math.max(triggerBounds.x + triggerBounds.width, 8 + menuBounds.width))).toBeLessThan(2);
+  await expect(action(incoming)).toHaveAttribute("aria-expanded", "true");
+  await openActions(incoming);
+  await expect(menu).toHaveCount(0);
+  await expect(action(incoming)).toHaveAttribute("aria-expanded", "false");
+
+  await openActions(incoming);
+  await menu.getByRole("menuitem", { name: "Ответить" }).click();
+  await expect(page.locator(".chat-reply-bar")).toContainText("Привет");
+  await page.getByRole("button", { name: "Отменить ответ" }).click();
+  await openActions(incoming);
+  await menu.getByRole("menuitem", { name: "Переслать" }).click();
+  const forward = page.getByRole("dialog", { name: "Переслать сообщение" });
+  await expect(forward).toBeVisible();
+  expect(await forward.evaluate(dialog => {
+    const rect = dialog.getBoundingClientRect();
+    const body = dialog.querySelector(".aero-dialog-frame__body")!;
+    return rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight &&
+      body.scrollWidth <= body.clientWidth && dialog.matches("dialog[open]");
+  })).toBe(true);
+  await forward.getByRole("button", { name: "Закрыть", exact: true }).click();
+
+  await openActions(outgoing);
+  await expect(menu.getByRole("menuitem")).toHaveText(ownActions);
+  await openActions(poll);
+  await expect(menu.getByRole("menuitem")).toHaveText(["Ответить", "Редактировать", "Удалить"]);
+  await expect(action(outgoing)).toHaveAttribute("aria-expanded", "false");
+  await openActions(outgoing);
+  await menu.getByRole("menuitem", { name: "Редактировать" }).click();
+  await expect(outgoing.getByRole("textbox", { name: "Текст сообщения" })).toBeVisible();
+  await expect(action(outgoing)).toHaveCount(0);
+  await outgoing.getByRole("button", { name: "Отмена", exact: true }).click();
+  await expect(action(outgoing)).toBeVisible();
+});
+
+test("74 conversation mute persists, expires and reports failed changes", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  let mutedUntil: string | null = null;
+  let fail = false;
+  const conversation = { id: "mute-thread", other: posts[0]!.author, lastMessage: null, lastMessageAt: createdAt, unread: 2, seenByOther: true };
+  const other = { ...conversation, id: "other-thread", other: { ...conversation.other, id: "someone", username: "someone" }, mutedUntil: null };
+  await page.route("**/api/messages", route => route.fulfill({ json: [{ ...conversation, mutedUntil }, other] }));
+  await page.route("**/api/messages/mute-thread", route => route.fulfill({ json: { conversation: { ...conversation, mutedUntil }, items: [], nextCursor: null } }));
+  await page.route("**/api/messages/mute-thread/read", route => route.fulfill({ status: 204 }));
+  await page.route("**/api/messages/mute-thread/mute", route => {
+    if (fail) return route.fulfill({ status: 500, json: { error: "Could not save" } });
+    mutedUntil = route.request().postDataJSON().mutedUntil;
+    return route.fulfill({ status: 204 });
+  });
+  await page.addInitScript(() => localStorage.setItem("bubble_mute_mute-thread", "9999-12-31T23:59:59.000Z"));
+  await page.goto(`${origin}/messages/mute-thread`);
+  const settings = page.getByTitle("Настройки уведомлений");
+  const enable = page.getByRole("button", { name: "Включить уведомления" });
+  await settings.click();
+  await expect(enable).toHaveCount(0);
+  const start = Date.now();
+  await page.getByRole("button", { name: "Выключить на 1 день" }).click();
+  await expect.poll(() => mutedUntil !== null).toBe(true);
+  expect(Math.abs(Date.parse(mutedUntil!) - start - 86400000)).toBeLessThan(10000);
+  await page.reload();
+  await settings.click();
+  await expect(enable).toBeVisible();
+  await enable.click();
+  await expect.poll(() => mutedUntil).toBe(null);
+  await settings.click();
+  await expect(enable).toHaveCount(0);
+  fail = true;
+  await page.getByRole("button", { name: "Выключить на 1 час" }).click();
+  await expect(page.locator(".error[role=alert]")).toBeVisible();
+  expect(mutedUntil).toBe(null);
+
+  mutedUntil = new Date(Date.now() + 5000).toISOString();
+  await page.goto(`${origin}/messages`);
+  const list = page.getByRole("region", { name: "Переписки", exact: true });
+  const muteIcon = list.getByRole("link", { name: /author/ }).locator('[aria-label="Уведомления выключены"]');
+  await expect(muteIcon).toBeVisible();
+  await expect(list.getByRole("link", { name: /someone/ }).locator('[aria-label="Уведомления выключены"]')).toHaveCount(0);
+  await expect(muteIcon).toHaveCount(0, { timeout: 10000 });
+});
+
 for (const platform of ["desktop", "Android", "iPhone", "iPadOS"] as const) {
   test(`edit and submit posts, comments and messages with the ${platform} keyboard`, async ({ page }) => {
     const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
@@ -1587,6 +2973,18 @@ test("comment attachment menu follows the configured theme on the feed and post 
   for (const path of ["/", "/posts/fixture-0"]) {
     await page.goto(origin + path);
     if (path === "/") await page.locator(".feed-post").first().getByRole("button", { name: "0 комментариев" }).click();
+    if (page.viewportSize()!.width <= 400) {
+      const card = page.locator('[data-post-id="fixture-0"]');
+      const comments = page.getByRole("region", { name: "Комментарии" });
+      await expect(card).toHaveCSS("padding-top", "8px");
+      await expect(comments).toHaveCSS("border-top-width", "1px");
+      const field = comments.getByRole("textbox", { name: "Написать комментарий" });
+      const send = comments.getByRole("button", { name: "Отправить", exact: true });
+      await expect(send).toHaveCSS("height", "44px");
+      await expect(field).toHaveCSS("min-height", "44px");
+      const [input, button] = await Promise.all([field.boundingBox(), send.boundingBox()]);
+      expect(button!.x).toBeGreaterThanOrEqual(input!.x + input!.width);
+    }
     const toggle = page.getByRole("button", { name: "Вложения", exact: true });
     await toggle.click();
     const menu = page.locator(".comment-attachment-menu");
@@ -1638,6 +3036,62 @@ test("music picker scrollbar and active track follow the configured theme", asyn
   await expect(playing).not.toHaveCSS("background-image", rowBefore);
 });
 
+test("emoji picker loading uses its final layout until the sprite is ready", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const allowModule = Promise.withResolvers<void>();
+  const allowSprite = Promise.withResolvers<void>();
+  const spriteRequested = Promise.withResolvers<void>();
+  await page.route(/\/assets\/EmojiPicker-[^/]+\.js$/, async route => { await allowModule.promise; await route.continue(); });
+  await page.route(/\/assets\/20-[^/]+\.png$/, async route => { spriteRequested.resolve(); await allowSprite.promise; await route.continue(); });
+  await page.goto(origin);
+  const entry = page.getByRole("textbox", { name: "Написать запись" });
+  await entry.fill("Текст");
+  await page.getByRole("button", { name: "Выбрать эмодзи" }).click();
+  const panel = page.getByRole("region", { name: "Панель эмодзи" });
+  try {
+    await expect(panel).toBeVisible();
+    await expect(panel).toHaveAttribute("aria-busy", "true");
+    await expect(panel.locator(".chat-emoji__loading-cell")).toHaveCount(120);
+    const loadingBounds = await panel.boundingBox();
+    allowModule.resolve();
+    await spriteRequested.promise;
+    await expect(panel).toHaveAttribute("aria-busy", "true");
+    expect(await panel.boundingBox()).toEqual(loadingBounds);
+    await expect(panel.getByRole("button", { name: "Закрыть эмодзи" })).toBeVisible();
+    allowSprite.resolve();
+    await expect(panel.getByRole("searchbox", { name: "Поиск эмодзи" })).toBeVisible();
+    await expect(panel).not.toHaveAttribute("aria-busy", "true");
+    expect(await panel.boundingBox()).toEqual(loadingBounds);
+    await panel.locator(".chat-emoji__grid button").first().click();
+    await expect(entry).not.toHaveValue("Текст");
+  } finally { allowModule.resolve(); allowSprite.resolve(); }
+});
+
+test("profile distinguishes personal blocks from site bans by role and icon", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  let role: AccountUser["role"] = "user";
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: { accessToken: "fixture", user: { ...viewer, role } } }));
+  await page.route("**/api/users/author", route => route.fulfill({ json: { ...posts[0]!.author, role: "user", bio: "", createdAt, followedByMe: false, followsMe: false, blockedByMe: false, banned: false } }));
+  await page.route("**/api/users/author/posts*", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.goto(origin + "/u/author");
+  const block = page.getByRole("button", { name: "Заблокировать пользователя", exact: true });
+  await expect(block).toBeVisible();
+  await expect(page.getByRole("button", { name: "Забанить пользователя" })).toHaveCount(0);
+  role = "admin";
+  await page.reload();
+  const personal = page.getByRole("button", { name: "Заблокировать для себя" });
+  const ban = page.getByRole("button", { name: "Забанить пользователя" });
+  await expect(personal).toBeVisible();
+  await expect(ban).toBeVisible();
+  expect(await personal.locator("svg path").getAttribute("d")).not.toBe(await ban.locator("svg path").getAttribute("d"));
+  role = "moderator";
+  await page.reload();
+  await expect(personal).toBeVisible();
+  await expect(ban).toHaveCount(0);
+});
+
 test("grow post and comment drafts and restore their initial height", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -1651,6 +3105,35 @@ test("grow post and comment drafts and restore their initial height", async ({ p
   await post.click();
   await post.fill(text);
   await expect.poll(() => height(post)).toBeGreaterThan(postHeight);
+  await post.fill(Array.from({ length: 60 }, (_, index) => `Строка ${index}`).join("\n"));
+  await expect.poll(() => post.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  await expect(post).toHaveCSS("scrollbar-width", "none");
+  await post.press("Control+Home");
+  await post.hover();
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => post.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  const frame = page.locator(".composer .image-drop-field");
+  const frameStyle = await frame.evaluate(el => {
+    const style = getComputedStyle(el, "::after");
+    return [style.position, style.inset, style.borderRightWidth, style.borderRightColor, style.pointerEvents];
+  });
+  expect(frameStyle.slice(0, 3)).toEqual(["absolute", "0px", "1px"]);
+  expect(frameStyle[3]).not.toBe("rgba(0, 0, 0, 0)");
+  expect(frameStyle[4]).toBe("none");
+  const wheelScroll = await post.evaluate(el => el.scrollTop);
+  await post.press("Control+End");
+  await expect.poll(() => post.evaluate(el => el.scrollTop)).toBeGreaterThan(wheelScroll);
+  await expect.poll(() => post.evaluate(el => (el as HTMLTextAreaElement).selectionEnd === (el as HTMLTextAreaElement).value.length)).toBe(true);
+  await expect.poll(() => frame.evaluate(el => getComputedStyle(el, "::after").borderRightColor)).toBe(frameStyle[3]);
+  await post.fill("\n".repeat(60));
+  await expect.poll(() => post.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  const frameBounds = await frame.boundingBox();
+  await post.press("Control+Home");
+  await post.hover();
+  await page.mouse.wheel(0, 100);
+  await expect.poll(() => post.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect(await frame.boundingBox()).toEqual(frameBounds);
+  await expect.poll(() => frame.evaluate(el => getComputedStyle(el, "::after").borderRightColor)).toBe(frameStyle[3]);
   await post.fill("");
   await expect.poll(() => height(post)).toBe(postHeight);
 
@@ -2977,13 +4460,59 @@ test("notification navigation resets scroll and preserves comment links and comm
   await expect.poll(async () => Math.abs(await cardTop() - savedTop)).toBeLessThanOrEqual(5);
 });
 
-test("notification actor and event have independent links and type icons", async ({ page, browserName }) => {
+test("narrow settings tabs and notification text fit without splitting words", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.goto(origin + "/settings");
+  const tabs = page.locator(".settings-tabs .tab");
+  await expect(tabs).toHaveCount(4);
+  for (const width of [320, 360, 390, 460, 461, 600]) {
+    await page.setViewportSize({ width, height: 640 });
+    expect(await tabs.evaluateAll(nodes => nodes.every(node => {
+      const label = Array.from(node.children).find(child => child.getBoundingClientRect().width > 0)!;
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const bounds = node.getBoundingClientRect();
+      const bar = node.parentElement!.getBoundingClientRect();
+      return bounds.top === nodes[0]!.getBoundingClientRect().top &&
+        bounds.left >= bar.left - 1 && bounds.right <= bar.right + 1 &&
+        range.getClientRects().length === 1 && node.scrollWidth <= node.clientWidth;
+    })), String(width)).toBe(true);
+  }
+  await page.setViewportSize({ width: 320, height: 640 });
+  await tabs.last().click();
+  await expect(tabs.last()).toHaveAttribute("aria-selected", "true");
+  const actor = { id: "sender", username: "sender", displayName: "Тест Отправитель" };
+  await page.route("**/api/notifications?**", route => route.fulfill({ json: {
+    items: [{ id: "accepted", type: "follow", actor, friendRequestAccepted: true, read: false, createdAt }], nextCursor: null,
+  } }));
+  await page.goto(origin + "/notifications");
+  const row = page.locator(".notification-list:not(.notification-list-compact) .notification").first();
+  await expect(row).toBeVisible();
+  expect(await page.locator(".notification-filter select").evaluate(select => {
+    const style = getComputedStyle(select);
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.font = style.fontSize + " " + style.fontFamily;
+    return select.clientWidth >= ctx.measureText("Все уведомления").width + 36;
+  })).toBe(true);
+  expect(await row.evaluate(node => {
+    const avatar = node.querySelector(".notification-avatar")!.getBoundingClientRect();
+    const time = node.querySelector("time")!.getBoundingClientRect();
+    const text = node.querySelector(".notification-actor")!.parentElement!.getBoundingClientRect();
+    return time.top < avatar.bottom && time.bottom > avatar.top && time.left > avatar.right &&
+      text.top >= avatar.bottom && text.left <= avatar.left + 1 && text.right >= time.right - 1;
+  })).toBe(true);
+});
+
+test("notification actor and event have independent links and type icons", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
   const actor = { id: "author", username: "author", displayName: "Автор" };
   const items: NotificationDTO[] = [
     { id: "event", type: "comment", actor, postId: "fixture-0", read: false, createdAt },
     { id: "public-repost", type: "repost", actor, postId: "fixture-0", repostedComment: true, read: true, createdAt },
+    { id: "accepted", type: "follow", actor, postId: null, friendRequestAccepted: true, read: false, createdAt },
+    { id: "request", type: "follow", actor, postId: null, read: false, createdAt },
   ];
   await page.route("**/api/notifications?**", (route) => route.fulfill({ json: { items, nextCursor: null } }));
   await page.goto(`${origin}/notifications`);
@@ -2993,6 +4522,8 @@ test("notification actor and event have independent links and type icons", async
   await expect(row.locator(".notification-type--comment")).toBeVisible();
   const repostLink = page.getByRole("link", { name: "Автор поделился вашим комментарием" });
   await expect(repostLink).toHaveAttribute("href", "/posts/fixture-0");
+  await expect(page.getByRole("link", { name: "Автор принял(а) вашу заявку в друзья" })).toHaveAttribute("href", "/u/author");
+  await expect(page.getByRole("link", { name: "Автор хочет добавить вас в друзья" })).toHaveAttribute("href", "/u/author");
 
   const viewport = page.viewportSize()!;
   if (viewport.width <= 1100) {
@@ -3000,28 +4531,17 @@ test("notification actor and event have independent links and type icons", async
     const nav = page.getByRole("navigation", { name: "Вкладки" });
     const notificationLink = nav.getByRole("link", { name: "Уведомления", exact: true });
     await expect(notificationLink).toHaveAttribute("href", "/notifications");
-    const notificationLabel = notificationLink.locator(".tab-label");
-    await expect(notificationLabel).toHaveCSS("font-size", browserName === "firefox" ? "9px" : "10px");
-    if (browserName === "firefox") {
-      expect(await notificationLabel.evaluate((element) => {
-        const text = document.createRange();
-        text.selectNodeContents(element);
-        return text.getClientRects().length;
-      })).toBe(1);
-      const boxes = await Promise.all([
-        nav.getByRole("link", { name: "Сообщения", exact: true }).boundingBox(),
-        notificationLink.boundingBox(),
-        nav.getByRole("button", { name: "Открыть меню" }).boundingBox(),
-      ]);
-      const [messages, notifications, menu] = boxes;
-      expect(boxes.every((box) => box !== null)).toBe(true);
-      expect(await nav.locator(".tab-label").evaluateAll((labels) => labels.map((label) => getComputedStyle(label).fontSize)))
-        .toEqual(Array(5).fill("9px"));
-      const center = (box: NonNullable<typeof messages>) => box.x + box.width / 2;
-      expect(center(notifications!)).toBeCloseTo((center(messages!) + center(menu!)) / 2, 1);
-      expect(notifications!.height).toBeCloseTo(messages!.height, 1);
-      expect(notifications!.height).toBeCloseTo(menu!.height, 1);
-    }
+    // Narrow navigation uses different column widths and a responsive font size.
+    // Verify that the actual label and the other tabs fit without clipping.
+    expect(await nav.locator(".tab-label").evaluateAll(labels => labels.every(label => {
+      const link = label.closest(".tab-link")!;
+      const bounds = link.getBoundingClientRect();
+      const text = document.createRange();
+      text.selectNodeContents(label);
+      return [...text.getClientRects()].every(rect =>
+        rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1 &&
+        rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1);
+    }))).toBe(true);
     await expect.poll(() => nav.evaluate((element) => element.scrollWidth - element.clientWidth)).toBe(0);
     await nav.getByRole("button", { name: "Открыть меню" }).click();
     await expect(page.locator(".drawer").getByRole("link", { name: "Уведомления", exact: true })).toHaveAttribute("href", "/notifications");
@@ -3343,6 +4863,73 @@ function fixtureWav() {
   wav.writeUInt16LE(1, 32); wav.writeUInt16LE(8, 34); wav.write("data", 36); wav.writeUInt32LE(frameCount, 40);
   return wav;
 }
+
+test("music upload from the post picker keeps the draft and exposes the finished track", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const existing = { ...posts[0]!.musicAttachments[0]!, id: "track-existing", title: "Existing", artist: "Library" };
+  const uploaded = { ...existing, id: "track-uploaded", title: "New song", artist: "Artist" };
+  const uploadId = "0123456789abcdef01234567";
+  let job: MusicUploadJob | undefined;
+  let completed = false;
+  let wrote = false;
+  let transferred = false;
+  await page.route("**/api/music/uploads/sign", route => {
+    expect(route.request().postDataJSON()).toMatchObject({ title: uploaded.title, artist: uploaded.artist, mimeType: "audio/wav" });
+    return route.fulfill({ json: { uploadId, url: origin + "/fixture-picker-upload" } });
+  });
+  await page.route("**/fixture-picker-upload", route => {
+    expect(route.request().method()).toBe("PUT");
+    transferred = true;
+    return route.fulfill({ status: 200, body: "" });
+  });
+  await page.route("**/api/music/uploads/complete", route => {
+    expect(transferred).toBe(true);
+    expect(route.request().postDataJSON()).toEqual({ uploadId, background: true });
+    job = { id: uploadId, title: uploaded.title, artist: uploaded.artist, stage: "queued" };
+    return route.fulfill({ status: 202, json: { processing: true } });
+  });
+  await page.route("**/api/music/uploads", route => route.fulfill({ json: job ? [job] : [] }));
+  await page.route(url => url.pathname === "/api/music/picker", route => route.fulfill({
+    json: { tracks: [existing, ...(completed ? [uploaded] : [])], nextCursor: null },
+  }));
+  await page.route(/\/api\/posts(?:\?.*)?$/, route => {
+    if (route.request().method() !== "POST") return route.fulfill({ json: { items: posts, nextCursor: null } });
+    expect(route.request().postDataJSON()).toMatchObject({ content: "Черновик с музыкой", musicTrackIds: [existing.id, uploaded.id] });
+    wrote = true;
+    return route.fulfill({ status: 201, json: { ...posts[0], id: "uploaded-music-post", content: "Черновик с музыкой", musicAttachments: [existing, uploaded] } });
+  });
+  await page.goto(origin);
+  const caption = page.getByRole("textbox", { name: "Написать запись" });
+  await caption.fill("Черновик с музыкой");
+  await page.getByRole("button", { name: "Прикрепить музыку" }).click();
+  const picker = page.getByRole("dialog", { name: "Выбрать музыку" });
+  await picker.getByRole("checkbox", { name: "Выбрать Library — Existing" }).check();
+  await picker.getByRole("button", { name: "Вся музыка" }).click();
+  await picker.getByRole("button", { name: "Загрузить музыку" }).click();
+  const dialog = page.getByRole("dialog", { name: "Загрузить музыку" });
+  await expect(dialog.locator(":scope > .aero-dialog-frame__titlebar")).toHaveCSS("height", "26px");
+  await dialog.getByLabel("Аудиофайл").setInputFiles({ name: "Artist - New song.wav", mimeType: "audio/wav", buffer: fixtureWav() });
+  await expect(dialog.getByLabel("Название")).toHaveValue("New song");
+  await expect(dialog.getByLabel("Исполнитель")).toHaveValue("Artist");
+  await dialog.getByRole("button", { name: "Загрузить", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(picker.getByRole("button", { name: "Моя библиотека" })).toHaveAttribute("aria-pressed", "true");
+  await expect(picker.getByText("Выбрано 1/10")).toBeVisible();
+  const processing = picker.getByRole("article", { name: "Artist — New song" });
+  await expect(processing.getByRole("status")).toHaveText("Ожидает обработки");
+  completed = true;
+  job = undefined;
+  await expect(processing).toHaveCount(0);
+  await picker.getByRole("checkbox", { name: "Выбрать Artist — New song" }).check();
+  await expect(picker.getByText("Выбрано 2/10")).toBeVisible();
+  await picker.getByRole("button", { name: "Готово" }).click();
+  await expect(caption).toHaveValue("Черновик с музыкой");
+  await expect(page.locator(".composer .music-attachments")).toContainText("New song");
+  expect(wrote).toBe(false);
+  await page.getByRole("button", { name: "Опубликовать" }).click();
+  await expect.poll(() => wrote).toBe(true);
+});
 
 test("music upload preserves multiple jobs through reload and updates each card", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;

@@ -1,3 +1,4 @@
+import BadgeIcon from "../components/BadgeIcon";
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState, type KeyboardEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
@@ -81,7 +82,7 @@ function TeamCards({ team }: { team: PublicSiteTeamDTO }) {
               <Avatar username={member.username} displayName={member.displayName} url={member.avatarUrl} frame={member.avatarFrame} size={38} trackOnline />
               <div className="project-team__member">
                 <div className="project-team__name">
-                  <Link to={`/u/${encodeURIComponent(member.username)}`}>{member.displayName}</Link>
+                  <Link to={`/u/${encodeURIComponent(member.username)}`}>{member.displayName}<BadgeIcon badge={member.nicknameBadge} /></Link>
                   <PlusBadge plus={Boolean(member.plus)} />
                 </div>
                 {acknowledgement && member.contribution && <p className="project-team__contribution muted">{member.contribution}</p>}

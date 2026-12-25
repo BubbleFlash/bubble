@@ -1,3 +1,6 @@
+import BadgeIcon from "../components/BadgeIcon";
+import type { BadgeSettings } from "@commune/shared";
+import { BadgeEditor, ProfileBadges } from "../components/ProfileBadges";
 import { DISPLAY_NAME_MAX_LENGTH, displayNameOf } from "@commune/shared";
 import { useEffect, useRef, useState } from "react";
 import { ProfileSkeleton } from "../components/Skeleton";
@@ -15,6 +18,8 @@ import { useUploadImage } from "../hooks/useUpload";
 import { validateImage } from "../lib/images";
 import { useAuth } from "../store/auth";
 import ProfileFriends from "../components/ProfileFriends";
+import { usePersonalBlock } from "../hooks/useInteraction";
+import { showInteractionDenial } from "../lib/api";
 import FeedMuteButton from "../components/FeedMuteButton";
 
 export default function ProfilePage() {
@@ -23,19 +28,21 @@ export default function ProfilePage() {
   const profile = useProfile(username, Boolean(username), true);
   const posts = useUserPosts(username);
   const follow = useToggleFollow(username);
+  const personal = usePersonalBlock(username);
   const update = useUpdateProfile();
   const upload = useUploadImage("avatar");
   const ban = useBanUser(username);
   const unban = useUnbanUser(username);
   const [editing, setEditing] = useState(false);
   const [displayName, setDisplayName] = useState("");
+  const [badgeSettings, setBadgeSettings] = useState<BadgeSettings>();
   const [bio, setBio] = useState("");
   const [photoError, setPhotoError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   useEffect(() => { if (editing) nameRef.current?.focus(); }, [editing]);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => setEditing(false), [username]);
+  useEffect(() => setEditing(false), [username, me?.id]);
   const nickname = profile.data && displayNameOf(profile.data);
   useEffect(() => {
     document.title = `${nickname ?? "Профиль"} · Bubble`;
@@ -46,6 +53,7 @@ export default function ProfilePage() {
 
   const p = profile.data;
   const isMe = me?.id === p.id;
+  const hiddenBadges = new Set(p.hiddenBadgeIds);
   const friendship: { icon: "person_remove" | "close" | "how_to_reg" | "person_add"; label: string } = p.followedByMe
     ? p.followsMe
       ? { icon: "person_remove", label: "Удалить из друзей" }
@@ -55,9 +63,13 @@ export default function ProfilePage() {
       : { icon: "person_add", label: "Добавить в друзья" };
   const photoBusy = upload.isPending || update.isPending;
   const isAdmin = me?.role === "admin";
+  const isStaff = isAdmin || me?.role === "moderator";
+  const personalBlockLabel = p.blockedByMe
+    ? (isStaff ? "Разблокировать для себя" : "Разблокировать пользователя")
+    : (isStaff ? "Заблокировать для себя" : "Заблокировать пользователя");
 
   const suspend = () => {
-    if (!window.confirm(`Заблокировать ${displayNameOf(p)}? Пользователь выйдет из аккаунта и не сможет публиковать записи.`))
+    if (!window.confirm(`Забанить ${displayNameOf(p)}? Пользователь выйдет из аккаунта и не сможет публиковать записи.`))
       return;
     const removePosts = window.confirm("Также удалить все записи пользователя?");
     ban.mutate(removePosts);
@@ -65,6 +77,7 @@ export default function ProfilePage() {
 
   const startEditing = () => {
     update.reset();
+    setBadgeSettings(p.badges?.length ? { hidden: p.hiddenBadgeIds ?? [], nickname: p.nicknameBadge?.id ?? null } : undefined);
     setDisplayName(displayNameOf(p));
     setBio(p.bio);
     setEditing(true);
@@ -72,7 +85,7 @@ export default function ProfilePage() {
 
   const save = (e: FormEvent) => {
     e.preventDefault();
-    update.mutate({ bio, displayName }, { onSuccess: () => setEditing(false) });
+    update.mutate({ bio, displayName, badgeSettings }, { onSuccess: () => setEditing(false) });
   };
 
   const pickPhoto = (e: ChangeEvent<HTMLInputElement>) => {
@@ -94,7 +107,7 @@ export default function ProfilePage() {
 
   return (
     <>
-      <section className="card profile">
+      <section className="card profile user-profile">
         {!isMe && <FeedMuteButton kind="users" name={p.username} />}
         <div className="profile-top">
           <div className="profile-id">
@@ -105,12 +118,13 @@ export default function ProfilePage() {
                   <input ref={nameRef} aria-label="Отображаемый ник" form="profile-edit" value={displayName}
                     maxLength={DISPLAY_NAME_MAX_LENGTH} required
                     onChange={(event) => setDisplayName(event.target.value)} />
-                ) : <h1 className="profile-name">{displayNameOf(p)}</h1>}
+                ) : <h1 className="profile-name"><span>{displayNameOf(p)}</span><BadgeIcon badge={p.nicknameBadge} /></h1>}
                 <PlusBadge plus={p.plus} />
               </div>
               <span className="profile-username muted">@{p.username}</span>
               <p className="muted">Дата регистрации: {new Date(p.createdAt).toLocaleDateString("ru-RU")}</p>
             </div>
+            {!editing && p.badges?.length ? <ProfileBadges badges={p.badges.filter(b => !hiddenBadges.has(b.id))} /> : null}
           </div>
           {isMe ? (
             !editing && (
@@ -118,11 +132,13 @@ export default function ProfilePage() {
             )
           ) : (
             <div className="row">
-              <ProfileAction icon="mail" label="Сообщение" to={`/messages?to=${encodeURIComponent(p.username)}`} />
+              {p.interactionDenied ? <ProfileAction icon="mail" label="Сообщение" onClick={() => showInteractionDenial(p.interactionDenied!)} /> : <ProfileAction icon="mail" label="Сообщение" to={`/messages?to=${encodeURIComponent(p.username)}`} />}
+              <ProfileAction icon={p.blockedByMe ? "lock_open" : "block"} label={personalBlockLabel} disabled={personal.isPending} onClick={() => { if (p.blockedByMe || window.confirm("Заблокировать пользователя? Дружба и подписки будут удалены.")) personal.mutate(!p.blockedByMe); }} />
               <ProfileAction
                 {...friendship}
                 className={p.followedByMe ? "btn btn-outline" : "btn"}
                 onClick={() => {
+                  if (p.interactionDenied) return showInteractionDenial(p.interactionDenied);
                   if (p.followedByMe && p.followsMe && !window.confirm("Удалить пользователя из друзей? Вы отпишетесь от него.")) return;
                   follow.mutate(!p.followedByMe);
                 }}
@@ -156,6 +172,7 @@ export default function ProfilePage() {
 
         {isMe && editing ? (
           <form id="profile-edit" onSubmit={save} className="profile-edit">
+            {p.badges?.length && badgeSettings ? <BadgeEditor badges={p.badges} value={badgeSettings} onChange={setBadgeSettings} /> : null}
             <textarea
               value={bio}
               onChange={(e) => setBio(e.target.value)}
@@ -180,16 +197,18 @@ export default function ProfilePage() {
           </p>
         )}
 
+        {p.interactionDenied && <p className="muted">Личное взаимодействие ограничено.</p>}
+        {personal.isError && <p className="error">{personal.error.message}</p>}
         {follow.isError && <p className="error">{follow.error.message}</p>}
 
         {p.banned && <p className="suspended">Этот аккаунт заблокирован.</p>}
         {isAdmin && !isMe && p.role !== "admin" && (
           <div className="row">
             {p.banned ? (
-              <ProfileAction icon="lock_open" label="Разблокировать пользователя"
+              <ProfileAction icon="shield-check" label="Разбанить пользователя"
                 onClick={() => unban.mutate()} disabled={unban.isPending} />
             ) : (
-              <ProfileAction icon="block" label="Заблокировать пользователя" className="btn btn-danger"
+              <ProfileAction icon="shield-ban" label="Забанить пользователя" className="btn btn-danger"
                 onClick={suspend} disabled={ban.isPending} />
             )}
           </div>

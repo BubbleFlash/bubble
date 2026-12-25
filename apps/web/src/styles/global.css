@@ -1589,12 +1589,17 @@ video {
 }
 
 .bubble-time {
-  display: block;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-wrap: wrap;
   margin-top: 2px;
   font-size: 0.7rem;
   opacity: 0.7;
   text-align: right;
 }
+.bubble-receipt { display: inline-flex; align-items: center; flex-shrink: 0; }
 
 .chat-form {
   display: flex;

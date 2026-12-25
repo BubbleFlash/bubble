@@ -1,3 +1,4 @@
+import BadgeIcon from "../components/BadgeIcon";
 import { pluralRu } from "../lib/plural";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { CardsSkeleton } from "../components/Skeleton";
@@ -74,7 +75,7 @@ function CommunityView({ slug }: { slug: string }) {
   const c = community.data;
   const busy = join.isPending || leave.isPending;
   const showEdit = editing && c.actions.editAppearance;
-  const canOpenManagement = c.actions.manageMembers;
+  const canOpenManagement = c.actions.manageMembers || c.actions.manageBans;
 
   function editAppearance(community: CommunityDTO) {
     setManaging(false);
@@ -99,9 +100,9 @@ function CommunityView({ slug }: { slug: string }) {
             <Avatar username={c.slug} displayName={c.name} url={showEdit ? avatarUrl : c.avatarUrl} size={72} preview />
             <div>
               {showEdit ? <input aria-label="Название группы" form="community-edit" value={name} required minLength={3} maxLength={48} onChange={(event) => setName(event.target.value)} /> : <h1 className={`profile-name community-head__name${c.name.length > 24 ? " community-head__name--long" : ""}`}>{c.name}</h1>}
-              <p className="muted">
+              <p className="muted community-head__meta">
                 c/{c.slug} · {c.memberCount} {pluralRu(c.memberCount, "участник", "участника", "участников")}
-                {c.myRole && ` · ${COMMUNITY_ROLES[c.myRole]}`}
+                {c.myRole && <> · <span className="community-head__role">{COMMUNITY_ROLES[c.myRole]}</span></>}
               </p>
             </div>
           </div>
@@ -138,7 +139,7 @@ function CommunityView({ slug }: { slug: string }) {
             <ProfileAction icon="close" label="Закрыть редактирование" className="btn btn-ghost" onClick={() => setEditing(false)} />
             <ProfileAction icon="check" label="Сохранить группу" className="btn" type="submit" disabled={update.isPending || upload.isPending || name.trim().length < 3} />
           </span></div>
-        </form> : <p className="profile-bio">{c.description}</p>}
+        </form> : Boolean(c.description?.trim()) && <p className="profile-bio">{c.description}</p>}
         <section className="profile-friends-preview" aria-label="Управляющие группы">
           <strong className="profile-friends-heading">Управляющие</strong>
           {team.isLoading && <p className="muted">Загрузка…</p>}
@@ -146,7 +147,7 @@ function CommunityView({ slug }: { slug: string }) {
           <div className="community-team">
             {team.data?.pages.flatMap((page) => page.items).map((person) => <Link className="community-team__person" key={person.id} to={`/u/${person.username}`}>
               <Avatar username={person.username} displayName={person.displayName ?? undefined} url={person.avatarUrl} size={48} trackOnline />
-              <span><strong>{person.displayName || person.username}</strong><small className="muted">{person.note || COMMUNITY_ROLES[person.role]}</small></span>
+              <span><strong>{person.displayName || person.username}<BadgeIcon badge={person.nicknameBadge} /></strong><small className="muted">{person.note || COMMUNITY_ROLES[person.role]}</small></span>
             </Link>)}
           </div>
           {team.hasNextPage && <button className="btn btn-ghost" onClick={() => void team.fetchNextPage()}>Показать ещё</button>}

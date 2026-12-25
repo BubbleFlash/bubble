@@ -1,48 +1,81 @@
+import { interactionText, showInteractionDenial } from "../lib/api";
+import { createPortal } from "react-dom";
+import AeroDialogTitlebar from "../components/AeroDialogTitlebar";
+import { useDialogBackdrop } from "../hooks/useDialogBackdrop";
+import BadgeIcon from "../components/BadgeIcon";
 import { useProfile } from "../hooks/useSocial";
-import { displayNameOf, type ForwardedFromDTO, type MessageDTO, type ReplyPreviewDTO } from "@commune/shared";
+import { displayNameOf, type ConversationDTO, type ForwardedFromDTO, type MessageDTO, type ReplyPreviewDTO } from "@commune/shared";
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { RowsSkeleton, ThreadSkeleton } from "../components/Skeleton";
 import type { FormEvent, KeyboardEvent } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { MESSAGE_MAX_LENGTH, type MusicTrackDTO } from "@commune/shared";
+import { MESSAGE_MAX_LENGTH, pollInputSchema, type PollInput, type MusicTrackDTO } from "@commune/shared";
 import Avatar from "../components/Avatar";
-import { api } from "../lib/api";
 import MusicAttachmentPicker from "../components/MusicAttachmentPicker";
 import MusicAttachments from "../components/MusicAttachments";
 import MessageImages from "../components/MessageImages";
 import RepostCard from "../components/RepostCard";
-import { useQueryClient } from "@tanstack/react-query";
 import EmojiText from "../components/EmojiText";
 import MessageContextMenu from "../components/MessageContextMenu";
 import { EmojiIcon } from "../components/EmojiInputButton";
+import EmojiPickerLoading from "../components/EmojiPickerLoading";
 import { LinkedText, LinkPreview, splitLinks } from "../components/LinkContent";
 import { useImageDraft } from "../hooks/useImageDraft";
 import { useImageDrop } from "../hooks/useImageDrop";
 import ImageDropHint from "../components/ImageDropHint";
 import Icon from "../components/Icon";
+import PollEditor, { PollAttachment } from "../components/PollEditor";
+import PollCard from "../components/PollCard";
 import SendButton from "../components/SendButton";
 import PlusBadge from "../components/PlusBadge";
-import { timeAgo } from "../components/PostCard";
+import { api } from "../lib/api";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   PENDING_PREFIX,
   useChangeMessage,
   useConversations,
+  refreshMessageQueries,
+  updateLatestThreadPage,
   useMarkRead,
   useSendMessage,
   useStartChat,
   useThread,
-  refreshMessageQueries,
   type MessageDraft,
 } from "../hooks/useMessages";
 import { joinConversation, noteTyping, stopTyping, useRealtime } from "../lib/realtime";
 import { useAuth } from "../store/auth";
 import { createId } from "../lib/uuid";
+import { isConversationMuted } from "../lib/sound";
+import { sessionGeneration } from "../lib/browserSession";
 import { usesMobileKeyboard } from "../lib/mobileKeyboard";
 
 const EmojiPicker = lazy(() => import("../components/EmojiPicker"));
 
 function MessageText({ text }: { text: string }) {
   return <LinkedText text={text} hashtags renderText={(value) => <EmojiText text={value} />} />;
+}
+
+function isInsideOpenDialog(target: EventTarget | null): boolean {
+  return target instanceof Element && target.closest("dialog[open]") !== null;
+}
+
+function messageTime(value: string) {
+  const date = new Date(value);
+  const today = new Date();
+  const time = date.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
+  if (date.toDateString() === today.toDateString()) return time;
+  const day = date.toLocaleDateString("ru-RU", { day: "numeric", month: "short", ...(date.getFullYear() !== today.getFullYear() ? { year: "numeric" } : {}) });
+  return `${day}, ${time}`;
+}
+
+function useMuteExpiry(deadline: number) {
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const remaining = deadline - Date.now();
+    if (!Number.isFinite(remaining) || remaining <= 0) return;
+    const timer = window.setTimeout(() => setTick(value => value + 1), Math.min(remaining + 1, 2147483647));
+    return () => window.clearTimeout(timer);
+  }, [deadline, tick]);
 }
 
 function getReplySummary(reply: ReplyPreviewDTO): string {
@@ -165,11 +198,12 @@ function Composer({
   const [fontRevision, setFontRevision] = useState(0);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const composer = useRef<HTMLFormElement>(null);
-  const mobileKeyboard = usesMobileKeyboard();
   const field = useRef<HTMLTextAreaElement>(null);
   const mirror = useRef<HTMLDivElement>(null);
   const emojiButton = useRef<HTMLButtonElement>(null);
   const emojiId = useId();
+  const [poll, setPoll] = useState<PollInput>();
+  const [pollEditorOpen, setPollEditorOpen] = useState(false);
   const [tracks, setTracks] = useState<MusicTrackDTO[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [attachmentsOpen, setAttachmentsOpen] = useState(false);
@@ -185,6 +219,11 @@ function Composer({
     if (replyTarget) field.current?.focus();
   }, [replyTarget]);
 
+  const mobileKeyboard = usesMobileKeyboard();
+  const [keyboardEnabled, setKeyboardEnabled] = useState(!mobileKeyboard);
+  useLayoutEffect(() => {
+    field.current?.focus({ preventScroll: true });
+  }, []);
   useLayoutEffect(() => {
     const input = field.current;
     const overlay = mirror.current;
@@ -255,7 +294,7 @@ function Composer({
   const submit = async (e?: FormEvent) => {
     e?.preventDefault();
     const value = text.trim();
-    if ((!value && !tracks.length && !images.images.length) || busy || images.busy || !images.ready || sending.current || pickerOpen) return;
+    if ((poll && !pollInputSchema.safeParse(poll).success) || (!value && !tracks.length && !images.images.length && !poll) || busy || images.busy || !images.ready || sending.current || pickerOpen || pollEditorOpen) return;
     sending.current = true;
     if (!mobileKeyboard) field.current?.focus({ preventScroll: true });
     onStopTyping?.();
@@ -265,10 +304,12 @@ function Composer({
         tracks,
         imageIds: images.images.map((image) => image.url!),
         clientMessageId: createId(),
+        poll,
         ...(replyTarget ? { replyToId: replyTarget.id, replyToPreview: replyTarget } : {}),
       });
       setText("");
       setTracks([]);
+      setPoll(undefined);
       images.clear();
       onCancelReply?.();
     } catch {
@@ -357,6 +398,7 @@ function Composer({
           </div>
         )}
         <LinkPreview text={text} />
+        {poll && <PollAttachment value={poll} onEdit={() => setPollEditorOpen(true)} onRemove={() => setPoll(undefined)} disabled={busy} />}
         {images.images.length > 0 && <div className="image-draft">{images.images.map((image) => <div className="image-preview" key={image.id}><img src={image.preview} alt="Предпросмотр вложения" /><button type="button" className="image-remove" disabled={busy} aria-label="Удалить изображение" onClick={() => images.remove(image.id)}>×</button>{image.pending && <span role="status">{image.progress === undefined ? "Подготовка…" : `Загрузка ${image.progress}%`}</span>}{image.error && <p className="error" role="alert">{image.error} <button type="button" onClick={() => images.retry(image)}>Повторить</button></p>}</div>)}</div>}
         {images.error && <p className="error" role="alert">{images.error}</p>}
         {tracks.length > 0 && <div className="chat-draft-tracks" aria-label="Выбранная музыка">
@@ -370,14 +412,30 @@ function Composer({
             {text && <div ref={mirror} className="chat-form__mirror" aria-hidden="true"><EmojiText key={fontRevision} text={text} measureFont={inputFont} />{"\n"}</div>}
             <textarea
               ref={field}
-              disabled={busy}
+              data-route-focus=""
+              readOnly={busy && !mobileKeyboard}
+              inputMode={keyboardEnabled ? "text" : "none"}
+              onClick={(event) => {
+                if (keyboardEnabled || busy) return;
+                const input = event.currentTarget;
+                const start = input.selectionStart;
+                const end = input.selectionEnd;
+                input.inputMode = "text";
+                setKeyboardEnabled(true);
+                // Some mobile keyboards read inputmode only when focus is established.
+                input.blur();
+                input.focus({ preventScroll: true });
+                input.setSelectionRange(start, end);
+              }}
               value={text}
               onChange={(e) => {
+                if (busy || sending.current) return;
                 setText(e.target.value);
                 if (e.target.value) onTyping?.();
               }}
               onKeyDown={onKey}
               onPaste={(event) => {
+                if (busy || sending.current) return;
                 const files = Array.from(event.clipboardData.items)
                   .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
                   .map((item) => item.getAsFile()).filter((file): file is File => Boolean(file));
@@ -392,7 +450,7 @@ function Composer({
                 }
               }}
               className={text ? "chat-form__text--mirrored" : undefined}
-              placeholder="Сообщение..."
+              placeholder="Сообщение…"
               rows={1}
               maxLength={MESSAGE_MAX_LENGTH}
               aria-label="Сообщение"
@@ -416,22 +474,27 @@ function Composer({
                 {attachmentsOpen && <div id={attachmentsId} className="chat-attachments__menu" role="group" aria-label="Выберите вложение">
                   <button type="button" disabled={busy || images.images.length >= 10} onClick={() => { setAttachmentsOpen(false); imageInput.current?.click(); }}><Icon name="image" size={18} /> Фото</button>
                   <button type="button" disabled={busy} onClick={() => { setAttachmentsOpen(false); setPickerOpen(true); }}><Icon name="music" size={18} /> Музыка</button>
+                  <button type="button" disabled={busy} aria-haspopup="dialog" onClick={() => { attachmentsButton.current?.focus(); setAttachmentsOpen(false); setPollEditorOpen(true); }}><Icon name="chart" size={18} /> Опрос</button>
                 </div>}
               </div>
             </div>
           </div>
-          <SendButton disabled={busy || images.busy || !images.ready || (!text.trim() && !tracks.length && !images.images.length)} />
+          <SendButton disabled={busy || images.busy || !images.ready || (poll && !pollInputSchema.safeParse(poll).success) || (!text.trim() && !tracks.length && !images.images.length && !poll)}
+            onPointerDown={(event) => {
+              if (mobileKeyboard && document.activeElement === field.current) event.preventDefault();
+            }} />
         </div>
         {text.length > MESSAGE_MAX_LENGTH - 200 && (
           <span className="muted small">
             {text.length}/{MESSAGE_MAX_LENGTH}
           </span>
         )}
-        {emojiOpen && user && <Suspense fallback={<div className="chat-emoji aero-panel" role="status">Загрузка эмодзи…</div>}>
+        {emojiOpen && user && <Suspense fallback={<EmojiPickerLoading id={emojiId} onClose={() => { setEmojiOpen(false); emojiButton.current?.focus(); }} />}>
           <EmojiPicker id={emojiId} userId={user.id} onSelect={insertEmoji} onClose={() => { setEmojiOpen(false); emojiButton.current?.focus(); }} />
         </Suspense>}
       </form>
       {pickerOpen && <MusicAttachmentPicker selected={tracks} onChange={setTracks} onClose={() => setPickerOpen(false)} />}
+      {pollEditorOpen && <PollEditor initial={poll} onSave={(value) => { setPoll(value); setPollEditorOpen(false); }} onClose={() => setPollEditorOpen(false)} />}
     </>
   );
 }
@@ -478,6 +541,11 @@ function ForwardDialog({
 
   const handleForward = async (targetConversationId: string) => {
     if (sendingTo) return;
+    const preview = message.repost;
+    if (preview?.kind === "unavailable" || (message.hasRepost && !preview)) {
+      setError("Репост недоступен для пересылки");
+      return;
+    }
     setSendingTo(targetConversationId);
     setError(null);
     try {
@@ -487,6 +555,11 @@ function ForwardDialog({
           text: message.text,
           musicTrackIds: (message.musicAttachments ?? []).map((t) => t.id),
           imageIds: message.imageIds ?? [],
+          forwardMessageId: message.id,
+          repost: preview && {
+            post: preview.postId,
+            ...(preview.kind === "comment" ? { comment: preview.commentId } : {}),
+          },
           clientMessageId: createId(),
           forwardedFrom: buildForwardedFrom(),
         },
@@ -516,64 +589,22 @@ function ForwardDialog({
     }
   };
 
-  return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Переслать сообщение" onClick={onClose}>
-      <div
-        className="card chat-forward-modal"
-        style={{
-          width: "min(420px, 92vw)",
-          padding: "14px",
-          borderRadius: "14px",
-          border: "1px solid var(--aero-color-border-strong, rgba(255, 255, 255, 0.45))",
-          backgroundColor: "var(--aero-color-surface-solid, rgba(248, 244, 252, 0.92))",
-          backgroundImage: "var(--aero-gradient-panel, none)",
-          boxShadow: "0 14px 32px rgba(24, 18, 42, 0.22)",
-        }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div
-          className="chat-forward-modal__head"
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: "10px",
-            paddingBottom: "8px",
-            borderBottom: "1px solid rgba(120, 110, 145, 0.16)",
-          }}
-        >
-          <strong style={{ fontSize: "15px" }}>Переслать сообщение</strong>
-          <button
-            type="button"
-            className="btn btn-ghost"
-            aria-label="Закрыть"
-            onClick={onClose}
-            style={{
-              width: "28px",
-              height: "28px",
-              padding: 0,
-              borderRadius: "8px",
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              fontSize: "18px",
-              lineHeight: 1,
-            }}
-          >
-            ×
-          </button>
-        </div>
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const backdrop = useDialogBackdrop(onClose);
+  useEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
+
+  return createPortal(
+    <dialog ref={dialog} className="aero-dialog-frame chat-forward-modal" aria-labelledby={titleId}
+      {...backdrop} onCancel={onClose}>
+      <AeroDialogTitlebar title="Переслать сообщение" titleId={titleId} closeLabel="Закрыть" onClose={onClose} />
+      <div className="aero-dialog-frame__body">
         {error && <p className="error small">{error}</p>}
-        <div
-          className="chat-forward-modal__list"
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: "6px",
-            maxHeight: "320px",
-            overflowY: "auto",
-          }}
-        >
+        <div className="chat-forward-modal__list">
           {conversations.length === 0 && <p className="muted center">Нет доступных переписок</p>}
           {conversations.map((c) => {
             const isHovered = hoveredId === c.id;
@@ -629,15 +660,51 @@ function ForwardDialog({
           })}
         </div>
       </div>
-    </div>
+    </dialog>,
+    document.querySelector(".aero-home .aero-window") ?? document.body,
   );
 }
 function Thread({ id }: { id: string }) {
-  const { user } = useAuth();
+  const { user, isCurrentAccount } = useAuth();
   const thread = useThread(id);
   const send = useSendMessage(id);
   const markRead = useMarkRead(id);
   const change = useChangeMessage(id);
+  const queryClient = useQueryClient();
+  useMuteExpiry(Date.parse(thread.data?.pages[0]?.conversation?.mutedUntil ?? ""));
+
+  const [mutePending, setMutePending] = useState(false);
+  const [muteError, setMuteError] = useState<string>();
+  const setMute = async (mutedUntil: string | null) => {
+    if (mutePending || !user) return;
+    const generation = sessionGeneration();
+    const account = user.id;
+    const current = () => isCurrentAccount(account) && sessionGeneration() === generation;
+    setMutePending(true);
+    setMuteError(undefined);
+    try {
+      await api(`/messages/${id}/mute`, {
+        method: "PATCH",
+        body: { mutedUntil },
+      });
+      if (!current()) return;
+      await Promise.all([
+        queryClient.cancelQueries({ queryKey: ["conversations"] }),
+        queryClient.cancelQueries({ queryKey: ["thread", id], exact: true }),
+      ]);
+      if (!current()) return;
+      updateLatestThreadPage(queryClient, id, page => page.conversation
+        ? { ...page, conversation: { ...page.conversation, mutedUntil } }
+        : page);
+      queryClient.setQueryData<ConversationDTO[]>(["conversations"], list => list?.map(conversation =>
+        conversation.id === id ? { ...conversation, mutedUntil } : conversation));
+      void refreshMessageQueries(queryClient, id);
+    } catch (error) {
+      if (current()) setMuteError(error instanceof Error ? error.message : "Не удалось изменить уведомления");
+    } finally {
+      if (current()) setMutePending(false);
+    }
+  };
   const [editing, setEditing] = useState<{ id: string; text: string }>();
   const [replyTarget, setReplyTarget] = useState<ReplyPreviewDTO>();
   const [forwardingMessage, setForwardingMessage] = useState<MessageDTO>();
@@ -676,7 +743,7 @@ function Thread({ id }: { id: string }) {
   };
   const [hoveredMuteIdx, setHoveredMuteIdx] = useState<number | null>(null);
   const muteMenuRef = useRef<HTMLDivElement>(null);
-  const [messageMenu, setMessageMenu] = useState<{ message: MessageDTO; x: number; y: number }>();
+  const [messageMenu, setMessageMenu] = useState<{ message: MessageDTO; x: number; y: number; alignRight?: boolean }>();
   const longPress = useRef<{ timer: ReturnType<typeof setTimeout>; x: number; y: number }>();
   const longPressOpened = useRef(false);
   const listRef = useRef<HTMLDivElement>(null);
@@ -691,10 +758,24 @@ function Thread({ id }: { id: string }) {
   }, [id]);
 
   // Live: join this conversation's room for typing and online status.
-  useEffect(() => joinConversation(id), [id]);
+  useEffect(() => {
+    if (!muteMenuOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (muteMenuRef.current && !muteMenuRef.current.contains(event.target as Node)) {
+        setMuteMenuOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", handleClickOutside);
+
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, [muteMenuOpen]);
   const latest = thread.data?.pages[0];
+  const denial = latest?.conversation?.interactionDenied;
+  const blocked = Boolean(denial);
+  useEffect(() => { if (blocked) { setEditing(undefined); setMessageMenu(undefined); } }, [blocked]);
+  useEffect(() => { if (!blocked) return joinConversation(id); }, [id, blocked]);
   const otherId = latest?.conversation?.other.id;
-  const typing = useRealtime((s) => s.typing[id] === true);
+  const typing = useRealtime((s) => s.typing[id] === true) && !denial;
   const online = useRealtime((s) => otherId ? s.presence[otherId] : undefined) ?? latest?.conversation?.other.online ?? false;
 
   const messages = useMemo(() => {
@@ -730,8 +811,8 @@ function Thread({ id }: { id: string }) {
     unavailable: false,
     senderId: m.senderId,
     senderName: senderNames.get(m.senderId) ?? "Пользователь",
-    text: m.text,
-    hasAttachments: Boolean(m.imageIds?.length || m.musicAttachments?.length || m.hasRepost),
+    text: m.text || (m.poll ? `Опрос: ${m.poll.question}` : ""),
+    hasAttachments: Boolean(m.imageIds?.length || m.musicAttachments?.length || m.hasRepost || m.poll),
   });
 
   const replyCacheKey = `bubble_reply_map_${id}`;
@@ -745,37 +826,37 @@ function Thread({ id }: { id: string }) {
     }
   };
 
-const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
-  if (!messageId || messageId.startsWith(PENDING_PREFIX)) return;
-  if (!preview?.id || preview.id === messageId || preview.id.startsWith(PENDING_PREFIX)) return;
-  try {
-    const current = readReplyCache();
-    current[messageId] = preview;
-    localStorage.setItem(replyCacheKey, JSON.stringify(current));
-  } catch {
-    // ignore storage errors
-  }
+  const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
+    if (!messageId || messageId.startsWith(PENDING_PREFIX)) return;
+    if (!preview.id || preview.id === messageId || preview.id.startsWith(PENDING_PREFIX)) return;
+    try {
+      const current = readReplyCache();
+      current[messageId] = preview;
+      localStorage.setItem(replyCacheKey, JSON.stringify(current));
+    } catch {
+      // ignore storage errors
+    }
   };
 
   const resolveMessageReply = (m: MessageDTO): ReplyPreviewDTO | undefined => {
-  if (m.replyTo && m.replyTo.id !== m.id) return m.replyTo;
-  const cached = readReplyCache()[m.id];
-  if (cached && cached.id !== m.id) return cached;
-  const rawReplyId = (m as MessageDTO & { replyToId?: string }).replyToId;
-  if (!rawReplyId || rawReplyId === m.id) return undefined;
-  const source = messagesById.get(rawReplyId);
-  if (!source) {
-    return {
-      id: rawReplyId,
-      unavailable: false,
-      senderId: "",
-      senderName: "Сообщение",
-      text: "",
-      hasAttachments: false,
-    };
-  }
-  return toReplyPreview(source);
-};
+    if (m.replyTo && m.replyTo.id !== m.id) return m.replyTo;
+    const cached = readReplyCache()[m.id];
+    if (cached && cached.id !== m.id) return cached;
+    const rawReplyId = (m as MessageDTO & { replyToId?: string }).replyToId;
+    if (!rawReplyId || rawReplyId === m.id) return undefined;
+    const source = messagesById.get(rawReplyId);
+    if (!source) {
+      return {
+        id: rawReplyId,
+        unavailable: false,
+        senderId: "",
+        senderName: "Сообщение",
+        text: "",
+        hasAttachments: false,
+      };
+    }
+    return toReplyPreview(source);
+  };
 
   // Stay at the bottom for new messages, unless the person scrolled up to read.
   useLayoutEffect(() => {
@@ -808,7 +889,9 @@ const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastMessage?.id, lastFromOther]);
 
-  const lastMineId = [...messages].reverse().find((m) => m.senderId === user?.id)?.id;
+  const sentMessages = messages.filter(m => m.senderId === user?.id && !m.id.startsWith(PENDING_PREFIX));
+  const unreadByOther = latest?.conversation?.unreadByOther ?? (latest?.conversation?.seenByOther ? 0 : sentMessages.length);
+  const readIds = new Set(sentMessages.slice(0, Math.max(0, sentMessages.length - unreadByOther)).map(m => m.id));
 
   const onScroll = () => {
     const el = listRef.current;
@@ -825,7 +908,7 @@ const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
   if (!latest)
     return <p className="error center">Переписка не найдена.</p>;
   const other = latest.conversation?.other;
-
+  const notificationsMuted = isConversationMuted(latest.conversation?.mutedUntil);
   return (
     <>
       <div className="chat-head">
@@ -834,19 +917,98 @@ const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
         </Link>
         {other && (
           <Link to={`/u/${other.username}`} className="person">
-            <Avatar username={other.username} displayName={other.displayName} url={other.avatarUrl} frame={other.avatarFrame} size={36} online={online} />
+            <Avatar username={other.username} displayName={other.displayName} url={other.avatarUrl} frame={other.avatarFrame} online={online} />
             <span className="person-text">
               <strong>
-                {displayNameOf(other)} <PlusBadge plus={other.plus} />
+                {displayNameOf(other)}<BadgeIcon badge={other.nicknameBadge} /> <PlusBadge plus={other.plus} />
               </strong>
               {typing ? (
-                <span className="chat-status typing-label">печатает…</span>
+                <span className="chat-status typing-label">печатает...</span>
               ) : null}
             </span>
           </Link>
         )}
+        <button
+          type="button"
+          className="icon-btn"
+          style={{ marginLeft: "auto", cursor: "pointer", display: "flex", alignItems: "center" }}
+          onClick={() => setMuteMenuOpen(!muteMenuOpen)}
+          title="Настройки уведомлений"
+          disabled={mutePending}
+        >
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="20px" width="20px" fill="currentColor">
+            <path d="M14.08,19.49V18.44q2.08-0.73 3.35-2.5t1.27-3.97T17.42,8.01t-3.35-2.5V4.46q2.48,0.8 4.05,2.86t1.57,4.66t-1.57,4.66t-4.05,2.86ZM4.31,14V10H7.73l3.58-3.58V17.58L7.73,14H4.31Zm9.77,1.31V8.64q0.85,0.55 1.29,1.45T15.81,12t-0.45,1.88t-1.28,1.43ZM10.31,8.85L8.16,11H5.31v2H8.16l2.15,2.15V8.85ZM7.81,12Z" />
+          </svg>
+        </button>
       </div>
+      {muteMenuOpen && (
+        <div
+          ref={muteMenuRef}
+          style={{
+            position: "absolute",
+            right: "10px",
+            top: "50px",
+            zIndex: 100,
+            minWidth: "240px",
+            padding: "6px",
+            borderRadius: "8px",
+            border: "1px solid var(--aero-color-border-strong, rgba(0, 0, 0, 0.2))",
+            backgroundColor: "var(--aero-color-surface-solid, #f7ece8)",
+            backgroundImage: "var(--aero-gradient-panel, none)",
+            boxShadow: "0 8px 20px rgba(0, 0, 0, 0.25)",
+            display: "flex",
+            flexDirection: "column",
+            gap: "4px",
+          }}
+        >
+          <button
+            type="button"
+            {...bindMuteItem(0)}
+            onClick={() => {
+              setMute(new Date(Date.now() + 60 * 60 * 1000).toISOString());
+              setMuteMenuOpen(false);
+            }}
+          >
+            Выключить на 1 час
+          </button>
 
+          <button
+            type="button"
+            {...bindMuteItem(1)}
+            onClick={() => {
+              setMute(new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString());
+              setMuteMenuOpen(false);
+            }}
+          >
+            Выключить на 1 день
+          </button>
+
+          <button
+            type="button"
+            {...bindMuteItem(2)}
+            onClick={() => {
+              setMute("9999-12-31T23:59:59.000Z");
+              setMuteMenuOpen(false);
+            }}
+          >
+            Выключить навсегда
+          </button>
+
+          {notificationsMuted && (
+            <button
+              type="button"
+              {...bindMuteItem(3)}
+              onClick={() => {
+                setMute(null);
+                setMuteMenuOpen(false);
+              }}
+            >
+              Включить уведомления
+            </button>
+          )}
+        </div>
+      )}
+      {muteError && <p className="error small" role="alert">{muteError}</p>}
       <div className="chat-messages" ref={listRef} onScroll={onScroll}>
         {thread.hasNextPage && (
           <button
@@ -863,8 +1025,10 @@ const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
           const mine = m.senderId === user?.id;
           const pending = m.id.startsWith(PENDING_PREFIX);
           const draft = editing?.id === m.id ? editing : undefined;
-          const canOpenMenu = !pending && !draft;
+          const canOpenMenu = !pending && !draft && !denial;
           const replyPreview = resolveMessageReply(m);
+          const hasRichContent = Boolean(m.hasRepost || m.poll || m.musicAttachments?.length || m.imageIds?.length || splitLinks(m.text).some((part) => part.href));
+          const textOnly = Boolean(m.text && !hasRichContent && !replyPreview && !m.forwardedFrom && !draft);
 
           return (
             <div
@@ -873,36 +1037,23 @@ const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
               tabIndex={canOpenMenu ? 0 : -1}
               className={`bubble-row${mine ? " mine" : ""}${pending ? " pending" : ""}`}
               onKeyDown={(event) => {
-                if (!canOpenMenu || !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
+                if (!canOpenMenu || isInsideOpenDialog(event.target) || !(event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) return;
                 event.preventDefault();
                 const rect = event.currentTarget.getBoundingClientRect();
                 setMessageMenu({ message: m, x: rect.right, y: rect.top });
               }}
             >
-              <div className={`bubble${m.hasRepost || m.musicAttachments?.length || m.imageIds?.length || splitLinks(m.text).some((part) => part.href) ? " bubble--music" : ""}`}
-               onContextMenu={(event) => {
-                  if (!canOpenMenu) return;
-
-                  const target = event.target instanceof Element ? event.target : null;
-                  const isImage = Boolean(target?.closest("img"));
-                  const viewerOpen = Boolean(
-                    target?.closest('[data-media-viewer="true"], .media-viewer, .lightbox')
-                  );
-
-                  // В полноэкранном просмотрщике отдаём управление нативному меню браузера
-                  if (viewerOpen && isImage) return;
-
+              <div className={`bubble${hasRichContent ? " bubble--music" : ""}${canOpenMenu ? " bubble--with-menu" : ""}${textOnly ? " bubble--text-only" : ""}`}
+                onContextMenu={(event) => {
+                  // Dialogs rendered inside the message keep their own context-menu behavior.
+                  if (!canOpenMenu || isInsideOpenDialog(event.target)) return;
                   event.preventDefault();
                   cancelLongPress();
                   const rect = event.currentTarget.getBoundingClientRect();
-                  setMessageMenu({
-                    message: m,
-                    x: event.clientX || rect.right,
-                    y: event.clientY || rect.top,
-                  });
+                  setMessageMenu({ message: m, x: event.clientX || rect.right, y: event.clientY || rect.top });
                 }}
                 onPointerDown={(event) => {
-                  if (!canOpenMenu || event.pointerType !== "touch" || !event.isPrimary) return;
+                  if (!canOpenMenu || isInsideOpenDialog(event.target) || event.pointerType !== "touch" || !event.isPrimary) return;
                   cancelLongPress();
                   longPressOpened.current = false;
                   const { clientX: x, clientY: y } = event;
@@ -913,6 +1064,29 @@ const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
                 onPointerCancel={cancelLongPress}
                 onClickCapture={(event) => { if (longPressOpened.current) { event.preventDefault(); event.stopPropagation(); longPressOpened.current = false; } }}
               >
+                {canOpenMenu && (
+                  <button
+                    type="button"
+                    className="bubble-menu-button"
+                    title="Действия с сообщением"
+                    aria-label="Действия с сообщением"
+                    aria-haspopup="menu"
+                    aria-expanded={messageMenu?.message.id === m.id}
+                    onPointerDown={(event) => {
+                      event.stopPropagation();
+                      cancelLongPress();
+                      longPressOpened.current = false;
+                    }}
+                    onClick={(event) => {
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      setMessageMenu(current => current?.message.id === m.id ? undefined : { message: m, x: rect.right, y: rect.bottom, alignRight: true });
+                    }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
+                      <circle cx="6" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="18" cy="12" r="2" />
+                    </svg>
+                  </button>
+                )}
                 {(() => {
                   const rawCache = localStorage.getItem(`bubble_forward_map_${id}`);
                   const cached = rawCache
@@ -920,37 +1094,32 @@ const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
                     : undefined;
                   const fromObj = m.forwardedFrom ?? (typeof cached === "object" && cached ? cached : undefined);
                   const rawLabel = fromObj?.username ?? (typeof cached === "string" ? cached : "");
-                  const cleanNick = rawLabel
-                    .replace(/\s*\(@[^)]*\)/g, "")
+                  const nickname = rawLabel.match(/\(@([^)]*)\)\s*$/)?.[1] ?? rawLabel;
+                  const cleanNick = nickname
                     .replace(/^@+/, "")
                     .trim();
 
                   if (!cleanNick) return null;
 
-                  const profileTarget = cleanNick;
-
                   return (
-                    <button
-                      type="button"
+                    <Link
+                      to={`/u/${encodeURIComponent(cleanNick)}`}
                       className="chat-forwarded-label small"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        window.location.assign(`/u/${encodeURIComponent(profileTarget)}`);
-                      }}
+                      onClick={(e) => e.stopPropagation()}
                       style={{
                         display: "block",
                         background: "none",
                         border: "none",
                         padding: 0,
                         cursor: "pointer",
-                        color: "rgba(255, 255, 255, 0.78)",
-                        fontWeight: 500,
+                        color: "inherit",
+                        fontWeight: 600,
                         marginBottom: "4px",
                         textAlign: "left",
                       }}
                     >
                       Переслано от {cleanNick}
-                    </button>
+                    </Link>
                   );
                 })()}
                 {replyPreview && <ReplyQuoteBlock reply={replyPreview} onJump={jumpToMessage} inBubble />}
@@ -961,27 +1130,28 @@ const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
                 }}>
                   <textarea value={draft.text} maxLength={MESSAGE_MAX_LENGTH} aria-label="Текст сообщения" autoFocus onChange={(event) => setEditing({ id: m.id, text: event.target.value })} />
                   <div className="chat-message-actions">
-                    <button className="btn" disabled={change.isPending || (!draft.text.trim() && !m.imageIds?.length && !m.musicAttachments?.length && !m.hasRepost)}>Сохранить</button>
+                    <button className="btn" disabled={change.isPending || (!draft.text.trim() && !m.imageIds?.length && !m.musicAttachments?.length && !m.hasRepost && !m.poll)}>Сохранить</button>
                     <button className="btn btn-ghost chat-edit__cancel" type="button" disabled={change.isPending} onClick={() => { change.reset(); setEditing(undefined); }}>Отмена</button>
                   </div>
                 </form> : m.text && <><span><MessageText text={m.text} /></span><LinkPreview text={m.text} /></>}
                 {(m.imageIds?.length ?? 0) > 0 && <MessageImages ids={m.imageIds!} />}
                 {(m.musicAttachments?.length ?? 0) > 0 && <MusicAttachments attachments={m.musicAttachments!} source={`message:${m.senderId}:${m.clientMessageId ?? m.id}`} />}
                 {m.repost && <RepostCard preview={m.repost} source={`message-repost:${m.id}`} />}
+                {m.poll && <PollCard poll={m.poll} target={{ kind: "message", id: m.id, conversationId: id }} disabled={pending} denial={denial} />}
                 {m.hasRepost && !m.repost && <p className="muted">Загрузка репоста…</p>}
                 <time
                   className="bubble-time"
                   dateTime={m.createdAt}
                   title={new Date(m.createdAt).toLocaleString("ru-RU")}
                 >
-                  {pending ? "Отправка…" : `${timeAgo(m.createdAt)}${m.editedAt ? " · изменено" : ""}`}
+                  {pending ? "Отправка…" : `${messageTime(m.createdAt)}${m.editedAt ? " · изменено" : ""}`}
+                  {mine && !pending && <span className="bubble-receipt" role="img" aria-label={readIds.has(m.id) ? "Прочитано" : "Отправлено"} title={readIds.has(m.id) ? "Прочитано" : "Отправлено"}>
+                    <svg width="16" height="14" viewBox="0 0 20 16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="m2 8 4 4 9-9" />
+                      {readIds.has(m.id) && <path d="m10 11 1 1 8-9" />}
+                    </svg>
+                  </span>}
                 </time>
-                {mine &&
-                  m.id === lastMineId &&
-                  !pending &&
-                  latest.conversation?.seenByOther && (
-                    <span className="bubble-seen">Прочитано</span>
-                  )}
               </div>
             </div>
           );
@@ -997,23 +1167,20 @@ const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
         )}
       </div>
 
-      {messageMenu && (
+      {messageMenu && !denial && (
         <MessageContextMenu
           key={`${messageMenu.message.id}:${messageMenu.x}:${messageMenu.y}`}
           x={messageMenu.x}
           y={messageMenu.y}
+          alignRight={messageMenu.alignRight}
           busy={change.isPending}
           canModify={messageMenu.message.senderId === user?.id}
-          imageUrl={
-  messageMenu.message.imageIds?.[0]
-    ? `/messages/images/${messageMenu.message.imageIds[0]}`
-    : undefined
-}
+          imageId={messageMenu.message.imageIds?.[0]}
           onReply={() => {
             setReplyTarget(toReplyPreview(messageMenu.message));
             setMessageMenu(undefined);
           }}
-          onForward={() => {
+          onForward={messageMenu.message.poll ? undefined : () => {
             setForwardingMessage(messageMenu.message);
             setMessageMenu(undefined);
           }}
@@ -1031,7 +1198,7 @@ const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
         />
       )}
 
-      {forwardingMessage && (
+      {forwardingMessage && !denial && (
         <ForwardDialog
           message={forwardingMessage}
           currentConversationId={id}
@@ -1049,7 +1216,7 @@ const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
         />
       )}
 
-      <Composer
+      {denial ? <div className="chat-form"><button className="btn btn-ghost" type="button" onClick={() => showInteractionDenial(denial)}>{interactionText(denial)}</button></div> : <Composer
         busy={send.isPending}
         error={send.isError ? send.error.message : null}
         replyTarget={replyTarget}
@@ -1065,7 +1232,7 @@ const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
           }
           return saved;
         }}
-      />
+      />}
     </>
   );
 }
@@ -1089,14 +1256,14 @@ function NewChat({ username }: { username: string }) {
       <div className="chat-messages">
         <p className="muted center">{name && `Поздоровайтесь с ${name}. `} Соблюдайте правила общения: пользователи могут пожаловаться на нарушения.</p>
       </div>
-      <Composer
+      {recipient?.interactionDenied ? <div className="chat-form"><button className="btn btn-ghost" type="button" onClick={() => showInteractionDenial(recipient.interactionDenied!)}>{interactionText(recipient.interactionDenied)}</button></div> : <Composer
         busy={start.isPending}
         error={start.isError ? start.error.message : null}
         onSend={async (draft) => {
           const res = await start.mutateAsync(draft);
           navigate(`/messages/${res.conversationId}`, { replace: true });
         }}
-      />
+      />}
     </>
   );
 }
@@ -1108,8 +1275,13 @@ export default function MessagesPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
   const conversations = useConversations();
-  const presence = useRealtime((state) => state.presence);
   const list = conversations.data ?? [];
+  useMuteExpiry(list.reduce((nearest, conversation) => {
+    const deadline = Date.parse(conversation.mutedUntil ?? "");
+    return deadline > Date.now() ? Math.min(nearest, deadline) : nearest;
+  }, Infinity));
+  const activeOtherId = list.find((conversation) => conversation.id === id)?.other.id;
+  const activePresence = useRealtime((state) => activeOtherId ? state.presence[activeOtherId] : undefined);
 
   // "Message @someone" from a profile: reuse the existing conversation when there is one.
   useEffect(() => {
@@ -1153,7 +1325,6 @@ export default function MessagesPage() {
         {conversations.isError && <p className="error center">Не удалось загрузить сообщения.</p>}
         {conversations.data && list.length === 0 && (
           <p className="muted center">
-
             Переписок пока нет. Откройте профиль пользователя и нажмите <strong>Сообщение</strong>.
           </p>
         )}
@@ -1163,13 +1334,57 @@ export default function MessagesPage() {
             to={`/messages/${c.id}`}
             className={`convo${c.id === id ? " active" : ""}${c.unread > 0 ? " unread" : ""}`}
           >
-            <Avatar username={c.other.username} displayName={c.other.displayName} url={c.other.avatarUrl} frame={c.other.avatarFrame} size={44} trackOnline online={(c.id === id ? presence[c.other.id] : undefined) ?? c.other.online} />
-            <span className="convo-main">
-              <span className="convo-top">
-                <strong>
-                  {displayNameOf(c.other)} <PlusBadge plus={c.other.plus} />
+            <Avatar username={c.other.username} displayName={c.other.displayName} url={c.other.avatarUrl} frame={c.other.avatarFrame}
+              trackOnline online={(c.id === id ? activePresence : undefined) ?? c.other.online} />
+            <span className="convo-main" style={{ minWidth: 0, flex: 1 }}>
+              <span className="convo-top" style={{ minWidth: 0, width: "100%" }}>
+                <strong
+                  style={{
+                    minWidth: 0,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 4,
+                  }}
+                >
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {displayNameOf(c.other)}
+                  </span>
+                  <BadgeIcon badge={c.other.nicknameBadge} />
+                  <PlusBadge plus={c.other.plus} />
                 </strong>
-                <span className="muted small">{timeAgo(c.lastMessageAt)}</span>
+                <span
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    marginLeft: "auto",
+                    flexShrink: 0,
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {isConversationMuted(c.mutedUntil) && (
+                    <svg
+                      xmlns="http://www.w3.org/2000/svg"
+                      viewBox="0 0 24 24"
+                      height="15px"
+                      width="15px"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={1.8}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-label="Уведомления выключены"
+                      style={{ flexShrink: 0, alignSelf: "center", color: "var(--muted, #6b7280)" }}
+                    >
+                      <path d="M11 5L6 9H2v6h4l5 4V5z" />
+                      <path d="M22 9l-6 6" />
+                      <path d="M16 9l6 6" />
+                    </svg>
+                  )}
+                  <span className="muted small" style={{ flexShrink: 0 }}>
+                    {messageTime(c.lastMessageAt)}
+                  </span>
+                </span>
               </span>
               <span className="convo-last muted">
                 {c.lastMessage
@@ -1177,7 +1392,6 @@ export default function MessagesPage() {
                   : "Нет сообщений"}
               </span>
             </span>
-            {c.unread > 0 && <span className="pill">{c.unread}</span>}
           </Link>
         ))}
       </section>

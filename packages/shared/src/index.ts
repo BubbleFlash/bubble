@@ -106,12 +106,14 @@ export const communityPermissionsSchema = z.object({
   publish: communityRoleSchema,
   managePosts: communityRoleSchema,
   editAppearance: communityRoleSchema,
+  manageBans: communityRoleSchema.exclude(["member"]).optional(),
 }).strict();
 export type CommunityPermissions = z.infer<typeof communityPermissionsSchema>;
 export const DEFAULT_COMMUNITY_PERMISSIONS: Readonly<CommunityPermissions> = {
   publish: "member",
   managePosts: "member",
   editAppearance: "admin",
+  manageBans: "owner",
 };
 export const communityMemberListSchema = z.object({
   q: z.string().trim().max(40).optional(),
@@ -179,6 +181,56 @@ export const COMMENT_MAX_LENGTH = 1000;
 
 export const musicTrackIdsSchema = z.array(z.string().regex(/^[a-f0-9]{24}$/i).transform((id) => id.toLowerCase())).max(10).refine((ids) => new Set(ids).size === ids.length, "Duplicate music tracks");
 
+export const POLL_QUESTION_MAX_LENGTH = 200;
+export const POLL_OPTION_MAX_LENGTH = 100;
+export const POLL_MAX_OPTIONS = 10;
+export const pollResultsVisibilitySchema = z.enum(["always", "afterVote", "afterClose"]);
+export const DEFAULT_POLL_RESULTS_VISIBILITY = "afterVote" as const;
+export const pollInputSchema = z.object({
+  question: z.string().trim().min(1).max(POLL_QUESTION_MAX_LENGTH),
+  options: z.array(z.string().trim().min(1).max(POLL_OPTION_MAX_LENGTH)).min(2).max(POLL_MAX_OPTIONS),
+  multiple: z.boolean().optional(),
+  anonymous: z.boolean().optional(),
+  allowRevote: z.boolean().optional(),
+  durationMinutes: z.number().int().min(1).max(525600).optional(),
+  closesAt: z.iso.datetime().optional(),
+  resultsVisibility: pollResultsVisibilitySchema.optional(),
+}).strict().refine(({ durationMinutes, closesAt }) => !durationMinutes || !closesAt, {
+  message: "Specify one poll deadline", path: ["closesAt"],
+});
+const pollOptionIndex = z.number().int().min(0).max(POLL_MAX_OPTIONS - 1);
+export const pollVotersQuerySchema = z.object({
+  after: z.string().optional(),
+  option: z.string().regex(/^\d+$/).transform(Number).pipe(pollOptionIndex).optional(),
+});
+export type PollVotersQuery = z.infer<typeof pollVotersQuerySchema>;
+export const pollVoteSchema = z.union([
+  z.object({ option: pollOptionIndex }).strict(),
+  z.object({ options: z.array(pollOptionIndex).min(1).max(POLL_MAX_OPTIONS).refine((options) => new Set(options).size === options.length) }).strict(),
+]);
+export const communityBanSchema = z.object({ until: z.iso.datetime().nullable().optional(), reason: z.string().trim().max(300).optional() }).strict();
+export interface InteractionDenial { kind: "personalBlock" | "communityBan"; reason?: string; until?: string | null; }
+export interface CommunityBanDTO { user: { id: string; username: string; displayName?: string; avatarUrl?: string | null }; until: string | null; reason?: string; }
+export interface PollVoterDTO { id: string; username: string; displayName?: string; avatarUrl: string | null; options: number[]; }
+export type PollInput = z.infer<typeof pollInputSchema>;
+export interface PollDTO {
+  question: string;
+  options: { text: string; votes?: number; percent?: number }[];
+  totalVotes?: number;
+  myVote: number | null;
+  myVotes?: number[];
+  multiple?: boolean;
+  anonymous?: boolean;
+  allowRevote?: boolean;
+  resultsVisibility?: z.infer<typeof pollResultsVisibilitySchema>;
+  resultsVisible?: boolean;
+  closed?: boolean;
+  closesAt?: string;
+  canClose?: boolean;
+  canVote?: boolean;
+  canViewVoters?: boolean;
+}
+
 export const postVisibilitySchema = z.enum(["public", "private", "friends"]);
 export type PostVisibility = z.infer<typeof postVisibilitySchema>;
 
@@ -204,6 +256,7 @@ export const createPostSchema = z
     imageUrl: uploadUrlSchema.nullish(),
     imageUrls: z.array(uploadUrlSchema).max(10).optional(),
     musicTrackIds: musicTrackIdsSchema.optional(),
+    poll: pollInputSchema.optional(),
     // Slug of a community the author belongs to; the post then appears in that community.
     community: communitySlugSchema.nullish(),
     hideAuthor: z.boolean().optional(),
@@ -213,7 +266,7 @@ export const createPostSchema = z
     priceCents: z.null().optional(),
     premiumContent: z.null().optional(),
   })
-  .refine((v) => v.content.length > 0 || Boolean(v.imageUrl) || (v.imageUrls?.length ?? 0) > 0 || (v.musicTrackIds?.length ?? 0) > 0, {
+  .refine((v) => v.content.length > 0 || Boolean(v.imageUrl) || (v.imageUrls?.length ?? 0) > 0 || (v.musicTrackIds?.length ?? 0) > 0 || Boolean(v.poll), {
     message: "Write something or attach an image",
     path: ["content"],
   })
@@ -320,7 +373,17 @@ export function displayNameOf(person: { username: string; displayName?: string |
   return person.displayName || person.username;
 }
 
+export interface ProfileBadge { id: string; caption: string }
+export interface CatalogBadge extends ProfileBadge { deleting?: boolean }
+export const badgeSettingsSchema = z.object({
+  hidden: z.array(objectIdSchema),
+  nickname: objectIdSchema.nullable(),
+});
+export type BadgeSettings = z.infer<typeof badgeSettingsSchema>;
+export const createBadgeSchema = z.object({ caption: z.string().trim().min(1).max(200) });
+
 export const updateProfileSchema = z.object({
+  badgeSettings: badgeSettingsSchema.optional(),
   bio: z.string().trim().max(160).optional(),
   displayName: displayNameSchema.optional(),
   avatarUrl: uploadUrlSchema.nullable().optional(),
@@ -335,6 +398,7 @@ export const paginationSchema = z.object({
 // ---- Wallpaper workshop ----
 
 export const WALLPAPER_NAME_MAX_LENGTH = 80;
+export const WALLPAPER_DELETE_WINDOW_MS = 5 * 60 * 1000;
 export const wallpaperNameSchema = z.string().trim().min(1, "Wallpaper name is required").max(WALLPAPER_NAME_MAX_LENGTH, "Wallpaper name is too long");
 export const unnamedWallpaper = "Без названия";
 export const wallpaperViewSchema = z.enum(["popular", "new", "friends", "favorites"]);
@@ -346,11 +410,13 @@ export const wallpaperQuerySchema = z.object({
 });
 
 export interface WallpaperDTO {
+  canHide?: boolean;
   id: string;
   name: string;
   imageUrl: string;
   author: string;
   mine: boolean;
+  deleteUntil?: number;
   likeCount: number;
   liked: boolean;
   favorite: boolean;
@@ -401,12 +467,15 @@ export const sendMessageSchema = z.object({
   imageIds: z.array(z.string().regex(/^[a-f0-9]{24}$/i).transform((id) => id.toLowerCase())).max(10).refine((ids) => new Set(ids).size === ids.length).optional(),
   clientMessageId: z.string().uuid().optional(),
   repost: repostSourceSchema.optional(),
+  poll: pollInputSchema.optional(),
   replyToId: objectIdSchema.optional(),
+  forwardMessageId: objectIdSchema.optional(),
   forwardedFrom: forwardedFromSchema.optional(),
-}).refine((value) => Boolean(value.text || value.musicTrackIds?.length || value.imageIds?.length || value.repost), {
+}).refine((value) => Boolean(value.text || value.musicTrackIds?.length || value.imageIds?.length || value.repost || value.poll), {
   message: "Write a message or attach a file",
   path: ["text"],
 });
+export const messageMuteSchema = z.object({ mutedUntil: z.iso.datetime().nullable() }).strict();
 export const messagesQuerySchema = z.object({
   /** Timestamp and message id; legacy ISO-only cursors still work. */
   cursor: z.string().refine((cursor) => {
@@ -446,8 +515,8 @@ export interface ForwardedFromDTO {
   userId: string;
   username: string;
   displayName?: string;
-  }
-  
+}
+
 export interface MessageDTO {
   id: string;
   conversationId: string;
@@ -455,6 +524,7 @@ export interface MessageDTO {
   text: string;
   musicAttachments?: MusicAttachmentDTO[];
   imageIds?: string[];
+  poll?: PollDTO;
   hasRepost?: boolean;
   repost?: RepostPreviewDTO;
   replyTo?: ReplyPreviewDTO;
@@ -466,12 +536,16 @@ export interface MessageDTO {
 
 export interface ConversationDTO {
   id: string;
+  interactionDenied?: InteractionDenial;
   other: UserSummaryDTO;
   lastMessage: { text: string; senderId: string; createdAt: string } | null;
   lastMessageAt: string;
   unread: number;
   /** True when the other person has read everything and your message is the latest one. */
   seenByOther: boolean;
+  /** Number of newest messages from this account still unread by the other participant. */
+  unreadByOther?: number;
+  mutedUntil: string | null;
 }
 
 export interface MessagePage {
@@ -513,6 +587,11 @@ export function canAccessModeration(role: Role | undefined) {
   return role === "juniorModerator" || role === "moderator" || role === "admin";
 }
 
+export function wallpaperHideAuthorRoles(role: Role | undefined): Role[] {
+  if (!role || !canAccessModeration(role)) return [];
+  return SITE_ROLES.slice(0, SITE_ROLES.indexOf(role) + 1);
+}
+
 export const SITE_TEAM_DEFAULT_TITLES = {
   founders: "Основатель проекта",
   developers: "Разработчики",
@@ -547,6 +626,7 @@ export type SiteTeamSettingsDTO = SiteTeamLayout & Record<SiteTeamManualGroup, s
   participants?: SiteTeamEditorParticipant[];
 };
 type SiteTeamMember = {
+  nicknameBadge?: ProfileBadge;
   id?: string;
   username: string;
   displayName: string;
@@ -563,6 +643,7 @@ export type PublicSiteTeamDTO = SiteTeamLayout & {
 };
 
 export interface PublicUser {
+  nicknameBadge?: ProfileBadge;
   id: string;
   username: string;
   displayName?: string;
@@ -584,6 +665,7 @@ export interface AccountUser extends PublicUser {
 }
 
 export interface AuthorDTO {
+  nicknameBadge?: ProfileBadge;
   online?: boolean;
   id: string;
   username: string;
@@ -596,8 +678,10 @@ export interface AuthorDTO {
 
 export interface PostDTO {
   id: string;
+  interactionDenied?: InteractionDenial;
   pinned?: boolean;
   canPin?: boolean;
+  canHideForReview?: boolean;
   content: string;
   hideAuthor?: boolean;
   adult?: boolean;
@@ -605,6 +689,7 @@ export interface PostDTO {
   imageUrls?: string[];
   imageDimensions?: ImageDimensionsByUrl;
   musicAttachments: MusicAttachmentDTO[];
+  poll?: PollDTO;
   author: AuthorDTO;
   likeCount: number;
   commentCount: number;
@@ -641,6 +726,8 @@ export type RepostPreviewDTO =
   | (RepostPreviewContent & RepostPreviewMedia & {
       kind: "post";
       hideAuthor?: boolean;
+      poll?: PollDTO;
+      interactionDenied?: InteractionDenial;
       community?: { slug: string; name: string; avatarUrl?: string | null };
       repost?: RepostPreviewDTO;
     });
@@ -650,6 +737,7 @@ export type MusicAttachmentDTO =
   | { id: string; unavailable: true };
 
 export interface UserSummaryDTO {
+  nicknameBadge?: ProfileBadge;
   id: string;
   online?: boolean;
   username: string;
@@ -712,11 +800,13 @@ export interface CommunityDTO {
   joinedByMe: boolean;
   myRole: CommunityRole | null;
   permissions: CommunityPermissions;
-  actions: { publish: boolean; editAppearance: boolean; manageMembers: boolean };
+  actions: { publish: boolean; editAppearance: boolean; manageMembers: boolean; manageBans?: boolean };
+  interactionDenied?: InteractionDenial;
   createdAt: string;
 }
 
 export interface CommunityMemberDTO {
+  nicknameBadge?: ProfileBadge;
   id: string;
   username: string;
   displayName?: string | null;
@@ -746,6 +836,7 @@ export interface EarningsDTO {
 }
 
 export interface CommentDTO {
+  canHideForReview?: boolean;
   id: string;
   postId: string;
   parentId: string | null;
@@ -774,6 +865,10 @@ export interface Page<T> {
 }
 
 export interface ProfileDTO extends PublicUser {
+  blockedByMe?: boolean;
+  interactionDenied?: InteractionDenial;
+  badges?: ProfileBadge[];
+  hiddenBadgeIds?: string[];
   profileAppearance?: Partial<SiteAppearance>;
   online?: boolean;
   followerCount: number;
@@ -818,11 +913,12 @@ export type ReadNotificationsInput = z.infer<typeof readNotificationsSchema>;
 export interface NotificationDTO {
   id: string;
   type: NotificationType;
-  actor: Pick<PublicUser, "id" | "username" | "displayName"> & { avatarUrl?: string | null; avatarFrame?: AvatarFrame };
+  actor: Pick<PublicUser, "nicknameBadge" | "id" | "username" | "displayName"> & { avatarUrl?: string | null; avatarFrame?: AvatarFrame };
   postId: string | null;
   commentId?: string;
   postComment?: boolean;
   repostedComment?: boolean;
+  friendRequestAccepted?: boolean;
   read: boolean;
   createdAt: string;
 }
@@ -946,14 +1042,14 @@ export const completeUploadSchema = z.object({
 export type UploadTicket =
   | { mode: "server" }
   | {
-      mode: "direct";
-      uploadUrl: string;
-      apiKey: string;
-      timestamp: string;
-      publicId: string;
-      allowedFormats: string;
-      signature: string;
-    };
+    mode: "direct";
+    uploadUrl: string;
+    apiKey: string;
+    timestamp: string;
+    publicId: string;
+    allowedFormats: string;
+    signature: string;
+  };
 
 export interface ReportDTO {
   id: string;
@@ -1011,10 +1107,12 @@ export * from "./telemetry.js";
 // ---- Realtime (Socket.IO) ----
 
 /** Events the API pushes to users through the realtime service. */
-export type PushedEvent = "message:new" | "message:read" | "message:changed" | "notification:new";
+export type PushedEvent = "message:new" | "message:read" | "message:changed" | "notification:new" | "interaction:changed" | "poll:changed";
 
 export interface MessageNewEvent {
   message: MessageDTO;
+  /** Applies only to this recipient. Message delivery and unread counts remain active. */
+  muted?: boolean;
 }
 export interface MessageReadEvent {
   conversationId: string;

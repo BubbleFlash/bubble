@@ -4,6 +4,7 @@ import type { EmojiMartData } from "@emoji-mart/data";
 import emojiSheet from "emoji-datasource-twitter/img/twitter/sheets-clean/20.png";
 import russianData from "emojibase-data/ru/data.json";
 import Icon, { type IconName } from "./Icon";
+import EmojiPickerLoading from "./EmojiPickerLoading";
 
 // Twemoji artwork by Twitter, Inc. and contributors, CC BY 4.0.
 const categories: Record<string, { label: string; icon: IconName; search: string }> = {
@@ -76,13 +77,22 @@ export default function EmojiPicker({ id, userId, onSelect, onClose }: {
   const [usage, setUsage] = useState(() => readUsage(key));
   const [active, setActive] = useState(() => Object.keys(usage).length ? "frequent" : "people");
   const [query, setQuery] = useState("");
+  const [sheetState, setSheetState] = useState<"loading" | "ready" | "failed">("loading");
   const search = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const sections = useRef(new Map<string, HTMLElement>());
 
   useEffect(() => {
-    if (window.matchMedia("(pointer: fine)").matches) search.current?.focus({ preventScroll: true });
+    const image = new Image();
+    image.onload = () => setSheetState("ready");
+    image.onerror = () => setSheetState("failed");
+    image.src = emojiSheet;
+    if (image.complete && image.naturalWidth) setSheetState("ready");
+    return () => { image.onload = null; image.onerror = null; };
   }, []);
+  useEffect(() => {
+    if (sheetState !== "loading" && window.matchMedia("(pointer: fine)").matches) search.current?.focus({ preventScroll: true });
+  }, [sheetState]);
 
   const terms = normalize(query.trim()).split(/\s+/).filter(Boolean);
   const frequent = Object.keys(usage).sort((a, b) => usage[b]! - usage[a]!).slice(0, 24)
@@ -121,8 +131,10 @@ export default function EmojiPicker({ id, userId, onSelect, onClose }: {
     setActive(current);
   };
   const renderEntries = (entries: typeof groups[number]["entries"]) => <div className="chat-emoji__grid">
-    {entries.map((entry) => <button key={entry.value} type="button" className="btn btn-ghost" aria-label={entry.label} title={entry.label} onClick={() => select(entry.value)}><span aria-hidden="true" style={{ backgroundImage: `url(${emojiSheet})`, backgroundPosition: entry.position }} /></button>)}
+    {entries.map((entry) => <button key={entry.value} type="button" className="btn btn-ghost" aria-label={entry.label} title={entry.label} onClick={() => select(entry.value)}>{sheetState === "failed" ? entry.value : <span aria-hidden="true" style={{ backgroundImage: `url(${emojiSheet})`, backgroundPosition: entry.position }} />}</button>)}
   </div>;
+
+  if (sheetState === "loading") return <EmojiPickerLoading id={id} onClose={onClose} />;
 
   return (
     <section className="chat-emoji aero-panel" id={id} aria-label="Панель эмодзи">

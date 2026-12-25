@@ -42,6 +42,23 @@
 .aero-home .header-logo { display: inline-flex; align-items: center; min-width: 0; }
 .aero-home .header-logo img { display: block; width: auto; height: 54px; max-width: 100%; object-fit: contain; }
 @media (max-width: 1100px) { .aero-home .header-logo img { width: 54px; height: 54px; } }
+@media (max-width: 400px) {
+  .aero-home .header {
+    height: auto;
+    padding: calc(2px + env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 2px max(10px, env(safe-area-inset-left));
+    gap: 4px;
+  }
+  .aero-home .header .brand { display: inline-flex; align-items: center; }
+  .aero-home .header-logo img { width: 44px; height: 44px; }
+  .aero-home .header :is(.notification-menu, .nav-mobile) > .icon-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+  }
+  .aero-home .header :is(.notification-menu, .nav-mobile) > .icon-btn > img { width: 28px; height: 28px; }
+}
 .aero-home .header .brand-lockup { align-items: center; gap: 9px; white-space: nowrap; }
 .aero-home .header .brand-word {
   color: var(--aero-color-text);
@@ -78,6 +95,26 @@ html:has(.feed-window),
 .aero-home .composer .composer-footer .composer-controls { flex-wrap: wrap; gap: 4px; }
 .aero-home .composer .composer-footer .composer-controls .post-visibility { gap: 4px; }
 .aero-home .composer .composer-attachment { box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; flex: 0 0 36px; width: 36px; height: 36px; min-width: 36px; min-height: 36px; padding: 0; }
+.aero-home .composer .post-audience { position: relative; flex: none; }
+.aero-home .composer .post-audience__trigger { display: flex; align-items: center; gap: 4px; white-space: nowrap; min-height: 36px; padding: 0 6px; }
+.aero-home .composer .post-audience__menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  display: grid;
+  gap: 4px;
+  min-width: 154px;
+  padding: 6px;
+  border: 1px solid var(--aero-color-border-strong);
+  border-radius: 6px;
+  background: var(--aero-gradient-panel);
+  box-shadow: 0 4px 10px var(--aero-color-shadow);
+}
+.aero-home .composer .post-audience__menu label { display: flex; align-items: center; gap: 8px; padding: 8px 6px; white-space: nowrap; cursor: pointer; border-radius: 4px; }
+.aero-home .composer .post-audience__menu label:hover { background: var(--aero-gradient-button-hover); }
+.aero-home :is(.composer, .chat-form) textarea { scrollbar-width: none; }
+.aero-home :is(.composer, .chat-form) textarea::-webkit-scrollbar { display: none; }
 .aero-home .composer textarea {
   --composer-min-height: 56px;
   --composer-max-height: min(55dvh, 480px);
@@ -227,6 +264,7 @@ html:has(.feed-window),
 .server-fundraiser__support:hover { background: linear-gradient(#ffffff60 0%, #ffffff28 48%, #0000000d 52%, #ffffff30 100%), var(--aero-color-highlight-positive); color: var(--gold-ink); }
 .server-fundraiser__status { color: var(--aero-color-text-muted); }
 .aero-home .drawer-links { flex: none; }
+.drawer-info-links { display: contents; }
 .aero-home .drawer :is(.server-fundraiser, .telegram-widget) { flex: none; }
 .aero-home .drawer-logout { margin-top: auto; flex-shrink: 0; }
 .aero-home .drawer-links .nav-link { border: 1px solid transparent; border-radius: 6px; }
@@ -280,6 +318,11 @@ html:has(.feed-window),
 .aero-home .container .chat-form .image-drop-field .chat-form__mirror {
   font-family: "Bubble Emoji Metrics", var(--aero-font-body);
   padding-right: 86px;
+}
+.aero-home .container .chat-form .image-drop-field textarea:placeholder-shown { white-space: nowrap; text-overflow: ellipsis; }
+@media (max-width: 600px) {
+  .aero-home .container .chat-form .image-drop-field textarea,
+  .aero-home .container .chat-form .image-drop-field .chat-form__mirror { padding-left: 8px; padding-right: 86px; }
 }
 .aero-home .container .chat-form .image-drop-field textarea.chat-form__text--mirrored {
   background: transparent;
@@ -558,11 +601,83 @@ html:has(.feed-window),
 .aero-home :is(.header-search input, .composer textarea, .inline-comments textarea):focus-visible {
   outline: 1px dotted var(--aero-color-focus); outline-offset: -4px;
 }
+/* Keep the frame outside the scrolling textarea's native paint layer. */
+.aero-home .composer .image-drop-field > textarea {
+  border-color: transparent;
+}
+.aero-home .composer .image-drop-field::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  border: 1px solid var(--aero-color-border);
+  border-radius: var(--aero-radius-control);
+  pointer-events: none;
+  transition: border-color var(--aero-motion-duration);
+}
+.aero-home .composer .image-drop-field:has(> textarea:focus)::after {
+  border-color: var(--aero-color-border-strong);
+}
 .aero-home .inline-comments textarea { font-family: inherit; font-size: inherit; }
 .aero-home .inline-comments form { display: grid; gap: 8px; }
 .aero-home .inline-comments form > .btn { justify-self: end; }
 .aero-home :is(.composer-footer > .btn, .inline-comments form > .btn) { min-height: 36px; border-radius: 5px; background: var(--aero-gradient-button); }
 .aero-home :is(.composer-footer > .btn, .inline-comments form > .btn):disabled { background: var(--aero-color-disabled-surface); }
+@media (max-width: 400px) {
+  .aero-home .drawer {
+    width: min(88vw, 340px);
+    gap: 8px;
+    padding: calc(6px + env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) 8px;
+    background: var(--aero-gradient-card), var(--surface);
+    scrollbar-width: thin;
+  }
+  .aero-home .drawer-links { gap: 0; }
+  .aero-home .drawer-links .nav-link { min-height: 36px; gap: 10px; padding: 4px 8px; font-size: .9375rem; line-height: 1.2; white-space: normal; }
+  .aero-home .drawer-links .nav-link :is(img, svg) { width: 23px; height: 23px; flex: none; }
+  .aero-home .drawer-info-links { display: grid; padding: 2px 0; border-block: 1px solid var(--aero-color-border); }
+  .aero-home .drawer .online-count { flex: none; padding: 4px 8px; border: 0; background: transparent; box-shadow: none; }
+  .aero-home .drawer .telegram-widget { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; padding: 4px 8px; }
+  .aero-home .drawer .telegram-widget > strong { padding: 0; border: 0; background: transparent; }
+  .aero-home .drawer .telegram-widget__body { padding: 0; }
+  .aero-home .drawer-logout { margin-top: 0; }
+
+  .aero-home :is(.container, .feed-window-row__content) > .post { padding: 8px; }
+  .aero-home .post-head { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 6px 8px; }
+  .aero-home .post-head .post-main { display: contents; }
+  .aero-home .post-head .post-main > :not(.post-meta) { grid-column: 1 / -1; min-width: 0; }
+  .aero-home .post-head .post-meta { align-self: center; align-content: center; overflow-wrap: anywhere; }
+  .aero-home .post-head .post-body { margin-block: 2px; line-height: 1.4; }
+  .aero-home .post-head .post-controls { top: 4px; right: 4px; }
+  .aero-home .post-head .image-gallery { margin-bottom: 0; }
+  .aero-home .post-head .community-post-author { margin: 0; }
+  .aero-home .post-actions { margin: 0; }
+  .aero-home .post-actions .btn-ghost { min-height: 36px; padding: 4px 8px; border-radius: 6px; }
+  .aero-home .post-actions .btn-ghost[aria-expanded="true"] { background: var(--aero-color-notice-surface); }
+
+  .aero-home .inline-comments { padding: 6px 8px; }
+  .aero-home .container > .post:has(+ .inline-comments) {
+    border-bottom: 0;
+    border-bottom-left-radius: 0 !important;
+    border-bottom-right-radius: 0 !important;
+  }
+  .aero-home .container > .post + .inline-comments {
+    margin-top: -8px;
+    border-radius: 0 0 var(--aero-radius-panel) var(--aero-radius-panel);
+    background: var(--aero-color-surface-solid);
+  }
+  .aero-home .post-head .inline-comments {
+    padding: 6px 0 0;
+    border: 0;
+    border-top: 1px solid var(--aero-color-border);
+    border-radius: 0;
+    background: transparent;
+  }
+  .aero-home .post-head .inline-comments__empty { display: none; }
+  .aero-home .inline-comment { margin-bottom: 6px; }
+  .aero-home .inline-comments form { gap: 4px; }
+  .aero-home .inline-comments .comment-input-field > :is(textarea, .comment-input-sizer) { padding-inline: 8px 76px; }
+  .aero-home .inline-comments .comment-input-field > textarea:placeholder-shown { white-space: nowrap; text-overflow: ellipsis; }
+}
 @media (min-width: 1101px) {
   .aero-home .header { display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; gap: 0; padding-inline: 12px; }
   .aero-home .header-search { margin: 0; width: 100%; max-width: 300px; }
@@ -749,19 +864,19 @@ html:has(.aero-home) {
   overflow-y: scroll;
   scrollbar-gutter: stable;
 }
-:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body)::-webkit-scrollbar { width: 16px; }
-:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body)::-webkit-scrollbar-track {
+:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body, .aero-home dialog, .aero-home dialog *)::-webkit-scrollbar { width: 16px; }
+:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body, .aero-home dialog, .aero-home dialog *)::-webkit-scrollbar-track {
   background: var(--aero-color-scrollbar-track);
   border-left: 1px solid var(--aero-color-border);
 }
-:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body)::-webkit-scrollbar-thumb {
+:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body, .aero-home dialog, .aero-home dialog *)::-webkit-scrollbar-thumb {
   min-height: 40px;
   border: 1px solid var(--aero-color-border);
   border-radius: 4px;
   background: var(--aero-gradient-scrollbar);
   box-shadow: inset 0 1px white;
 }
-:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body)::-webkit-scrollbar-thumb:hover {
+:is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body, .aero-home dialog, .aero-home dialog *)::-webkit-scrollbar-thumb:hover {
   border-color: var(--aero-color-border-strong);
   background: var(--aero-gradient-scrollbar-hover);
 }
@@ -770,8 +885,11 @@ html[data-aero-no-scroll]:has(.aero-home)::-webkit-scrollbar-thumb {
   border-color: transparent;
   box-shadow: none;
 }
+@supports selector(::-webkit-scrollbar) {
+  .aero-home :is(dialog, dialog *) { scrollbar-color: auto; scrollbar-width: auto; }
+}
 @supports not selector(::-webkit-scrollbar) {
-  :is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body) {
+  :is(html:has(.aero-home), .aero-home .notification-list-compact, .aero-home .chat-emoji__results, .aero-home .game-catalog-help__body, .aero-home dialog, .aero-home dialog *) {
     scrollbar-color: var(--aero-color-scrollbar-thumb) var(--aero-color-canvas);
   }
   html[data-aero-no-scroll]:has(.aero-home) { scrollbar-color: transparent var(--aero-color-scrollbar-track); }
@@ -867,6 +985,11 @@ html[data-aero-no-scroll]:has(.aero-home)::-webkit-scrollbar-thumb {
   .aero-home .moderation-tabs.feed-tabs:has(> :nth-child(7)) { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 }
 .aero-home .moderation-tabs.feed-tabs .tab { height: auto; min-height: 40px; padding: 6px 3px; white-space: normal; overflow-wrap: anywhere; }
+@media (max-width: 767px) {
+  .aero-home .moderation-tabs.feed-tabs {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 112px), 1fr));
+  }
+}
 .moderation-person { display: flex; align-items: center; gap: 10px; min-width: 0; text-align: left; }
 .moderation-person .avatar { flex-shrink: 0; }
 .moderation-person .link-btn { text-align: left; }

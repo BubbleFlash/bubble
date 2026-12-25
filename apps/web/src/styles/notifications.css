@@ -87,7 +87,8 @@
 .notification-filter__action { flex: 0 0 auto; width: auto; }
 @media (max-width: 480px) {
   .notification-filter:has(.notification-filter__action) label { flex-basis: 100%; }
-  .notification-filter:has(.notification-filter__action) select { flex: 1 1 120px; }
+  .notification-filter:has(.notification-filter__action) select { flex: 1 1 max-content; }
+  .notification-filter__action { flex-grow: 1; }
 }
 
 .notification-popup .notification-filter {
@@ -199,6 +200,24 @@
   align-self: center;
 }
 
+@media (max-width: 600px) {
+  .notification-list:not(.notification-list-compact) .notification {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+    padding: 10px 12px;
+  }
+  .notification-list:not(.notification-list-compact) .notification > .row { display: contents; }
+  .notification-list:not(.notification-list-compact) .notification time {
+    grid-area: 1 / 2;
+    justify-self: end;
+  }
+  .notification-list:not(.notification-list-compact) .notification > .row > span:last-child {
+    grid-column: 1 / -1;
+    overflow-wrap: anywhere;
+  }
+}
+
 .notification-list-compact .notification time {
   align-self: baseline;
   justify-self: end;
@@ -259,6 +278,10 @@
   overflow-wrap: anywhere;
 }
 
+.interaction-toasts { z-index: 1002; }
+.interaction-toast { pointer-events: auto; }
+.interaction-toast p { margin: 6px 0; overflow-wrap: anywhere; }
+.interaction-toast .btn { margin-top: 6px; }
 .notification-toast:hover,
 .notification-toast:focus-visible {
   background: var(--aero-color-notice-surface);
@@ -281,4 +304,5 @@
   .notification-toasts {
     display: none;
   }
+  .notification-toasts.interaction-toasts { display: flex; bottom: calc(76px + env(safe-area-inset-bottom)); max-height: calc(100dvh - 100px); }
 }

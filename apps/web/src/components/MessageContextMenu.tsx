@@ -1,15 +1,15 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import Icon from "./Icon";
 import { api } from "../lib/api";
+import Icon from "./Icon";
 
 export default function MessageContextMenu({
   x,
   y,
+  alignRight = false,
   busy,
   canModify = true,
-  imageUrl,
-  imageName = "image",
+  imageId,
   onReply,
   onForward,
   onEdit,
@@ -18,10 +18,10 @@ export default function MessageContextMenu({
 }: {
   x: number;
   y: number;
+  alignRight?: boolean;
   busy: boolean;
   canModify?: boolean;
-  imageUrl?: string;
-  imageName?: string;
+  imageId?: string;
   onReply?: () => void;
   onForward?: () => void;
   onEdit: () => void;
@@ -36,10 +36,10 @@ export default function MessageContextMenu({
     if (!element) return;
     const { width, height } = element.getBoundingClientRect();
     setPosition({
-      left: Math.max(8, Math.min(x, window.innerWidth - width - 8)),
+      left: Math.max(8, Math.min(alignRight ? x - width : x, window.innerWidth - width - 8)),
       top: Math.max(8, Math.min(y, window.innerHeight - height - 8)),
     });
-  }, [x, y]);
+  }, [x, y, alignRight]);
 
   useLayoutEffect(() => {
     if (position) menu.current?.querySelector<HTMLButtonElement>("button")?.focus({ preventScroll: true });
@@ -69,28 +69,22 @@ export default function MessageContextMenu({
   }, [onClose]);
 
   const handleSaveImage = async () => {
-    if (!imageUrl) return;
-    let targetUrl = imageUrl;
+    if (!imageId) return;
+    let url: string | undefined;
     try {
-      if (imageUrl.startsWith("/messages/images/")) {
-        const resolved = await api<{ url: string }>(imageUrl);
-        targetUrl = resolved.url;
-      }
-      const response = await fetch(targetUrl);
-      if (!response.ok) throw new Error("fetch failed");
+      ({ url } = await api<{ url: string }>(`/messages/images/${imageId}`));
+      const response = await fetch(url);
+      if (!response.ok) throw new Error("Image download failed");
       const blob = await response.blob();
-      const ext = blob.type.split("/")[1]?.split(";")[0] || "png";
-      const objectUrl = URL.createObjectURL(blob);
       const link = document.createElement("a");
-      link.href = objectUrl;
-      const baseName = imageName || "image";
-      link.download = baseName.includes(".") ? baseName : `${baseName}.${ext}`;
+      link.href = URL.createObjectURL(blob);
+      link.download = `image.${blob.type.split("/")[1]?.split(";")[0] || "png"}`;
       document.body.appendChild(link);
       link.click();
       link.remove();
-      URL.revokeObjectURL(objectUrl);
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
     } catch {
-      window.open(targetUrl, "_blank", "noopener,noreferrer");
+      if (url) window.open(url, "_blank", "noopener,noreferrer");
     } finally {
       onClose();
     }
@@ -121,7 +115,7 @@ export default function MessageContextMenu({
           <Icon name="forward" size={15} /> Переслать
         </button>
       )}
-      {imageUrl && (
+      {imageId && (
         <button type="button" role="menuitem" disabled={busy} onClick={handleSaveImage}>
           <Icon name="image" size={15} /> Сохранить изображение
         </button>

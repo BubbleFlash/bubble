@@ -5,7 +5,7 @@ export default function AeroProgress({ label, value, max = 100, valueText }: {
   valueText?: string;
 }) {
   const displayedValue = Math.min(max, Math.max(0, value));
-  return <div
+  return <span
     className="aero-progress"
     role="progressbar"
     aria-label={label}
@@ -15,5 +15,5 @@ export default function AeroProgress({ label, value, max = 100, valueText }: {
     aria-valuetext={valueText}
   >
     <span className="aero-progress__fill" style={{ width: `${displayedValue / max * 100}%` }} />
-  </div>;
+  </span>;
 }

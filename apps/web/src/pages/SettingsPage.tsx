@@ -15,6 +15,7 @@ import type {
 import FriendsPrivacySettings from "../components/FriendsPrivacySettings";
 import ProfileAppearancePrivacy from "../components/ProfileAppearancePrivacy";
 import MusicPrivacySettings from "../components/MusicPrivacySettings";
+import BlockedUsersSettings from "../components/BlockedUsersSettings";
 import MutedUsersSettings from "../components/MutedUsersSettings";
 import UnsavedAppearanceDialog from "../components/UnsavedAppearanceDialog";
 import NotificationSettings from "../components/NotificationSettings";
@@ -27,7 +28,7 @@ import WallpaperTile from "../components/WallpaperTile";
 import WallpaperWorkshop from "../components/WallpaperWorkshop";
 import WallpaperTileActions from "../components/WallpaperTileActions";
 import WallpaperReportDialog from "../components/WallpaperReportDialog";
-import { useWallpaperReaction, useWallpapers } from "../hooks/useWallpapers";
+import { useWallpaperReaction, useWallpaperRemoval, useWallpapers } from "../hooks/useWallpapers";
 import { useUploadImage } from "../hooks/useUpload";
 import { api, assetUrl } from "../lib/api";
 import {
@@ -140,6 +141,7 @@ function SettingsSections({ user, onWallpaperPreview, onOpacityPreview }: { user
               <FriendsPrivacySettings username={user.username} />
               <MusicPrivacySettings userId={user.id} />
               <MutedUsersSettings />
+              <BlockedUsersSettings />
             </>
           )}
           {id === "notifications" && tab === id && (
@@ -175,6 +177,7 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
   const [workshopOpen, setWorkshopOpen] = useState(false);
   const [report, setReport] = useState<{ item: WallpaperDTO; trigger: HTMLButtonElement }>();
   const reaction = useWallpaperReaction(user.id);
+  const removal = useWallpaperRemoval(user.id);
   const favorites = useWallpapers(user.id, "favorites");
   const [changes, setChanges] = useState<Partial<SiteAppearance>>({});
   const [hideProfileFontsDraft, setHideProfileFontsDraft] = useState<boolean>();
@@ -375,6 +378,7 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
             <div className="wallpaper-favorites">
               <h3>Избранное</h3>
               {reaction.error && <p role="alert">{reaction.error.message}</p>}
+              {removal.error && <p role="alert">{removal.error.message}</p>}
               {favorites.isPending && <p role="status">Загружаем избранное…</p>}
               {favorites.isError && (
                 <button type="button" className="btn" onClick={() => void favorites.refetch()}>
@@ -397,6 +401,7 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
                     <WallpaperTileActions
                       item={item}
                       reaction={reaction}
+                      removal={removal}
                       onReport={(trigger) => setReport({ item, trigger })}
                     />
                   </WallpaperTile>

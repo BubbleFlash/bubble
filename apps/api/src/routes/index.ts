@@ -1,3 +1,4 @@
+import * as badges from "../controllers/badgeController.js";
 import { Router } from "express";
 import type { RequestHandler } from "express";
 import {
@@ -14,6 +15,7 @@ import {
   readNotificationsSchema,
   contactSchema,
   messagesQuerySchema,
+  messageMuteSchema,
   editMessageSchema,
   linkPreviewSchema,
   musicUploadSignSchema,
@@ -27,8 +29,11 @@ import {
   profileMusicQuerySchema,
   newsQuerySchema,
   sendMessageSchema,
+  pollVoteSchema,
+  pollVotersQuerySchema,
   communityListSchema,
   communityMemberListSchema,
+  communityBanSchema,
   communityMemberRoleSchema,
   communityMemberNoteSchema,
   communityTeamVisibilitySchema,
@@ -257,6 +262,7 @@ router.post("/uploads/font", requireAuth, uploadLimiter, requireActive, parseFon
 
 router.get("/wallpapers", requireAuth, validate(wallpaperQuerySchema, "query"), asyncHandler(wallpapers.list));
 router.post("/wallpapers", requireAuth, uploadLimiter, requireActive, parseImageUpload, asyncHandler(wallpapers.publish));
+router.delete("/wallpapers/:id", requireAuth, requireActive, asyncHandler(wallpapers.remove));
 for (const kind of ["like", "favorite"] as const) {
   router.put(`/wallpapers/:id/${kind}`, requireAuth, requireActive, asyncHandler(wallpapers.reactToWallpaper(kind, true)));
   router.delete(`/wallpapers/:id/${kind}`, requireAuth, requireActive, asyncHandler(wallpapers.reactToWallpaper(kind, false)));
@@ -386,6 +392,9 @@ router.post(
   requireActive,
   asyncHandler(users.toggleFollow),
 );
+router.get("/users/me/blocks", requireAuth, asyncHandler(users.listBlockedUsers));
+router.put("/users/:username/block", requireAuth, requireActive, asyncHandler(users.blockUser));
+router.delete("/users/:username/block", requireAuth, requireActive, asyncHandler(users.blockUser));
 router.put("/users/:username/follow", requireAuth, requireActive, asyncHandler(users.follow));
 router.delete("/users/:username/follow", requireAuth, requireActive, asyncHandler(users.unfollow));
 router.delete("/users/:username/friend-request", requireAuth, requireActive, asyncHandler(users.declineFriendRequest));
@@ -461,6 +470,9 @@ router.put("/communities/:slug/posts/:id/pin", requireAuth, requireActive, async
 router.delete("/communities/:slug/posts/:id/pin", requireAuth, requireActive, asyncHandler(communities.pinPost));
 router.patch("/communities/:slug", requireAuth, requireActive, validate(updateCommunitySchema), asyncHandler(communities.update));
 router.put("/communities/:slug/permissions", requireAuth, requireActive, validate(communityPermissionsSchema), asyncHandler(communities.updatePermissions));
+router.get("/communities/:slug/bans", requireAuth, asyncHandler(communities.listBans));
+router.put("/communities/:slug/bans/:userId", requireAuth, requireActive, validate(communityBanSchema), asyncHandler(communities.changeBan));
+router.delete("/communities/:slug/bans/:userId", requireAuth, requireActive, asyncHandler(communities.changeBan));
 router.get("/communities/:slug/members", requireAuth, validate(communityMemberListSchema, "query"), asyncHandler(communities.members));
 router.get("/communities/:slug/managers", requireAuth, validate(communityMemberListSchema, "query"), asyncHandler(communities.managers));
 router.get("/communities/:slug/team", requireAuth, validate(communityMemberListSchema, "query"), asyncHandler(communities.team));
@@ -490,8 +502,9 @@ router.get(
   validate(paginationSchema, "query"),
   asyncHandler(posts.listPosts),
 );
+// A poll-specific creation URL lets older API versions reject the write instead of dropping the attachment.
 router.post(
-  "/posts",
+  ["/posts", "/posts/poll"],
   requireAuth,
   validate(createPostSchema),
   requireActive,
@@ -514,6 +527,10 @@ router.delete("/posts/:id", requireAuth, requireActive, asyncHandler(posts.delet
 router.post("/posts/:id/like", requireAuth, requireActive, asyncHandler(posts.setPostLike));
 router.put("/posts/:id/like", requireAuth, requireActive, asyncHandler(posts.setPostLike));
 router.delete("/posts/:id/like", requireAuth, requireActive, asyncHandler(posts.setPostLike));
+router.put("/posts/:id/poll/vote", requireAuth, requireActive, validate(pollVoteSchema), asyncHandler(posts.votePoll));
+router.delete("/posts/:id/poll/vote", requireAuth, requireActive, asyncHandler(posts.votePoll));
+router.patch("/posts/:id/poll", requireAuth, requireActive, asyncHandler(posts.votePoll));
+router.get("/posts/:id/poll/voters", requireAuth, validate(pollVotersQuerySchema, "query"), asyncHandler(posts.pollVoters));
 router.post("/posts/:id/view", requireAuth, viewLimiter, asyncHandler(posts.trackView));
 router.get("/posts/:id/comments", requireAuth, asyncHandler(posts.listComments));
 router.post(
@@ -550,15 +567,23 @@ router.get(
 router.get("/moderation/notices", requireAuth, asyncHandler(moderation.ownNotices));
 router.get("/moderation/reports", ...moderationAccess, asyncHandler(moderation.listReports));
 router.post("/moderation/reports/:kind/:id", ...staff, asyncHandler(moderation.decideReport));
-router.get("/moderation/content", ...staff, asyncHandler(moderation.listContent));
-router.get("/moderation/content/:kind/:id/images/:index", ...staff, asyncHandler(moderation.contentImage));
+router.get("/moderation/content", ...moderationAccess, asyncHandler(moderation.listContent));
+router.get("/moderation/review-count", ...staff, asyncHandler(moderation.reviewCount));
+router.get("/moderation/content/:kind/:id/images/:index", ...moderationAccess, asyncHandler(moderation.contentImage));
 router.post("/moderation/content/:kind/:id", ...moderationAccess, asyncHandler(moderation.moderateContent));
 router.get("/moderation/users", ...moderationAccess, asyncHandler(moderation.listUsers));
 router.get("/moderation/users/:id", ...moderationAccess, asyncHandler(moderation.getUser));
 router.post("/moderation/users/:id/warnings/:warningId/lift", ...staff, asyncHandler(moderation.liftWarning));
 router.post("/moderation/users/:id/measures", ...moderationAccess, asyncHandler(moderation.applyMeasure));
 router.patch("/moderation/users/:id/role", ...staff, asyncHandler(moderation.changeRole));
-router.get("/moderation/history", ...staff, asyncHandler(moderation.history));
+router.get("/moderation/history", ...moderationAccess, asyncHandler(moderation.history));
+router.get("/badges/:id/icon", asyncHandler(badges.icon));
+router.get("/moderation/badges", ...staff, asyncHandler(badges.list));
+router.post("/moderation/badges", ...staff, uploadLimiter, parseImageUpload, asyncHandler(badges.create));
+router.delete("/moderation/badges/:id", ...staff, asyncHandler(badges.remove));
+router.get("/moderation/users/:userId/badges", ...staff, asyncHandler(badges.owned));
+router.put("/moderation/users/:userId/badges/:id", ...staff, asyncHandler(badges.grant));
+router.delete("/moderation/users/:userId/badges/:id", ...staff, asyncHandler(badges.revoke));
 router.post("/moderation/games", ...staff, validate(gameLinkSchema), asyncHandler(gameCatalog.add));
 router.put("/moderation/games/help", ...staff, validate(gameCatalogHelpSchema), asyncHandler(gameCatalog.updateHelp));
 router.patch("/moderation/games/:id", ...staff, validate(gameLinkSchema), asyncHandler(gameCatalog.edit));
@@ -635,12 +660,18 @@ router.get("/messages/unread-count", requireAuth, asyncHandler(messages.unreadCo
 router.post("/messages/images", requireAuth, uploadLimiter, parseImageUpload, requireActive, asyncHandler(messages.uploadImage));
 router.get("/messages/images/:imageId", requireAuth, asyncHandler(messages.imageUrl));
 router.post(
-  "/messages/with/:username",
+  ["/messages/with/:username", "/messages/with/:username/poll"],
   requireAuth,
   validate(sendMessageSchema),
   requireActive,
   accountActionLimiter("message"),
   asyncHandler(messages.start),
+);
+router.patch(
+  "/messages/:id/mute",
+  requireAuth,
+  validate(messageMuteSchema),
+  asyncHandler(messages.setMute),
 );
 router.get(
   "/messages/:id",
@@ -651,9 +682,13 @@ router.get(
 // After /messages/with/:username, so a user named "read" can still be messaged.
 router.post("/messages/:id/read", requireAuth, readLimiter, asyncHandler(messages.markRead));
 router.patch("/messages/:id/items/:messageId", requireAuth, requireActive, validate(editMessageSchema), asyncHandler(messages.editMessage));
+router.put("/messages/:id/items/:messageId/poll/vote", requireAuth, requireActive, validate(pollVoteSchema), asyncHandler(messages.votePoll));
+router.delete("/messages/:id/items/:messageId/poll/vote", requireAuth, requireActive, asyncHandler(messages.votePoll));
+router.patch("/messages/:id/items/:messageId/poll", requireAuth, requireActive, asyncHandler(messages.votePoll));
+router.get("/messages/:id/items/:messageId/poll/voters", requireAuth, validate(pollVotersQuerySchema, "query"), asyncHandler(messages.pollVoters));
 router.delete("/messages/:id/items/:messageId", requireAuth, requireActive, asyncHandler(messages.deleteMessage));
 router.post(
-  "/messages/:id",
+  ["/messages/:id", "/messages/:id/poll"],
   requireAuth,
   validate(sendMessageSchema),
   requireActive,
