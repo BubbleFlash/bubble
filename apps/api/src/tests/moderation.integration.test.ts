@@ -78,6 +78,41 @@ integration("moderation on isolated MongoDB", () => {
     expect(results.map(({ status }) => status).sort()).toEqual([201, 409]);
   });
 
+  it("creates more groups regardless of site role or legacy Plus status", async () => {
+    const accounts = [
+      { name: "free", role: "user", count: 5, plusUntil: null },
+      { name: "plus", role: "user", count: 20, plusUntil: new Date(Date.now() + 86_400_000) },
+      { name: "junior", role: "juniorModerator", count: 21, plusUntil: null },
+      { name: "moderator", role: "moderator", count: 21, plusUntil: null },
+      { name: "admin", role: "admin", count: 21, plusUntil: null },
+    ] as const;
+
+    for (const { name, role, count, plusUntil } of accounts) {
+      const username = `group_limit_${name}`;
+      const user = await User.create({ username, email: `${username}@example.invalid`, passwordHash: "test", role, plusUntil });
+      try {
+        await Community.insertMany(Array.from({ length: count }, (_, index) => ({
+          slug: `${name}_group_${index}`,
+          name: `Group ${index}`,
+          creator: user._id,
+          memberCount: 1,
+        })));
+        const headers = { Authorization: `Bearer ${signAccessToken(String(user._id))}` };
+        const slug = `${name}_extra_group`;
+        const created = await app.post("/api/communities").set(headers).send({ slug, name: "Extra group" });
+        expect(created.status).toBe(201);
+        expect(created.body).toMatchObject({ slug, myRole: "owner", memberCount: 1 });
+        expect(await Community.countDocuments({ creator: user._id })).toBe(count + 1);
+        const opened = await app.get(`/api/communities/${slug}`).set(headers);
+        expect(opened.status).toBe(200);
+        expect(opened.body).toMatchObject({ id: created.body.id, myRole: "owner" });
+      } finally {
+        await Community.deleteMany({ creator: user._id });
+        await User.deleteOne({ _id: user._id });
+      }
+    }
+  });
+
   it("changes a public username by internal ID and rejects an occupied name regardless of case", async () => {
     const target = await User.create({ username: "original_name", email: "rename@example.invalid", passwordHash: "test" });
     const path = `/api/admin/users/${target._id}/username`;

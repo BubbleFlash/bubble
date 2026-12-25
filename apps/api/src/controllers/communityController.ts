@@ -6,7 +6,6 @@ import type { CommunityMemberDTO, CommunityPermissions, CommunityRole, Page } fr
 import { Community, ensureCommunitySlugIndex } from "../models/Community.js";
 import { Post } from "../models/Post.js";
 import { User } from "../models/User.js";
-import { isPlusActive } from "../utils/plan.js";
 import { Membership } from "../models/Membership.js";
 import { env } from "../config/env.js";
 import { badRequest, conflict, forbidden, isDuplicateKey, notFound } from "../utils/errors.js";
@@ -16,8 +15,6 @@ import { sendPostPage } from "./postController.js";
 import { deleteUploadIfUnused } from "../services/uploadService.js";
 import { communityMembership, communityPermissions, communityRole, meetsCommunityRole } from "../services/communityAccess.js";
 
-const MAX_COMMUNITIES_FREE = 5;
-const MAX_COMMUNITIES_PLUS = 20;
 const LIST_LIMIT = 30;
 
 async function findBySlug(raw: string | undefined) {
@@ -72,20 +69,6 @@ export async function create(req: Request, res: Response) {
     name: string;
     description: string;
   };
-
-  // A cap keeps one account from claiming every good name.
-  const [owned, owner] = await Promise.all([
-    Community.countDocuments({ creator: req.userId }),
-    User.findById(req.userId).select("plusUntil").lean(),
-  ]);
-  const cap = isPlusActive(owner?.plusUntil) ? MAX_COMMUNITIES_PLUS : MAX_COMMUNITIES_FREE;
-  if (owned >= cap) {
-    throw forbidden(
-      cap === MAX_COMMUNITIES_FREE
-        ? `You can create up to ${cap} communities. Commune Plus raises this to ${MAX_COMMUNITIES_PLUS}.`
-        : `You can create up to ${cap} communities`,
-    );
-  }
 
   await assertCommunitySlugAvailable(slug);
   let community;
