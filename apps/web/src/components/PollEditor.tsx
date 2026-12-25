@@ -368,9 +368,9 @@ export default function PollEditor({ initial, onSave, onClose }: {
           <label><input className="aero-checkbox" type="checkbox" checked={value.allowRevote ?? true} onChange={event => onChange({ ...value, allowRevote: event.target.checked })} /> Разрешить отмену голоса</label>
           <button type="button" className="aero-button poll-editor__deadline-trigger" aria-haspopup="dialog" aria-label="Завершение опроса" onClick={() => { setNow(Date.now()); setDeadlineOpen(true); }}><span>Завершение</span><strong>{closesAt ? deadlineFormat.format(new Date(closesAt)) : "Без срока"}</strong><Icon name="chevron-down" size={16} /></button>
           {deadline && !deadlineValid && <small className="error">Выберите будущую дату завершения.</small>}
-          <label><input className="aero-checkbox" type="checkbox" checked={value.resultsVisibility === "afterClose"} onChange={event => onChange({ ...value, resultsVisibility: event.target.checked ? "afterClose" : DEFAULT_POLL_RESULTS_VISIBILITY })} /> Скрыть результаты до завершения</label>
+          <label><input className="aero-checkbox" type="checkbox" checked={value.resultsVisibility === "afterClose"} onChange={event => onChange({ ...value, resultsVisibility: event.target.checked ? "afterClose" : DEFAULT_POLL_RESULTS_VISIBILITY })} /> Скрыть результаты от участников до завершения</label>
         </fieldset>
-        {!parsed.success && <small className="muted">Введите вопрос и минимум два разных варианта.</small>}
+        {!parsed.success && <small className="muted">Введите вопрос и минимум два варианта.</small>}
       </div>
       <div className="poll-dialog__actions">
         <button className="btn btn-ghost" type="button" onClick={close}>Отмена</button>

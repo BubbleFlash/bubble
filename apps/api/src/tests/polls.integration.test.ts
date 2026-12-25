@@ -42,7 +42,7 @@ integration("polls in posts and messages on isolated MongoDB", () => {
 
   it("validates poll-only posts, counts distinct voters, protects private posts and handles deletion", async () => {
     const create = (input: object) => api.post("/api/posts/poll").set(auth("alice")).send(input);
-    for (const invalid of [{ ...poll, options: ["Первый"] }, { ...poll, options: ["A", " a "] }, { ...poll, question: " " }]) {
+    for (const invalid of [{ ...poll, options: ["Первый"] }, { ...poll, options: ["A", " "] }, { ...poll, question: " " }]) {
       await create({ content: "", poll: invalid }).expect(400);
     }
     const created = await create({ content: "Подпись к опросу", poll }).expect(201);
@@ -116,19 +116,39 @@ integration("polls in posts and messages on isolated MongoDB", () => {
     expect(recipient.body.items[0].poll.totalVotes).toBeUndefined();
     expect(emit).toHaveBeenCalledWith([ids.get("alice")], "message:new", expect.objectContaining({ message: expect.objectContaining({ poll: expect.objectContaining({ resultsVisible: true, totalVotes: 0 }) }) }));
     expect(emit).toHaveBeenCalledWith([ids.get("vera")], "message:new", expect.objectContaining({ message: expect.objectContaining({ poll: expect.objectContaining({ resultsVisible: false }) }) }));
+    emit.mockClear();
+    const hidden = await api.post(`/api/messages/${message.body.conversationId}/poll`).set(auth("alice")).send({ poll: { ...input, resultsVisibility: "afterClose" } }).expect(201);
+    expect(hidden.body.poll).toMatchObject({ resultsVisibility: "afterClose", resultsVisible: true, totalVotes: 0 });
+    expect(emit).toHaveBeenCalledWith([ids.get("alice")], "message:new", expect.objectContaining({ message: expect.objectContaining({ poll: expect.objectContaining({ resultsVisible: true, totalVotes: 0 }) }) }));
+    expect(emit).toHaveBeenCalledWith([ids.get("vera")], "message:new", expect.objectContaining({ message: expect.objectContaining({ poll: expect.objectContaining({ resultsVisible: false }) }) }));
+    const hiddenPath = `/api/messages/${message.body.conversationId}/items/${hidden.body.id}/poll`;
+    const hiddenVote = await api.put(hiddenPath + "/vote").set(auth("vera")).send({ option: 1 }).expect(200);
+    expect(hiddenVote.body).toMatchObject({ resultsVisible: false, myVotes: [1] });
+    expect(hiddenVote.body.totalVotes).toBeUndefined();
+    const senderPage = await api.get(`/api/messages/${message.body.conversationId}`).set(auth("alice")).expect(200);
+    expect(senderPage.body.items.find((item: { id: string }) => item.id === hidden.body.id)?.poll).toMatchObject({ resultsVisible: true, totalVotes: 1, myVotes: [] });
+    await api.get(hiddenPath + "/voters").set(auth("alice")).expect(200);
+    await api.get(hiddenPath + "/voters").set(auth("vera")).expect(403);
   });
 
   it("supports multiple answers, hidden results, explicit cancellation and closure", async () => {
     const created = await api.post("/api/posts/poll").set(auth("alice")).send({ content: "", poll: { ...poll, multiple: true, anonymous: false, resultsVisibility: "afterClose", allowRevote: false } }).expect(201);
     const path = `/api/posts/${created.body.id}/poll`;
-    expect(created.body.poll.totalVotes).toBeUndefined();
+    expect(created.body.poll).toMatchObject({ resultsVisible: true, totalVotes: 0, myVotes: [], canViewVoters: true });
     const pollChanged = vi.spyOn(realtime, "emitToUsers");
     const first = await api.put(path + "/vote").set(auth("boris")).send({ options: [0,2] }).expect(200);
-    expect(pollChanged).not.toHaveBeenCalledWith(expect.anything(), "poll:changed", expect.anything());
+    const recipients = pollChanged.mock.calls.filter(call => call[1] === "poll:changed").map(call => call[0].map(String));
+    expect(recipients).toEqual([[ids.get("alice")]]);
     expect(first.body).toMatchObject({ myVotes: [0,2], resultsVisible: false });
     expect(first.body.options[0].votes).toBeUndefined();
     await api.delete(path+"/vote").set(auth("boris")).expect(403);
-    await api.get(path+"/voters").set(auth("alice")).expect(403);
+    const author = await api.get(`/api/posts/${created.body.id}`).set(auth("alice")).expect(200);
+    expect(author.body.poll).toMatchObject({ resultsVisible: true, totalVotes: 1, myVotes: [], options: [{ votes: 1, percent: 100 }, { votes: 0, percent: 0 }, { votes: 1, percent: 100 }] });
+    expect((await api.get(path+"/voters").set(auth("alice")).expect(200)).body.items).toHaveLength(1);
+    await api.get(path+"/voters").set(auth("boris")).expect(403);
+    const other = await api.get(`/api/posts/${created.body.id}`).set(auth("vera")).expect(200);
+    expect(other.body.poll).toMatchObject({ resultsVisible: false, myVotes: [] });
+    expect(other.body.poll.totalVotes).toBeUndefined();
     await api.patch(path).set(auth("boris")).expect(403);
     await api.put(path + "/vote").set(auth("vera")).send({ options: [0,1] }).expect(200);
     const closed = await api.patch(path).set(auth("alice")).expect(200);
@@ -291,5 +311,23 @@ integration("polls in posts and messages on isolated MongoDB", () => {
     await api.post(base+"/join").set(auth("boris")).expect(204);
     await api.delete(base+`/bans/${boris}`).set(auth("alice")).expect(204);
     expect(await Membership.exists({ community: group._id, user: boris })).not.toBeNull();
+  });
+
+  it("keeps identical answer texts separate by index in posts and messages", async () => {
+    const input = { ...poll, options: ["Да", "Да", "да"], anonymous: false, multiple: true };
+    const created = await api.post("/api/posts/poll").set(auth("alice")).send({ content: "", poll: input }).expect(201);
+    const path = "/api/posts/" + created.body.id + "/poll";
+    await api.put(path + "/vote").set(auth("boris")).send({ options: [0, 1] }).expect(200);
+    const vote = await api.put(path + "/vote").set(auth("vera")).send({ options: [1] }).expect(200);
+    expect(vote.body).toMatchObject({ totalVotes: 2, options: [
+      { text: "Да", votes: 1, percent: 50 }, { text: "Да", votes: 2, percent: 100 }, { text: "да", votes: 0, percent: 0 },
+    ] });
+    expect((await api.get(path + "/voters?option=0").set(auth("alice")).expect(200)).body.items).toMatchObject([{ id: ids.get("boris") }]);
+    expect((await api.get(path + "/voters?option=1").set(auth("alice")).expect(200)).body.items).toHaveLength(2);
+    const message = await api.post("/api/messages/with/vera/poll").set(auth("alice")).send({ poll: input }).expect(201);
+    expect(message.body.message.poll.options.map((option: { text: string }) => option.text)).toEqual(input.options);
+    const messagePath = "/api/messages/" + message.body.conversationId + "/items/" + message.body.message.id + "/poll/vote";
+    const messageVote = await api.put(messagePath).set(auth("vera")).send({ options: [1] }).expect(200);
+    expect(messageVote.body.options).toMatchObject([{ votes: 0 }, { votes: 1 }, { votes: 0 }]);
   });
 });

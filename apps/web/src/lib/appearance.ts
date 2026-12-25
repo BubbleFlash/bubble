@@ -28,6 +28,7 @@ function playerIconColor(color: string) {
 export function appearanceStyle(appearance?: Partial<SiteAppearance>, fontFamily?: string, localWallpaper?: string): CSSProperties {
   const primary = appearanceColorSchema.safeParse(appearance?.primaryColor).data;
   const accent = appearanceColorSchema.safeParse(appearance?.accentColor).data;
+  const accentInk = accent && contrastInk(accent);
   const path = uploadUrlSchema.safeParse(appearance?.backgroundUrl).data;
   const wallpaper = localWallpaper ?? assetUrl(path);
   const opacity = windowOpacitySchema.safeParse(appearance?.windowOpacity).data;
@@ -35,7 +36,8 @@ export function appearanceStyle(appearance?: Partial<SiteAppearance>, fontFamily
     "--aero-site-font": fontFamily,
     "--aero-chosen-primary": primary,
     "--aero-chosen-accent": accent,
-    "--aero-chosen-accent-ink": accent && contrastInk(accent),
+    "--aero-chosen-accent-ink": accentInk,
+    "--aero-chosen-accent-glow": accentInk === "#fff" ? "rgb(238 249 255 / 88%)" : undefined,
     "--aero-player-icon": accent && playerIconColor(accent),
     "--aero-wallpaper": wallpaper && `url(${JSON.stringify(wallpaper)})`,
     "--aero-window-opacity": opacity === undefined ? undefined : `${opacity}%`,

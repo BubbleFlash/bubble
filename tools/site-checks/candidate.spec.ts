@@ -163,7 +163,7 @@ test("polls can be composed and voted on in posts and messages", async ({ page, 
     const modal = page.getByRole("dialog", { name: "Создание опроса" });
     await expect(modal).toBeVisible();
     await verifyModalFrame(modal);
-    await expect(modal.getByRole("checkbox", { name: "Скрыть результаты до завершения" })).not.toBeChecked();
+    await expect(modal.getByRole("checkbox", { name: "Скрыть результаты от участников до завершения" })).not.toBeChecked();
     const modalBounds = await modal.boundingBox();
     await modal.getByRole("textbox", { name: "Вопрос" }).fill(draft.question);
     const addAnswer = modal.getByRole("textbox", { name: "Добавить ответ", exact: true });
@@ -177,7 +177,9 @@ test("polls can be composed and voted on in posts and messages", async ({ page, 
     const attach = modal.getByRole("button", { name: "Прикрепить опрос" });
     await expect(attach).toBeDisabled();
     await expect(addAnswer).toHaveCount(1);
-    await addAnswer.fill(draft.options[1]!);
+    await addAnswer.fill(draft.options[0]!);
+    await expect(attach).toBeEnabled();
+    await modal.getByRole("textbox", { name: "Вариант 2", exact: true }).fill(draft.options[1]!);
     await modal.getByRole("textbox", { name: "Вариант 2", exact: true }).press("Enter");
     await expect(addAnswer).toBeFocused();
     await addAnswer.press("Enter");
@@ -318,8 +320,9 @@ test("polls can be composed and voted on in posts and messages", async ({ page, 
   const vote = async (card: Locator) => {
     await expect(card).toContainText(draft.question);
     await expect(card.locator(".poll-card__stats")).toHaveCount(2);
+    await expect(card.locator(".poll-card__option-label > span").first()).toHaveCSS("-webkit-text-stroke-color", "rgba(0, 0, 0, 0)");
     await expect(card.getByRole("button", { name: /Кофе/ })).toContainText("0%");
-    await card.getByRole("button", { name: /Кофе/ }).locator(".aero-progress").click();
+    await card.getByRole("button", { name: /Кофе/ }).locator(".aero-progress").click({ position: { x: 2, y: 2 } });
     await expect(card.getByRole("button", { name: /Кофе/ })).toHaveAttribute("aria-pressed", "true");
     await expect(card.getByRole("button", { name: /Кофе/ })).toContainText("100%");
     await expect(card.getByRole("button", { name: /Чай/ })).toContainText("0%");
@@ -356,8 +359,8 @@ test("polls can be composed and voted on in posts and messages", async ({ page, 
   const firstBounds = await firstModal.boundingBox();
   for (let count = 1; count <= POLL_MAX_OPTIONS; count++) await firstModal.getByRole("textbox", { name: "Добавить ответ", exact: true }).fill(`Ответ ${count}`);
   await expect(firstModal.getByRole("textbox", { name: "Добавить ответ", exact: true })).toHaveCount(0);
-  await firstModal.getByRole("checkbox", { name: "Скрыть результаты до завершения" }).check();
-  await expect(firstModal.getByRole("checkbox", { name: "Скрыть результаты до завершения" })).toBeChecked();
+  await firstModal.getByRole("checkbox", { name: "Скрыть результаты от участников до завершения" }).check();
+  await expect(firstModal.getByRole("checkbox", { name: "Скрыть результаты от участников до завершения" })).toBeChecked();
   const modalScrollbar = await firstModal.locator(".poll-editor").evaluate(el => CSS.supports("selector(::-webkit-scrollbar)") ? getComputedStyle(el, "::-webkit-scrollbar-thumb").backgroundImage : getComputedStyle(el).scrollbarColor);
   expect(modalScrollbar).not.toBe("none");
   expect(modalScrollbar).not.toBe("auto");
@@ -415,12 +418,14 @@ test("polls can be composed and voted on in posts and messages", async ({ page, 
 test("poll author receives updated results without voting", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: { accessToken: "fixture", user: { ...viewer, appearance: { accentColor: "#000000" } } } }));
   let totalVotes = 0;
+  let closed = false;
   let changed: (() => void) | undefined;
   await page.route(/\/api\/posts(?:\?.*)?$/, route => route.fulfill({ json: {
     items: [{ ...posts[0], author: viewer, poll: {
       question: "Опрос автора", options: [{ text: "Да", votes: totalVotes, percent: totalVotes ? 100 : 0 }, { text: "Нет", votes: 0, percent: 0 }],
-      totalVotes, myVote: null, myVotes: [], canClose: true, canVote: true, resultsVisibility: "afterVote", resultsVisible: true,
+      totalVotes, myVote: null, myVotes: [], canClose: !closed, canVote: !closed, closed, resultsVisibility: "afterClose", resultsVisible: true,
     } }], nextCursor: null,
   } }));
   await page.routeWebSocket("**/socket.io/?**", socket => {
@@ -436,12 +441,29 @@ test("poll author receives updated results without voting", async ({ page }) => 
   const poll = page.locator('[data-post-id="fixture-0"]').getByRole("region", { name: "Опрос" });
   const answer = poll.getByRole("button", { name: /Да/ });
   await expect(answer).toContainText("0%");
+  await expect(poll.getByText("До завершения результаты видите только вы", { exact: false })).toBeVisible();
   await expect.poll(() => Boolean(changed)).toBe(true);
   totalVotes = 1;
   changed!();
   await expect(answer).toContainText("100%");
+  const bar = answer.locator(".aero-progress");
+  const bounds = (await answer.boundingBox())!;
+  const barBounds = (await bar.boundingBox())!;
+  expect(barBounds.height).toBeCloseTo(bounds.height - 2, 0);
+  expect(barBounds.width).toBeCloseTo(bounds.width - 2, 0);
+  const fill = bar.locator(".aero-progress__fill");
+  expect((await fill.boundingBox())!.width).toBeCloseTo(barBounds.width, 0);
+  expect(await fill.evaluate(el => getComputedStyle(el).getPropertyValue("--poll-scale-accent").trim())).toBe("#000000");
+  const label = answer.locator(".poll-card__option-label > span");
+  await expect(label).toHaveCSS("-webkit-text-stroke-width", "1.6px");
+  await expect(label).not.toHaveCSS("-webkit-text-stroke-color", "rgba(0, 0, 0, 0)");
+  await expect(label).not.toHaveCSS("text-shadow", "none");
   await expect(answer).toHaveAttribute("aria-pressed", "false");
   await expect(answer).toBeEnabled();
+  closed = true;
+  changed!();
+  await expect(poll.getByText("До завершения результаты видите только вы", { exact: false })).toHaveCount(0);
+  await expect(answer).toBeDisabled();
 });
 
 
@@ -496,11 +518,28 @@ test("open poll voters appear in a stable modal grouped into answer tabs", async
   await expect(panel.getByRole("link", { name: "Мария", exact: true })).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(panel.getByRole("link", { name: "Гость 1", exact: true }).locator(".avatar-fallback")).toHaveCount(1);
   await expect(panel.getByRole("link")).toHaveCount(50);
+  await expect(panel).toHaveCSS("overflow-y", "auto");
+  await expect.poll(() => panel.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  const closeButton = modal.getByRole("button", { name: "Закрыть", exact: true });
+  const footerBounds = await closeButton.boundingBox();
+  const tabsBounds = await modal.getByRole("tablist").boundingBox();
+  await panel.hover();
+  await page.mouse.wheel(0, 400);
+  await expect.poll(() => panel.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  expect(await modal.boundingBox()).toEqual(bounds);
+  expect(await closeButton.boundingBox()).toEqual(footerBounds);
+  expect(await modal.getByRole("tablist").boundingBox()).toEqual(tabsBounds);
+  const scrollbarWidth = await panel.evaluate(el => CSS.supports("selector(::-webkit-scrollbar)") ? getComputedStyle(el, "::-webkit-scrollbar").width : undefined);
+  if (scrollbarWidth !== undefined) expect(scrollbarWidth).toBe("16px");
   await modal.getByRole("button", { name: "Показать ещё" }).click();
   await expect(panel.getByRole("link")).toHaveCount(51);
+  await panel.getByRole("link", { name: "Гость 50", exact: true }).scrollIntoViewIfNeeded();
+  await expect(panel.getByRole("link", { name: "Гость 50", exact: true })).toBeInViewport();
+  expect(await closeButton.boundingBox()).toEqual(footerBounds);
   expect(requests.some(req => req.option === "0" && req.after === "tea-50")).toBe(true);
   await modal.getByRole("tab", { name: "Кофе" }).click();
   await expect(panel.getByRole("link")).toHaveCount(2);
+  await expect.poll(() => panel.evaluate(el => el.scrollHeight <= el.clientHeight)).toBe(true);
   await expect(panel.getByRole("link", { name: "Мария" })).toBeVisible();
   await expect(panel.getByRole("link", { name: "Алексей" })).toBeVisible();
   await expect(panel.getByRole("link", { name: "Гость 1", exact: true })).toHaveCount(0);

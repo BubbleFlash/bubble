@@ -50,6 +50,7 @@ export default function PollCard({ poll, target, disabled = false, denial }: { p
   useEffect(() => { if (!canView) setVoters(false); }, [canView]);
   const hasActions = canCancel || canClose || canView;
   const visible = poll.resultsVisible !== false && poll.totalVotes !== undefined;
+  const privateResults = visible && !closed && poll.resultsVisibility === "afterClose";
   const select = (i: number) => {
     if (denial) { showInteractionDenial(denial); return; }
     if (poll.canVote === false) return;
@@ -85,7 +86,7 @@ export default function PollCard({ poll, target, disabled = false, denial }: { p
       })}
     </div>
     {poll.multiple && canSelect && <button className="btn" type="button" disabled={!choices.length || vote.isPending} onClick={() => denial ? showInteractionDenial(denial) : vote.mutate({ options: choices })}>Проголосовать</button>}
-    {visible ? <small className="muted" aria-live="polite">{voteCount(poll.totalVotes ?? 0)}</small> : <small className="muted">Результаты {poll.resultsVisibility === "afterClose" ? "после завершения" : "после голосования"}</small>}
+    {visible ? <small className="muted" aria-live="polite">{voteCount(poll.totalVotes ?? 0)}{privateResults && " · До завершения результаты видите только вы"}</small> : <small className="muted">Результаты {poll.resultsVisibility === "afterClose" ? "после завершения" : "после голосования"}</small>}
     {vote.isError && <p className="error small" role="alert">{vote.error.message}</p>}
   </section>
   {voters && canView && user && <PollVotersDialog key={`${user.id}:${pollPath(target)}`} target={target} poll={poll} userId={user.id} onClose={() => {

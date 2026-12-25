@@ -359,9 +359,7 @@ export async function votePoll(req: Request, res: Response) {
       throw notFound("Poll not found");
     }
     // The author must receive fresh counts even when they have never voted.
-    if (post.poll?.resultsVisibility !== "afterClose" || poll.closed) {
-      await emitToUsers([post.author._id], "poll:changed", { postId: id });
-    }
+    await emitToUsers([post.author._id], "poll:changed", { postId: id });
     res.json(poll);
   });
 }

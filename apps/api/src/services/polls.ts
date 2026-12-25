@@ -24,7 +24,7 @@ export function newPoll(input?: PollInput): StoredPoll | undefined {
 }
 function isClosed(poll: StoredPoll) { return Boolean(poll.closedAt || (poll.closesAt && poll.closesAt.getTime() <= Date.now())); }
 function reveal(poll: PollDTO, owner: boolean) {
-  return poll.resultsVisibility === "always" || poll.closed || (poll.resultsVisibility === "afterVote" && (owner || Boolean(poll.myVotes?.length)));
+  return owner || poll.resultsVisibility === "always" || poll.closed || (poll.resultsVisibility === "afterVote" && Boolean(poll.myVotes?.length));
 }
 export function emptyPoll(poll: StoredPoll, userId?: string, owner?: boolean): PollDTO {
   const dto: PollDTO = {

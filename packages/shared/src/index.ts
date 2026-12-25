@@ -195,9 +195,7 @@ export const pollInputSchema = z.object({
   durationMinutes: z.number().int().min(1).max(525600).optional(),
   closesAt: z.iso.datetime().optional(),
   resultsVisibility: pollResultsVisibilitySchema.optional(),
-}).strict().refine(({ options }) => new Set(options.map((option) => option.toLowerCase())).size === options.length, {
-  message: "Poll options must be distinct", path: ["options"],
-}).refine(({ durationMinutes, closesAt }) => !durationMinutes || !closesAt, {
+}).strict().refine(({ durationMinutes, closesAt }) => !durationMinutes || !closesAt, {
   message: "Specify one poll deadline", path: ["closesAt"],
 });
 const pollOptionIndex = z.number().int().min(0).max(POLL_MAX_OPTIONS - 1);

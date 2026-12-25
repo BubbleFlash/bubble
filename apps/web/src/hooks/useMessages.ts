@@ -103,7 +103,6 @@ export function useSendMessage(id: string) {
       await qc.cancelQueries({ queryKey: key });
       const tempId = `${PENDING_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const resultsVisibility = draft.poll?.resultsVisibility ?? DEFAULT_POLL_RESULTS_VISIBILITY;
-      const resultsVisible = resultsVisibility !== "afterClose";
       const temp: MessageDTO = {
         id: tempId,
         conversationId: id,
@@ -112,9 +111,9 @@ export function useSendMessage(id: string) {
         clientMessageId: draft.clientMessageId,
         imageIds: draft.imageIds,
         ...(draft.poll ? { poll: {
-          question: draft.poll.question, options: draft.poll.options.map(text => resultsVisible ? { text, votes: 0, percent: 0 } : { text }),
-          ...(resultsVisible ? { totalVotes: 0 } : {}), myVote: null, multiple: draft.poll.multiple, anonymous: draft.poll.anonymous,
-          resultsVisibility, resultsVisible, closesAt: draft.poll.closesAt,
+          question: draft.poll.question, options: draft.poll.options.map(text => ({ text, votes: 0, percent: 0 })),
+          totalVotes: 0, myVote: null, multiple: draft.poll.multiple, anonymous: draft.poll.anonymous,
+          resultsVisibility, resultsVisible: true, closesAt: draft.poll.closesAt,
         } } : {}),
         musicAttachments: draft.tracks.map(({ id, title, artist, duration }) => ({ id, title, artist, duration, unavailable: false })),
         createdAt: new Date().toISOString(),
