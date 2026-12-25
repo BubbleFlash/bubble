@@ -2564,7 +2564,9 @@ test("155 message image viewer allows the native context menu", async ({ page })
   await thumbnail.click({ button: "right" });
   await expect(menu.getByRole("menuitem", { name: "Ответить" })).toBeVisible();
   await expect(menu.getByRole("menuitem", { name: "Переслать" })).toBeVisible();
-  await page.keyboard.press("Escape");
+  const download = page.waitForEvent("download");
+  await menu.getByRole("menuitem", { name: "Сохранить изображение" }).click();
+  expect(await (await download).failure()).toBeNull();
   await expect(menu).toHaveCount(0);
 
   await thumbnail.click();

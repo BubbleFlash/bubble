@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { api } from "../lib/api";
 import Icon from "./Icon";
 
 export default function MessageContextMenu({
@@ -8,6 +9,7 @@ export default function MessageContextMenu({
   alignRight = false,
   busy,
   canModify = true,
+  imageId,
   onReply,
   onForward,
   onEdit,
@@ -19,6 +21,7 @@ export default function MessageContextMenu({
   alignRight?: boolean;
   busy: boolean;
   canModify?: boolean;
+  imageId?: string;
   onReply?: () => void;
   onForward?: () => void;
   onEdit: () => void;
@@ -65,6 +68,28 @@ export default function MessageContextMenu({
     };
   }, [onClose]);
 
+  const handleSaveImage = async () => {
+    if (!imageId) return;
+    let url: string | undefined;
+    try {
+      ({ url } = await api<{ url: string }>(`/messages/images/${imageId}`));
+      const response = await fetch(url);
+      if (!response.ok) throw new Error("Image download failed");
+      const blob = await response.blob();
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `image.${blob.type.split("/")[1]?.split(";")[0] || "png"}`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch {
+      if (url) window.open(url, "_blank", "noopener,noreferrer");
+    } finally {
+      onClose();
+    }
+  };
+
   const root = document.querySelector(".aero-home");
   if (!root) return null;
 
@@ -88,6 +113,11 @@ export default function MessageContextMenu({
       {onForward && (
         <button type="button" role="menuitem" disabled={busy} onClick={onForward}>
           <Icon name="forward" size={15} /> Переслать
+        </button>
+      )}
+      {imageId && (
+        <button type="button" role="menuitem" disabled={busy} onClick={handleSaveImage}>
+          <Icon name="image" size={15} /> Сохранить изображение
         </button>
       )}
       {canModify && (
