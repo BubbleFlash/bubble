@@ -469,6 +469,7 @@ export const sendMessageSchema = z.object({
   repost: repostSourceSchema.optional(),
   poll: pollInputSchema.optional(),
   replyToId: objectIdSchema.optional(),
+  forwardMessageId: objectIdSchema.optional(),
   forwardedFrom: forwardedFromSchema.optional(),
 }).refine((value) => Boolean(value.text || value.musicTrackIds?.length || value.imageIds?.length || value.repost || value.poll), {
   message: "Write a message or attach a file",
@@ -542,6 +543,8 @@ export interface ConversationDTO {
   unread: number;
   /** True when the other person has read everything and your message is the latest one. */
   seenByOther: boolean;
+  /** Number of newest messages from this account still unread by the other participant. */
+  unreadByOther?: number;
   mutedUntil: string | null;
 }
 

@@ -107,7 +107,7 @@ export default function ProfilePage() {
 
   return (
     <>
-      <section className="card profile">
+      <section className="card profile user-profile">
         {!isMe && <FeedMuteButton kind="users" name={p.username} />}
         <div className="profile-top">
           <div className="profile-id">

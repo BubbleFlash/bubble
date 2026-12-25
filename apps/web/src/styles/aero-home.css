@@ -319,6 +319,11 @@ html:has(.feed-window),
   font-family: "Bubble Emoji Metrics", var(--aero-font-body);
   padding-right: 86px;
 }
+.aero-home .container .chat-form .image-drop-field textarea:placeholder-shown { white-space: nowrap; text-overflow: ellipsis; }
+@media (max-width: 600px) {
+  .aero-home .container .chat-form .image-drop-field textarea,
+  .aero-home .container .chat-form .image-drop-field .chat-form__mirror { padding-left: 8px; padding-right: 86px; }
+}
 .aero-home .container .chat-form .image-drop-field textarea.chat-form__text--mirrored {
   background: transparent;
   color: transparent;

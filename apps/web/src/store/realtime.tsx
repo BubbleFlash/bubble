@@ -85,8 +85,8 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         updateLatestThreadPage(qc, message.conversationId, (old) => {
           const next = appendUnique(old, message);
           // A new message from me means the other person has not seen it yet.
-          if (message.senderId === userId && old.conversation) {
-            return { ...next, conversation: { ...old.conversation, seenByOther: false } };
+          if (message.senderId === userId && old.conversation && next !== old) {
+            return { ...next, conversation: { ...old.conversation, seenByOther: false, unreadByOther: old.conversation.unreadByOther === undefined ? undefined : old.conversation.unreadByOther + 1 } };
           }
           return next;
         });
@@ -112,9 +112,10 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         }
         updateLatestThreadPage(qc, conversationId, (old) =>
           old.conversation
-            ? { ...old, conversation: { ...old.conversation, seenByOther: true } }
+            ? { ...old, conversation: { ...old.conversation, seenByOther: true, unreadByOther: 0 } }
             : old,
         );
+        void invalidate(["thread", conversationId], true);
         void invalidate(["conversations"]);
       },
       onInteractionChanged: () => { void refreshInteractionQueries(qc); },

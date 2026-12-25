@@ -167,6 +167,7 @@ function toConversationDTO(c: LeanConversation, me: string, other: LeanUser, las
       : null,
     lastMessageAt: (last?.createdAt ?? c.lastMessageAt).toISOString(),
     unread,
+    unreadByOther: otherUnread,
     seenByOther:
       Boolean(last && str(last.sender) === me && otherUnread === 0),
   };
@@ -508,21 +509,31 @@ export async function start(req: Request, res: Response) {
   });
 }
 
-async function validateMessageAttachments(userId: string, { musicTrackIds = [], imageIds = [], repost }: {
+async function validateMessageAttachments(userId: string, { musicTrackIds = [], imageIds = [], repost, forwardMessageId }: {
+  forwardMessageId?: string;
   musicTrackIds?: string[];
   imageIds?: string[];
   repost?: RepostSource;
 }) {
   const [, , source] = await Promise.all([
     validateMusicTrackIds(musicTrackIds),
-    validateImages(userId, imageIds),
+    validateImages(userId, imageIds, forwardMessageId),
     repost ? validateRepostSource(repost, userId) : undefined,
   ]);
   return source;
 }
 
-async function validateImages(userId: string, ids: string[]) {
-  if (ids.length && await MessageImage.countDocuments({ _id: { $in: ids }, owner: userId }) !== ids.length) throw badRequest("Invalid message images");
+async function validateImages(userId: string, ids: string[], forwardMessageId?: string) {
+  if (!ids.length) return;
+  if (forwardMessageId) {
+    // Match the complete ordered attachment list in a message visible to this participant.
+    const original = await Message.findOne({ _id: forwardMessageId, imageIds: ids }).select("conversation").lean();
+    if (!original || !await Conversation.exists({ _id: original.conversation, participants: userId })) {
+      throw badRequest("Invalid message images");
+    }
+  }
+  const filter = forwardMessageId ? {} : { owner: userId };
+  if (await MessageImage.countDocuments({ _id: { $in: ids }, ...filter }) !== ids.length) throw badRequest("Invalid message images");
 }
 
 export async function uploadImage(req: Request, res: Response) {
