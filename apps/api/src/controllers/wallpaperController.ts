@@ -3,6 +3,7 @@ import type { Request, Response } from "express";
 import { Types, type PipelineStage } from "mongoose";
 import {
   unnamedWallpaper,
+  wallpaperHideAuthorRoles,
   wallpaperNameSchema,
   type WallpaperDTO,
   type WallpaperPage,
@@ -77,7 +78,7 @@ export async function list(req: Request, res: Response) {
         from: User.collection.name,
         localField: "author",
         foreignField: "_id",
-        pipeline: [{ $match: { ...usableAccountFilter() } }, { $project: { username: 1, displayName: 1 } }],
+        pipeline: [{ $match: { ...usableAccountFilter() } }, { $project: { username: 1, displayName: 1, role: 1 } }],
         as: "owner",
       },
     },
@@ -126,6 +127,7 @@ export async function list(req: Request, res: Response) {
       username: "$owner.username",
       displayName: "$owner.displayName",
       mine: { $eq: ["$author", viewer] },
+      canHide: { $in: [{ $ifNull: ["$owner.role", "user"] }, wallpaperHideAuthorRoles(req.userRole)] },
       liked: { $in: ["like", "$myReactions.kind"] },
       favorite: { $in: ["favorite", "$myReactions.kind"] },
     },

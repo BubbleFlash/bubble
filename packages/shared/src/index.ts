@@ -346,6 +346,7 @@ export const wallpaperQuerySchema = z.object({
 });
 
 export interface WallpaperDTO {
+  canHide?: boolean;
   id: string;
   name: string;
   imageUrl: string;
@@ -483,6 +484,11 @@ export function canAccessModeration(role: Role | undefined) {
   return role === "juniorModerator" || role === "moderator" || role === "admin";
 }
 
+export function wallpaperHideAuthorRoles(role: Role | undefined): Role[] {
+  if (!role || !canAccessModeration(role)) return [];
+  return SITE_ROLES.slice(0, SITE_ROLES.indexOf(role) + 1);
+}
+
 export const SITE_TEAM_DEFAULT_TITLES = {
   founders: "Основатель проекта",
   developers: "Разработчики",
@@ -568,6 +574,7 @@ export interface PostDTO {
   id: string;
   pinned?: boolean;
   canPin?: boolean;
+  canHideForReview?: boolean;
   content: string;
   hideAuthor?: boolean;
   adult?: boolean;
@@ -716,6 +723,7 @@ export interface EarningsDTO {
 }
 
 export interface CommentDTO {
+  canHideForReview?: boolean;
   id: string;
   postId: string;
   parentId: string | null;
