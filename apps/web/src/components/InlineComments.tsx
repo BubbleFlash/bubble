@@ -93,7 +93,7 @@ export default function InlineComments({ postId, focusedId, open = true, retaine
     <section ref={section} className="inline-comments" aria-label="Комментарии" data-feed-keep={add.isPending || pickerOpen || undefined}>
       {(comments.isLoading || (comments.isFetching && rows.length === 0)) && <p role="status">Загрузка комментариев…</p>}
       {comments.isError && <p className="error" role="alert">{comments.error.message} <button type="button" className="link-btn" onClick={() => void comments.refetch()}>Попробовать снова</button></p>}
-      {comments.isSuccess && !comments.isFetching && rows.length === 0 && <p className="muted">Комментариев пока нет.</p>}
+      {comments.isSuccess && !comments.isFetching && rows.length === 0 && <p className="muted inline-comments__empty">Комментариев пока нет.</p>}
       {comments.hasNextPage && <button type="button" className="btn btn-ghost" disabled={comments.isFetching} onClick={() => void comments.fetchNextPage()}>
         {comments.isFetchingNextPage ? "Загрузка…" : "Показать более ранние комментарии"}
       </button>}

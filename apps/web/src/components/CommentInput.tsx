@@ -49,7 +49,7 @@ export default forwardRef<HTMLTextAreaElement, { value: string; onChange: (value
           <textarea
             ref={field}
             aria-label={label}
-            placeholder="Коментарий..."
+            placeholder={replying ? "Ответ…" : "Комментарий…"}
             value={value}
             onChange={(event) => onChange(event.target.value)}
             maxLength={COMMENT_MAX_LENGTH}

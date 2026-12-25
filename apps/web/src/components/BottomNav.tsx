@@ -1,5 +1,5 @@
 import NavigationIcon from "./NavigationIcon";
-import { NavLink } from "react-router-dom";
+import { NavLink, useLocation } from "react-router-dom";
 import { prefetchRoute } from "../lib/prefetch";
 import { useAuth } from "../store/auth";
 import { useUnreadCount } from "../hooks/useSocial";
@@ -7,7 +7,6 @@ import { useUnreadMessages } from "../hooks/useMessages";
 import { adminNavigation, inStaffArea, navigationFor } from "../lib/navigation";
 import { type IconName } from "./Icon";
 import { useQueryClient } from "@tanstack/react-query";
-import { useLocation } from "react-router-dom";
 import type { Ref } from "react";
 import { openFeed } from "../lib/feedNavigation";
 
