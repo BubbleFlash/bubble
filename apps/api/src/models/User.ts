@@ -3,6 +3,11 @@ import { moderationFields } from "./moderationFields.js";
 import { Schema, model } from "mongoose";
 import type { InferSchemaType } from "mongoose";
 
+const badgeSchema = new Schema({
+  id: { type: String, required: true },
+  caption: { type: String, required: true },
+}, { _id: false });
+
 const userSchema = new Schema(
   {
     username: { type: String, required: true, trim: true, minlength: 3, maxlength: 24 },
@@ -11,6 +16,9 @@ const userSchema = new Schema(
     passwordHash: { type: String, required: true, select: false },
     displayName: { type: String, trim: true, maxlength: DISPLAY_NAME_MAX_LENGTH },
     bio: { type: String, default: "", maxlength: 160 },
+    badges: { type: [badgeSchema], default: undefined, select: false },
+    hiddenBadgeIds: { type: [String], default: undefined, select: false },
+    nicknameBadge: { type: badgeSchema, default: undefined },
     pinnedPost: { type: Schema.Types.ObjectId, ref: "Post" },
     mutedUsers: { type: [Schema.Types.ObjectId], default: undefined },
     mutedCommunities: { type: [Schema.Types.ObjectId], default: undefined },
@@ -92,6 +100,7 @@ const registrationUsernameIndexOptions = {
 };
 
 // The partial index can be built even when older accounts already share a username.
+userSchema.index({ "badges.id": 1 }, { sparse: true });
 userSchema.index(registrationUsernameIndex, registrationUsernameIndexOptions);
 userSchema.index({ username: 1 }, { unique: true, collation: usernameCollation });
 userSchema.index({ "pendingEmail.tokenHash": 1 }, { unique: true, sparse: true });

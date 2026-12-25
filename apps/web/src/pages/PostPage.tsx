@@ -1,4 +1,5 @@
 import PollCard from "../components/PollCard";
+import BadgeIcon from "../components/BadgeIcon";
 import { useContext } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { PostListSkeleton } from "../components/Skeleton";
@@ -20,13 +21,13 @@ function GuestPost({ id }: { id: string }) {
   const post = useQuery({ queryKey: ["public", "post", id], queryFn: () => api<PostDTO>(`/public/posts/${id}`) });
   return <><Link to="/explore" className="muted">← Вернуться к обзору</Link>
     {post.isLoading && <PostListSkeleton count={1} />}{post.isError && <p className="error center">Запись не найдена.</p>}
-    {post.data && <article className="card post"><strong className={post.data.community ? "community-name" : undefined}>{post.data.community?.name ?? displayNameOf(post.data.author)}</strong>
+    {post.data && <article className="card post"><strong className={post.data.community ? "community-name" : undefined}>{post.data.community?.name ?? displayNameOf(post.data.author)}{!post.data.community && <BadgeIcon badge={post.data.author.nicknameBadge} />}</strong>
       {post.data.content && <PostText text={post.data.content} expandable={false} />}
       <PostImages images={post.data.imageUrls?.length ? post.data.imageUrls : post.data.imageUrl ? [post.data.imageUrl] : []} adult={post.data.adult} dimensions={post.data.imageDimensions} alt="Изображение записи" />
       {post.data.musicAttachments.map((track) => <p key={track.id}>{track.unavailable ? "Трек недоступен" : `${track.artist} — ${track.title}`}</p>)}
       {post.data.poll && <PollCard poll={post.data.poll} target={{ kind: "post", id }} disabled />}
       {post.data.repost && <RepostCard preview={post.data.repost} source={`public:${id}`} guest />}
-      {post.data.community && post.data.author.id && <p className="muted">{displayNameOf(post.data.author)}</p>}
+      {post.data.community && post.data.author.id && <p className="muted">{displayNameOf(post.data.author)}<BadgeIcon badge={post.data.author.nicknameBadge} /></p>}
     </article>}
   </>;
 }

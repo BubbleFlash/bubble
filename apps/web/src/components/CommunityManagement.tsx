@@ -1,3 +1,4 @@
+import BadgeIcon from "./BadgeIcon";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
@@ -272,7 +273,7 @@ function MemberList({ community, scope, onTransferred, onBan }:  {
             <div className="community-management__identity">
               <Avatar username={member.username} displayName={member.displayName ?? undefined} url={member.avatarUrl} size={36} trackOnline />
               <span>
-                <Link to={`/u/${member.username}`}>{displayNameOf(member)}</Link>
+                <Link to={`/u/${member.username}`}>{displayNameOf(member)}<BadgeIcon badge={member.nicknameBadge} /></Link>
                 <small className="muted">@{member.username} · {COMMUNITY_ROLES[member.role]}</small>
                 {member.note && <small>{member.note}</small>}
               </span>

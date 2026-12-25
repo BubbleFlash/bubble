@@ -842,16 +842,18 @@ integration("reposts on isolated MongoDB", () => {
   it("applies community limits to create and edit without changing the personal limit", async () => {
     const community = "limitscheck";
     await Community.create({ name: "Лимит публикаций", slug: community, creator: ids.get("alice") });
-    const id = await newPost("alice", "Старая запись", { community });
-    for (const length of [1999, 2000, 2001]) {
-      const content = "a".repeat(length);
-      const create = await api.post("/api/posts").set(auth("alice")).send({ content, community });
-      const edit = await api.patch(`/api/posts/${id}`).set(auth("alice")).send({ content });
-      expect(create.status).toBe(length > 2000 ? 400 : 201);
-      expect(edit.status).toBe(length > 2000 ? 400 : 200);
+    for (const { options, limit } of [
+      { options: { community }, limit: 20_000 },
+      { options: {}, limit: 10_000 },
+    ]) {
+      const id = await newPost("alice", "Старая запись", options);
+      for (const length of [limit - 1, limit, limit + 1]) {
+        const content = "я".repeat(length);
+        const create = await api.post("/api/posts").set(auth("alice")).send({ content, ...options });
+        const edit = await api.patch(`/api/posts/${id}`).set(auth("alice")).send({ content });
+        expect(create.status).toBe(length > limit ? 400 : 201);
+        expect(edit.status).toBe(length > limit ? 400 : 200);
+      }
     }
-    await newPost("alice", "a".repeat(500));
-    expect((await api.post("/api/posts").set(auth("alice")).send({ content: "a".repeat(2000) })).status).toBe(201);
-    expect((await api.post("/api/posts").set(auth("alice")).send({ content: "a".repeat(2001) })).status).toBe(400);
   });
 });

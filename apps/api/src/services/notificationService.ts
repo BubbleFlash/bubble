@@ -23,6 +23,7 @@ interface NotifyInput {
   comment?: Types.ObjectId | string;
   postComment?: boolean;
   repostedComment?: boolean;
+  friendRequestAccepted?: boolean;
 }
 
 export async function getNotificationPreferences(userId: Types.ObjectId | string) {
@@ -46,10 +47,13 @@ export async function getNotificationPreferences(userId: Types.ObjectId | string
  * Likes and follows are upserted so repeated like/unlike or follow/unfollow does not
  * spam the recipient; each comment and repost creates its own notification.
  */
-export async function notify({ user, actor, type, post, comment, postComment, repostedComment }: NotifyInput): Promise<void> {
+export async function notify({ user, actor, type, post, comment, postComment, repostedComment, friendRequestAccepted }: NotifyInput): Promise<void> {
   if (user.toString() === actor) return;
   try {
-    const key = { user, actor, type, post: post ?? null, comment: comment ?? null };
+    const key = {
+      user, actor, type, post: post ?? null, comment: comment ?? null,
+      ...(type === "follow" && { friendRequestAccepted: friendRequestAccepted ? true : { $ne: true } }),
+    };
     const saved = type === "comment" || type === "repost"
       ? await Notification.create({ ...key, postComment: Boolean(postComment), repostedComment, read: false })
       : await Notification.findOneAndUpdate(
@@ -63,7 +67,7 @@ export async function notify({ user, actor, type, post, comment, postComment, re
       await emitToUsers([user], "notification:new");
       return;
     }
-    const actorUser = await User.findById(actor).select("username displayName avatarUrl avatarFrame").lean();
+    const actorUser = await User.findById(actor).select("username displayName avatarUrl avatarFrame nicknameBadge").lean();
     const event: NotificationNewEvent = saved && actorUser
       ? {
           notification: toNotificationDTO({ ...saved.toObject(), post: saved.post ?? null, actor: actorUser }),
@@ -77,7 +81,7 @@ export async function notify({ user, actor, type, post, comment, postComment, re
         like: comment ? "liked your comment" : "liked your post",
         comment: comment && !postComment ? "replied to your comment" : "commented on your post",
         repost: comment || repostedComment ? "shared your comment" : "shared your post",
-        follow: "wants to add you as a friend",
+        follow: friendRequestAccepted ? "accepted your friend request" : "wants to add you as a friend",
       }[type];
       await pushToUser(user.toString(), "social", {
         title: "Commune",

@@ -338,6 +338,7 @@ export async function api<T>(
       "This post changed. Refresh and try again.": "Запись изменилась. Обновите страницу и попробуйте ещё раз.",
       "Join this community to post in it": "Вступите в группу, чтобы публиковать записи.",
       "You can only delete your own posts": "Вы можете удалять только свои записи.",
+      "You can only delete your own wallpaper within five minutes of publishing": "Удалить можно только свой фон в течение пяти минут после загрузки.",
       "Not found": "Запрошенные данные не найдены.",
       "Invalid JSON": "Не удалось обработать запрос.",
       "Invalid request": "Не удалось обработать запрос.",

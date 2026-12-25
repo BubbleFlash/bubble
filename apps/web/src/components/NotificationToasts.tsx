@@ -1,3 +1,4 @@
+import BadgeIcon from "./BadgeIcon";
 import { Link } from "react-router-dom";
 import { displayNameOf, type NotificationDTO, type SiteAppearance } from "@commune/shared";
 import { useReadNotifications } from "../hooks/useSocial";
@@ -21,7 +22,7 @@ export default function NotificationToasts({ items, dismiss, appearance }: {
             if (isNotificationNavigation(event) && !item.read) markRead([{ id: item.id, createdAt: item.createdAt }]);
             dismiss(version);
           }}>
-            <strong>{displayNameOf(item.actor)}</strong> {notificationText(item)}
+            <strong>{displayNameOf(item.actor)}<BadgeIcon badge={item.actor.nicknameBadge} /></strong> {notificationText(item)}
           </Link>
         );
       })}

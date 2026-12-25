@@ -1,3 +1,6 @@
+import BadgeIcon from "../components/BadgeIcon";
+import type { BadgeSettings } from "@commune/shared";
+import { BadgeEditor, ProfileBadges } from "../components/ProfileBadges";
 import { DISPLAY_NAME_MAX_LENGTH, displayNameOf } from "@commune/shared";
 import { useEffect, useRef, useState } from "react";
 import { ProfileSkeleton } from "../components/Skeleton";
@@ -32,13 +35,14 @@ export default function ProfilePage() {
   const unban = useUnbanUser(username);
   const [editing, setEditing] = useState(false);
   const [displayName, setDisplayName] = useState("");
+  const [badgeSettings, setBadgeSettings] = useState<BadgeSettings>();
   const [bio, setBio] = useState("");
   const [photoError, setPhotoError] = useState<string | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   useEffect(() => { if (editing) nameRef.current?.focus(); }, [editing]);
   const fileRef = useRef<HTMLInputElement>(null);
 
-  useEffect(() => setEditing(false), [username]);
+  useEffect(() => setEditing(false), [username, me?.id]);
   const nickname = profile.data && displayNameOf(profile.data);
   useEffect(() => {
     document.title = `${nickname ?? "Профиль"} · Bubble`;
@@ -49,6 +53,7 @@ export default function ProfilePage() {
 
   const p = profile.data;
   const isMe = me?.id === p.id;
+  const hiddenBadges = new Set(p.hiddenBadgeIds);
   const friendship: { icon: "person_remove" | "close" | "how_to_reg" | "person_add"; label: string } = p.followedByMe
     ? p.followsMe
       ? { icon: "person_remove", label: "Удалить из друзей" }
@@ -72,6 +77,7 @@ export default function ProfilePage() {
 
   const startEditing = () => {
     update.reset();
+    setBadgeSettings(p.badges?.length ? { hidden: p.hiddenBadgeIds ?? [], nickname: p.nicknameBadge?.id ?? null } : undefined);
     setDisplayName(displayNameOf(p));
     setBio(p.bio);
     setEditing(true);
@@ -79,7 +85,7 @@ export default function ProfilePage() {
 
   const save = (e: FormEvent) => {
     e.preventDefault();
-    update.mutate({ bio, displayName }, { onSuccess: () => setEditing(false) });
+    update.mutate({ bio, displayName, badgeSettings }, { onSuccess: () => setEditing(false) });
   };
 
   const pickPhoto = (e: ChangeEvent<HTMLInputElement>) => {
@@ -112,12 +118,13 @@ export default function ProfilePage() {
                   <input ref={nameRef} aria-label="Отображаемый ник" form="profile-edit" value={displayName}
                     maxLength={DISPLAY_NAME_MAX_LENGTH} required
                     onChange={(event) => setDisplayName(event.target.value)} />
-                ) : <h1 className="profile-name">{displayNameOf(p)}</h1>}
+                ) : <h1 className="profile-name"><span>{displayNameOf(p)}</span><BadgeIcon badge={p.nicknameBadge} /></h1>}
                 <PlusBadge plus={p.plus} />
               </div>
               <span className="profile-username muted">@{p.username}</span>
               <p className="muted">Дата регистрации: {new Date(p.createdAt).toLocaleDateString("ru-RU")}</p>
             </div>
+            {!editing && p.badges?.length ? <ProfileBadges badges={p.badges.filter(b => !hiddenBadges.has(b.id))} /> : null}
           </div>
           {isMe ? (
             !editing && (
@@ -165,6 +172,7 @@ export default function ProfilePage() {
 
         {isMe && editing ? (
           <form id="profile-edit" onSubmit={save} className="profile-edit">
+            {p.badges?.length && badgeSettings ? <BadgeEditor badges={p.badges} value={badgeSettings} onChange={setBadgeSettings} /> : null}
             <textarea
               value={bio}
               onChange={(e) => setBio(e.target.value)}

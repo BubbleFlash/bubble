@@ -178,6 +178,25 @@ describe("message routes", () => {
     expect((await request(app).get("/api/messages/not-an-id").set(auth)).status).toBe(404);
   });
 
+  it("validates mute settings and changes only the authenticated participant's deadline", async () => {
+    const convoId = oid();
+    const url = `/api/messages/${convoId}/mute`;
+    const find = vi.spyOn(Conversation, "findById").mockImplementation((() =>
+      leanOf({ _id: convoId, participants: [ME, OTHER], lastMessageAt: new Date() })) as never);
+    const update = vi.spyOn(Conversation, "updateOne").mockResolvedValue({} as never);
+    expect((await request(app).patch(url).set(auth).send({ mutedUntil: "invalid" })).status).toBe(400);
+    expect((await request(app).patch(url).set(auth).send({})).status).toBe(400);
+    expect(find).not.toHaveBeenCalled();
+    const deadline = new Date(Date.now() + 3600000);
+    expect((await request(app).patch(url).set(auth).send({ mutedUntil: deadline.toISOString() })).status).toBe(204);
+    expect(update).toHaveBeenLastCalledWith({ _id: convoId }, { $set: { [`mutedUntil.${ME}`]: deadline } });
+    expect((await request(app).patch(url).set(auth).send({ mutedUntil: null })).status).toBe(204);
+    expect(update).toHaveBeenLastCalledWith({ _id: convoId }, { $set: { [`mutedUntil.${ME}`]: null } });
+    find.mockImplementation((() => leanOf({ _id: convoId, participants: [oid(), OTHER] })) as never);
+    expect((await request(app).patch(url).set(auth).send({ mutedUntil: deadline.toISOString() })).status).toBe(404);
+    expect(update).toHaveBeenCalledTimes(2);
+  });
+
   it("list messages oldest first, with a cursor when there are more", async () => {
     const convoId = oid();
     vi.spyOn(Conversation, "findById").mockImplementation((() =>

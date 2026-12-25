@@ -373,7 +373,17 @@ export function displayNameOf(person: { username: string; displayName?: string |
   return person.displayName || person.username;
 }
 
+export interface ProfileBadge { id: string; caption: string }
+export interface CatalogBadge extends ProfileBadge { deleting?: boolean }
+export const badgeSettingsSchema = z.object({
+  hidden: z.array(objectIdSchema),
+  nickname: objectIdSchema.nullable(),
+});
+export type BadgeSettings = z.infer<typeof badgeSettingsSchema>;
+export const createBadgeSchema = z.object({ caption: z.string().trim().min(1).max(200) });
+
 export const updateProfileSchema = z.object({
+  badgeSettings: badgeSettingsSchema.optional(),
   bio: z.string().trim().max(160).optional(),
   displayName: displayNameSchema.optional(),
   avatarUrl: uploadUrlSchema.nullable().optional(),
@@ -388,6 +398,7 @@ export const paginationSchema = z.object({
 // ---- Wallpaper workshop ----
 
 export const WALLPAPER_NAME_MAX_LENGTH = 80;
+export const WALLPAPER_DELETE_WINDOW_MS = 5 * 60 * 1000;
 export const wallpaperNameSchema = z.string().trim().min(1, "Wallpaper name is required").max(WALLPAPER_NAME_MAX_LENGTH, "Wallpaper name is too long");
 export const unnamedWallpaper = "Без названия";
 export const wallpaperViewSchema = z.enum(["popular", "new", "friends", "favorites"]);
@@ -399,11 +410,13 @@ export const wallpaperQuerySchema = z.object({
 });
 
 export interface WallpaperDTO {
+  canHide?: boolean;
   id: string;
   name: string;
   imageUrl: string;
   author: string;
   mine: boolean;
+  deleteUntil?: number;
   likeCount: number;
   liked: boolean;
   favorite: boolean;
@@ -442,6 +455,12 @@ export const reportQuerySchema = paginationSchema.omit({ feed: true }).extend({
 export const MESSAGE_MAX_LENGTH = 2000;
 export const editMessageSchema = z.object({ text: z.string().trim().max(MESSAGE_MAX_LENGTH) }).strict();
 export const linkPreviewSchema = z.object({ url: z.string().max(2048).url() });
+export const forwardedFromSchema = z.object({
+  userId: objectIdSchema,
+  username: usernameSchema,
+  displayName: z.string().trim().max(DISPLAY_NAME_MAX_LENGTH).optional(),
+}).strict();
+
 export const sendMessageSchema = z.object({
   text: z.string().trim().max(MESSAGE_MAX_LENGTH).default(""),
   musicTrackIds: musicTrackIdsSchema.optional(),
@@ -449,7 +468,13 @@ export const sendMessageSchema = z.object({
   clientMessageId: z.string().uuid().optional(),
   repost: repostSourceSchema.optional(),
   poll: pollInputSchema.optional(),
-}).refine((value) => Boolean(value.text || value.musicTrackIds?.length || value.imageIds?.length || value.repost || value.poll), { message: "Write a message or attach a file", path: ["text"] });
+  replyToId: objectIdSchema.optional(),
+  forwardedFrom: forwardedFromSchema.optional(),
+}).refine((value) => Boolean(value.text || value.musicTrackIds?.length || value.imageIds?.length || value.repost || value.poll), {
+  message: "Write a message or attach a file",
+  path: ["text"],
+});
+export const messageMuteSchema = z.object({ mutedUntil: z.iso.datetime().nullable() }).strict();
 export const messagesQuerySchema = z.object({
   /** Timestamp and message id; legacy ISO-only cursors still work. */
   cursor: z.string().refine((cursor) => {
@@ -474,6 +499,23 @@ export const contactSchema = z.object({
   website: z.string().max(200).optional(),
 });
 
+export type ReplyPreviewDTO =
+  | { id: string; unavailable: true }
+  | {
+      id: string;
+      unavailable: false;
+      senderId: string;
+      senderName: string;
+      text: string;
+      hasAttachments?: boolean;
+    };
+
+export interface ForwardedFromDTO {
+  userId: string;
+  username: string;
+  displayName?: string;
+}
+
 export interface MessageDTO {
   id: string;
   conversationId: string;
@@ -484,6 +526,8 @@ export interface MessageDTO {
   poll?: PollDTO;
   hasRepost?: boolean;
   repost?: RepostPreviewDTO;
+  replyTo?: ReplyPreviewDTO;
+  forwardedFrom?: ForwardedFromDTO;
   clientMessageId?: string;
   createdAt: string;
   editedAt?: string;
@@ -498,6 +542,7 @@ export interface ConversationDTO {
   unread: number;
   /** True when the other person has read everything and your message is the latest one. */
   seenByOther: boolean;
+  mutedUntil: string | null;
 }
 
 export interface MessagePage {
@@ -539,6 +584,11 @@ export function canAccessModeration(role: Role | undefined) {
   return role === "juniorModerator" || role === "moderator" || role === "admin";
 }
 
+export function wallpaperHideAuthorRoles(role: Role | undefined): Role[] {
+  if (!role || !canAccessModeration(role)) return [];
+  return SITE_ROLES.slice(0, SITE_ROLES.indexOf(role) + 1);
+}
+
 export const SITE_TEAM_DEFAULT_TITLES = {
   founders: "Основатель проекта",
   developers: "Разработчики",
@@ -573,6 +623,7 @@ export type SiteTeamSettingsDTO = SiteTeamLayout & Record<SiteTeamManualGroup, s
   participants?: SiteTeamEditorParticipant[];
 };
 type SiteTeamMember = {
+  nicknameBadge?: ProfileBadge;
   id?: string;
   username: string;
   displayName: string;
@@ -589,6 +640,7 @@ export type PublicSiteTeamDTO = SiteTeamLayout & {
 };
 
 export interface PublicUser {
+  nicknameBadge?: ProfileBadge;
   id: string;
   username: string;
   displayName?: string;
@@ -610,6 +662,7 @@ export interface AccountUser extends PublicUser {
 }
 
 export interface AuthorDTO {
+  nicknameBadge?: ProfileBadge;
   online?: boolean;
   id: string;
   username: string;
@@ -625,6 +678,7 @@ export interface PostDTO {
   interactionDenied?: InteractionDenial;
   pinned?: boolean;
   canPin?: boolean;
+  canHideForReview?: boolean;
   content: string;
   hideAuthor?: boolean;
   adult?: boolean;
@@ -680,6 +734,7 @@ export type MusicAttachmentDTO =
   | { id: string; unavailable: true };
 
 export interface UserSummaryDTO {
+  nicknameBadge?: ProfileBadge;
   id: string;
   online?: boolean;
   username: string;
@@ -748,6 +803,7 @@ export interface CommunityDTO {
 }
 
 export interface CommunityMemberDTO {
+  nicknameBadge?: ProfileBadge;
   id: string;
   username: string;
   displayName?: string | null;
@@ -777,6 +833,7 @@ export interface EarningsDTO {
 }
 
 export interface CommentDTO {
+  canHideForReview?: boolean;
   id: string;
   postId: string;
   parentId: string | null;
@@ -807,6 +864,8 @@ export interface Page<T> {
 export interface ProfileDTO extends PublicUser {
   blockedByMe?: boolean;
   interactionDenied?: InteractionDenial;
+  badges?: ProfileBadge[];
+  hiddenBadgeIds?: string[];
   profileAppearance?: Partial<SiteAppearance>;
   online?: boolean;
   followerCount: number;
@@ -851,11 +910,12 @@ export type ReadNotificationsInput = z.infer<typeof readNotificationsSchema>;
 export interface NotificationDTO {
   id: string;
   type: NotificationType;
-  actor: Pick<PublicUser, "id" | "username" | "displayName"> & { avatarUrl?: string | null; avatarFrame?: AvatarFrame };
+  actor: Pick<PublicUser, "nicknameBadge" | "id" | "username" | "displayName"> & { avatarUrl?: string | null; avatarFrame?: AvatarFrame };
   postId: string | null;
   commentId?: string;
   postComment?: boolean;
   repostedComment?: boolean;
+  friendRequestAccepted?: boolean;
   read: boolean;
   createdAt: string;
 }
@@ -979,14 +1039,14 @@ export const completeUploadSchema = z.object({
 export type UploadTicket =
   | { mode: "server" }
   | {
-      mode: "direct";
-      uploadUrl: string;
-      apiKey: string;
-      timestamp: string;
-      publicId: string;
-      allowedFormats: string;
-      signature: string;
-    };
+    mode: "direct";
+    uploadUrl: string;
+    apiKey: string;
+    timestamp: string;
+    publicId: string;
+    allowedFormats: string;
+    signature: string;
+  };
 
 export interface ReportDTO {
   id: string;
@@ -1048,6 +1108,8 @@ export type PushedEvent = "message:new" | "message:read" | "message:changed" | "
 
 export interface MessageNewEvent {
   message: MessageDTO;
+  /** Applies only to this recipient. Message delivery and unread counts remain active. */
+  muted?: boolean;
 }
 export interface MessageReadEvent {
   conversationId: string;

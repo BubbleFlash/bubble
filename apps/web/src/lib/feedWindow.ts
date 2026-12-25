@@ -2,7 +2,7 @@ import type { CommentDTO, MusicTrackDTO, PostDTO, RepostPreviewDTO } from "@comm
 import type { ImageDraftStore } from "../hooks/useImageDraft";
 import type { FeedType } from "../hooks/usePosts";
 import { createContext } from "react";
-import { galleryRatio, isGalleryCarousel } from "./galleryGeometry";
+import { galleryRatio, GALLERY_GAP, isGalleryCarousel, landscapeGridRows, landscapeRatios, landscapeStackedColumn } from "./galleryGeometry";
 import { firstLink, youtubeId } from "./linkContent";
 
 export type FeedCardState = {
@@ -14,6 +14,7 @@ export type FeedCardState = {
   images?: ImageDraftStore;
   expanded?: boolean;
   slideUrl?: string;
+  galleryRatios?: Record<string, number>;
   revealed?: boolean;
   editor?: FeedEditorDraft;
 };
@@ -81,10 +82,23 @@ function previewHeight(text: string, width: number) {
   return 16 + (youtubeId(href) ? Math.max(202, Math.min(560, width) * 9 / 16) : 110);
 }
 
-function photoHeight(pictures: string[], width: number, dimensions: PostDTO["imageDimensions"], mobile: boolean, mobileCarouselFrom?: number) {
+function photoHeight(pictures: string[], width: number, dimensions: PostDTO["imageDimensions"], mobile: boolean, mobileCarouselFrom?: number, measured?: Record<string, number>) {
   if (!pictures.length) return 0;
-  if (pictures.length === 1 || isGalleryCarousel(pictures.length, mobile, mobileCarouselFrom))
-    return Math.min(540, width / galleryRatio(pictures[0]!, dimensions)) + 10;
+  if (pictures.length === 1) return Math.min(540, width / galleryRatio(pictures[0]!, dimensions)) + 10;
+  const carousel = isGalleryCarousel(pictures.length, mobile, mobileCarouselFrom);
+  const landscape = landscapeRatios(pictures, dimensions, carousel ? undefined : measured);
+  if (carousel)
+    return Math.min(540, width / (landscape ? Math.max(...landscape) : galleryRatio(pictures[0]!, dimensions))) + 10;
+  if (landscape) {
+    if (landscape.length === 3) {
+      const { share, inset } = landscapeStackedColumn(landscape);
+      const sideWidth = Math.max(1, (width - inset) * share);
+      return Math.max((width - GALLERY_GAP - sideWidth) / landscape[0]!, sideWidth / landscape[1]! + sideWidth / landscape[2]! + GALLERY_GAP) + 10;
+    }
+    const rows = landscapeGridRows(landscape);
+    return rows.reduce((height, row) => height +
+      Math.max(0, width - GALLERY_GAP * (row.length - 1)) / row.reduce((sum, ratio) => sum + ratio, 0), 0) + GALLERY_GAP * (rows.length - 1) + 10;
+  }
   return Math.ceil(pictures.length / 2) * 184 + 6;
 }
 
@@ -98,7 +112,7 @@ function repostHeight(repost: RepostPreviewDTO | undefined, width: number, mobil
     (repost.kind === "post" ? repostHeight(repost.repost, previewWidth, mobile) : 0);
 }
 
-function estimate(post: PostDTO, width: number, mobile: boolean) {
+function estimate(post: PostDTO, width: number, mobile: boolean, state?: FeedCardState) {
   const lines = (post.content ?? "")
     .split("\n")
     .reduce(
@@ -110,7 +124,7 @@ function estimate(post: PostDTO, width: number, mobile: boolean) {
   return (
     104 +
     Math.min(10, lines) * 20 +
-    photoHeight(pictures, imageWidth, post.imageDimensions, mobile) +
+    photoHeight(pictures, imageWidth, post.imageDimensions, mobile, undefined, state?.galleryRatios) +
     previewHeight(post.content, imageWidth) +
     repostHeight(post.repost, imageWidth, mobile) +
     (post.musicAttachments?.length ?? 0) * 55
@@ -132,8 +146,9 @@ export class FeedGeometry {
     posts.forEach((post, index) => {
       this.indices.set(post.id, index);
       const cached = measurement.heights.get(post.id);
-      this.heights[index] = cached?.key === feedHeightKey(post, cards.get(post.id))
-        ? cached.height : estimate(post, measurement.width || 500, mobile);
+      const state = cards.get(post.id);
+      this.heights[index] = cached?.key === feedHeightKey(post, state)
+        ? cached.height : estimate(post, measurement.width || 500, mobile, state);
       const node = index + 1;
       this.sums[node] = this.sums[node]! + this.heights[index]!;
       const parent = node + (node & -node);

@@ -80,7 +80,7 @@ async function loadTeam() {
       { role: { $in: Object.keys(automaticGroups) }, deletionExpiresAt: null, anonymizedAt: null },
       { _id: { $in: ids } },
     ],
-  }).select("username displayName avatarUrl avatarFrame plusUntil role banned accountRestriction deletionExpiresAt anonymizedAt")
+  }).select("username displayName avatarUrl avatarFrame nicknameBadge plusUntil role banned accountRestriction deletionExpiresAt anonymizedAt")
     .sort({ username: 1, _id: 1 }).lean();
   const byId = new Map(users.map((user) => [String(user._id), user]));
   const roster = new Map<string, RosterRow>();
@@ -149,6 +149,7 @@ export async function team(_req: Request, res: Response<PublicSiteTeamDTO>) {
       displayName: participant.displayName,
       avatarUrl: user.avatarUrl ?? null,
       avatarFrame: user.avatarFrame,
+      nicknameBadge: user.nicknameBadge ?? undefined,
       role: user.role,
       plus: isPlusActive(user.plusUntil),
       additionalRoles: [...additionalRoles],

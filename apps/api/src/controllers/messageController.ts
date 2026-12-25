@@ -1,7 +1,7 @@
 import { accountRestriction } from "../services/restrictions.js";
 import type { Request, Response } from "express";
 import mongoose from "mongoose";
-import type { AvatarFrame, ConversationDTO, MessageDTO, MessagePage, PollDTO, PollVotersQuery, RepostSource, SendMessageInput } from "@commune/shared";
+import type { AvatarFrame, ConversationDTO, ForwardedFromDTO, MessageDTO, MessagePage, PollDTO, PollVotersQuery, ReplyPreviewDTO, RepostSource, SendMessageInput } from "@commune/shared";
 import { Conversation } from "../models/Conversation.js";
 import { Message } from "../models/Message.js";
 import { MessageImage } from "../models/MessageImage.js";
@@ -24,7 +24,7 @@ import { env } from "../config/env.js";
 import { allowAccountAction } from "../middleware/rateLimit.js";
 
 const PREVIEW_LENGTH = 120;
-const USER_FIELDS = "username displayName bio avatarUrl avatarFrame plusUntil banned accountRestriction deletionExpiresAt anonymizedAt";
+const USER_FIELDS = "username displayName bio avatarUrl avatarFrame nicknameBadge plusUntil banned accountRestriction deletionExpiresAt anonymizedAt";
 
 interface LeanUser {
   _id: unknown;
@@ -32,6 +32,7 @@ interface LeanUser {
   displayName?: string | null;
   bio?: string;
   avatarUrl?: string | null;
+  nicknameBadge?: import("@commune/shared").ProfileBadge | null;
   avatarFrame?: AvatarFrame | null;
   plusUntil?: Date | null;
 }
@@ -40,6 +41,7 @@ interface LeanConversation {
   participants: unknown[];
   lastMessageAt: Date;
   unread?: Record<string, number> | null;
+  mutedUntil?: Record<string, Date> | null;
 }
 interface LeanMessage {
   _id: unknown;
@@ -51,6 +53,8 @@ interface LeanMessage {
   imageIds?: unknown[];
   poll?: import("../services/polls.js").StoredPoll;
   repost?: { post: mongoose.Types.ObjectId; comment?: mongoose.Types.ObjectId };
+  replyTo?: mongoose.Types.ObjectId | unknown;
+  forwardedFrom?: ForwardedFromDTO;
   createdAt: Date;
   editedAt?: Date;
 }
@@ -63,7 +67,63 @@ function messageText(message: { text: string; imageIds?: unknown[]; repost?: unk
   return message.text || (message.poll ? `Опрос: ${message.poll.question}` : message.repost ? "Репост" : message.imageIds?.length ? "Фото" : "Музыка");
 }
 
-function toMessageDTO(m: LeanMessage, musicAttachments: MessageDTO["musicAttachments"] = [], repost?: MessageDTO["repost"], poll?: PollDTO): MessageDTO {
+async function presentReplies(rows: LeanMessage[]) {
+  const replyIds = Array.from(
+    new Set(
+      rows
+        .map((row) => (row.replyTo ? str(row.replyTo) : ""))
+        .filter((id): id is string => Boolean(id) && mongoose.isValidObjectId(id)),
+    ),
+  );
+  const result = new Map<string, ReplyPreviewDTO>();
+  if (!replyIds.length) return result;
+
+  const originals = (await Message.find({ _id: { $in: replyIds } })
+    .select("_id sender text imageIds musicTrackIds repost poll.question")
+    .lean()) as unknown as Array<{
+    _id: unknown;
+    sender: unknown;
+    text: string;
+    imageIds?: unknown[];
+    musicTrackIds?: unknown[];
+    repost?: unknown;
+    poll?: { question: string };
+  }>;
+
+  const byId = new Map(originals.map((orig) => [str(orig._id), orig]));
+  const senderIds = Array.from(new Set(originals.map((orig) => str(orig.sender))));
+  const users = (await User.find({ _id: { $in: senderIds } })
+    .select("username displayName")
+    .lean()) as unknown as Array<{ _id: unknown; username: string; displayName?: string | null }>;
+  const senderNames = new Map(users.map((u) => [str(u._id), u.displayName || u.username]));
+
+  for (const id of replyIds) {
+    const orig = byId.get(id);
+    if (!orig) {
+      result.set(id, { id, unavailable: true });
+      continue;
+    }
+    const senderId = str(orig.sender);
+    result.set(id, {
+      id,
+      unavailable: false,
+      senderId,
+      senderName: senderNames.get(senderId) ?? "Пользователь",
+      text: orig.text || (orig.poll ? `Опрос: ${orig.poll.question}` : ""),
+      hasAttachments: Boolean(orig.imageIds?.length || orig.musicTrackIds?.length || orig.repost || orig.poll),
+    });
+  }
+
+  return result;
+}
+
+function toMessageDTO(
+  m: LeanMessage,
+  musicAttachments: MessageDTO["musicAttachments"] = [],
+  repost?: MessageDTO["repost"],
+  replyTo?: MessageDTO["replyTo"],
+  poll?: PollDTO,
+): MessageDTO {
   return {
     id: str(m._id),
     conversationId: str(m.conversation),
@@ -73,6 +133,8 @@ function toMessageDTO(m: LeanMessage, musicAttachments: MessageDTO["musicAttachm
     imageIds: (m.imageIds ?? []).map(str),
     ...(m.poll ? { poll: poll ?? initialPoll(m.poll) } : {}),
     ...(m.repost ? { hasRepost: true, repost } : {}),
+    ...(replyTo ? { replyTo } : {}),
+    ...(m.forwardedFrom ? { forwardedFrom: m.forwardedFrom } : {}),
     ...(m.clientMessageId ? { clientMessageId: m.clientMessageId } : {}),
     createdAt: m.createdAt.toISOString(),
     ...(m.editedAt ? { editedAt: m.editedAt.toISOString() } : {}),
@@ -85,21 +147,23 @@ function toConversationDTO(c: LeanConversation, me: string, other: LeanUser, las
   const otherUnread = Number(counts[str(other._id)] ?? 0);
   return {
     id: str(c._id),
+    mutedUntil: c.mutedUntil?.[me] ? c.mutedUntil[me].toISOString() : null,
     other: {
       id: str(other._id),
       username: other.username,
       displayName: other.displayName ?? undefined,
       bio: other.bio ?? "",
       avatarUrl: other.avatarUrl ?? null,
+      nicknameBadge: other.nicknameBadge ?? undefined,
       avatarFrame: other.avatarFrame ?? undefined,
       plus: isPlusActive(other.plusUntil),
     },
     lastMessage: last
       ? {
-          text: messageText(last).slice(0, PREVIEW_LENGTH),
-          senderId: str(last.sender),
-          createdAt: last.createdAt.toISOString(),
-        }
+        text: messageText(last).slice(0, PREVIEW_LENGTH),
+        senderId: str(last.sender),
+        createdAt: last.createdAt.toISOString(),
+      }
       : null,
     lastMessageAt: (last?.createdAt ?? c.lastMessageAt).toISOString(),
     unread,
@@ -122,6 +186,9 @@ async function loadConversation(id: string | undefined, me: string) {
 /** Push notification for the recipient when they are not looking at the site. Never throws. */
 async function notifyByPush(convoId: string, me: string, otherId: string, text: string) {
   if (!pushConfigured()) return;
+  const convoDoc = await Conversation.findById(convoId).select("mutedUntil").lean();
+  const mutedUntil = convoDoc?.mutedUntil?.[otherId];
+  if (mutedUntil && new Date(mutedUntil) > new Date()) return;
   const sender = (await User.findById(me).select("username displayName").lean()) as {
     username?: string;
     displayName?: string;
@@ -134,11 +201,30 @@ async function notifyByPush(convoId: string, me: string, otherId: string, text: 
   });
 }
 
-async function saveMessage(convoId: string, me: string, otherId: string, input: SendMessageInput, poll: ReturnType<typeof newPoll>, source?: ValidatedRepostSource) {
-  const { text, musicTrackIds = [], clientMessageId, imageIds = [], repost } = input;
+async function saveMessage(convoId: string, me: string, otherId: string, input: SendMessageInput, poll: ReturnType<typeof newPoll>, source?: ValidatedRepostSource, recipientMutedUntil?: Date | null) {
+  const { text, musicTrackIds = [], clientMessageId, imageIds = [], repost, replyToId, forwardedFrom } = input;
+  let validReplyToId: mongoose.Types.ObjectId | undefined;
+  if (replyToId) {
+    const targetReply = await Message.findOne({ _id: replyToId, conversation: convoId }).select("_id").lean();
+    if (!targetReply) throw badRequest("Reply target not found in this conversation");
+    validReplyToId = targetReply._id as mongoose.Types.ObjectId;
+  }
+
   const post = source?.post;
   const repostAncestors = post ? [...(post.repostAncestors ?? []), post._id] : undefined;
-  const message = await Message.create({ conversation: convoId, sender: me, text, musicTrackIds, clientMessageId, imageIds, repost, repostAncestors, poll });
+  const message = await Message.create({
+    conversation: convoId,
+    sender: me,
+    text,
+    musicTrackIds,
+    clientMessageId,
+    imageIds,
+    repost,
+    repostAncestors,
+    poll,
+    ...(validReplyToId ? { replyTo: validReplyToId } : {}),
+    ...(forwardedFrom ? { forwardedFrom } : {}),
+  });
   const summary = messageText({ text, repost, imageIds, poll });
   await Conversation.updateOne(
     { _id: convoId },
@@ -148,19 +234,25 @@ async function saveMessage(convoId: string, me: string, otherId: string, input: 
     },
   );
   const row = message.toObject() as unknown as LeanMessage;
-  const music = await loadPostMusic([row]);
-  // Live events carry no repost preview. Each participant fetches their own accessible version.
-  const dto = toMessageDTO(row, music.get(str(row._id)) ?? []);
-  const senderDto = row.poll ? { ...dto, poll: await pollResult("message", row, me) } : dto;
-  // A poll author can see results earlier than the recipient, so deliver separate projections.
-  const delivery = row.poll ? Promise.all([
-    emitToUsers([me], "message:new", { message: senderDto }),
-    emitToUsers([otherId], "message:new", { message: dto }),
-  ]) : emitToUsers([me, otherId], "message:new", { message: dto });
-  const [, , [repostPreview]] = await Promise.all([
-    delivery,
-    notifyByPush(convoId, me, otherId, summary),
+  const [music, replyMap, [repostPreview]] = await Promise.all([
+    loadPostMusic([row]),
+    presentReplies([row]),
     presentReposts([row.repost], me),
+  ]);
+  const replyTo = row.replyTo ? replyMap.get(str(row.replyTo)) : undefined;
+  // Live events carry no repost preview. Each participant fetches their own accessible version.
+  const dto = toMessageDTO(row, music.get(str(row._id)) ?? [], undefined, replyTo);
+  const senderDto = row.poll ? { ...dto, poll: await pollResult("message", row, me) } : dto;
+  // Poll results and mute preferences are projected separately for the author and recipient.
+  const muted = Boolean(recipientMutedUntil && new Date(recipientMutedUntil) > new Date());
+  const delivery = row.poll || muted ? Promise.all([
+    emitToUsers([me], "message:new", { message: senderDto }),
+    emitToUsers([otherId], "message:new", { message: dto, ...(muted ? { muted: true } : {}) }),
+  ]) : emitToUsers([me, otherId], "message:new", { message: dto });
+  // Muted conversations still receive live events; only push delivery is suppressed.
+  await Promise.all([
+    delivery,
+    muted ? undefined : notifyByPush(convoId, me, otherId, summary),
     source && notifyRepost(source, me),
   ]);
   return { ...senderDto, ...(repostPreview ? { repost: repostPreview } : {}) };
@@ -195,11 +287,11 @@ export async function listConversations(req: Request, res: Response) {
   const out: ConversationDTO[] = [];
   convos.forEach((c, i) => {
     const other = byId.get(otherIds[i]!);
-      if (other && !accountRestriction(other)) {
-        const conversation = toConversationDTO(c, me, other, c.last[0]);
-        conversation.other.online = online.has(str(other._id));
-        out.push(conversation);
-      }
+    if (other && !accountRestriction(other)) {
+      const conversation = toConversationDTO(c, me, other, c.last[0]);
+      conversation.other.online = online.has(str(other._id));
+      out.push(conversation);
+    }
   });
   out.sort((a, b) => Date.parse(b.lastMessageAt) - Date.parse(a.lastMessageAt));
   res.json(out);
@@ -262,14 +354,15 @@ export async function getMessages(req: Request, res: Response) {
     .lean()) as unknown as LeanUser | null;
   page.reverse(); // oldest first for display
   const denial = await personalBlock(me, otherId);
-  const [music, reposts, polls] = await Promise.all([
+  const [music, reposts, polls, replies] = await Promise.all([
     loadPostMusic(page),
     presentReposts(page.map((row) => row.repost), me),
     presentPolls("message", page, me),
+    presentReplies(page),
   ]);
   if (denial) for (const poll of polls.values()) { poll.canVote = false; poll.canClose = false; }
   const result: MessagePage & { conversation?: ConversationDTO } = {
-    items: page.map((row, index) => toMessageDTO(row, music.get(str(row._id)) ?? [], reposts[index], polls.get(str(row._id)))),
+    items: page.map((row, index) => toMessageDTO(row, music.get(str(row._id)) ?? [], reposts[index], replies.get(str(row.replyTo)), polls.get(str(row._id)))),
     nextCursor,
   };
   if (!cursor && other) {
@@ -385,7 +478,7 @@ export async function send(req: Request, res: Response) {
     if (source) await permitPost(source.post, me);
     const other = await User.findById(otherId).select("banned accountRestriction deletionExpiresAt anonymizedAt").lean();
     if (!other || other.deletionExpiresAt || other.anonymizedAt || accountRestriction(other)) throw forbidden("You can't message this account");
-    res.status(201).json(await saveMessage(str(convo._id), me, otherId, input, newPoll(input.poll), source));
+    res.status(201).json(await saveMessage(str(convo._id), me, otherId, input, newPoll(input.poll), source, convo.mutedUntil?.[otherId]));
   });
 }
 
@@ -410,7 +503,7 @@ export async function start(req: Request, res: Response) {
       { upsert: true, new: true },
     ).lean()) as unknown as LeanConversation;
 
-    const message = await saveMessage(str(convo._id), me, targetId, input, poll, source);
+    const message = await saveMessage(str(convo._id), me, targetId, input, poll, source, convo.mutedUntil?.[targetId]);
     res.status(201).json({ conversationId: str(convo._id), message });
   });
 }
@@ -463,5 +556,21 @@ export async function markRead(req: Request, res: Response) {
   const me = req.userId!;
   const { convo, otherId } = await loadConversation(req.params.id, me);
   await markConversationRead(convo, me, otherId);
+  res.status(204).end();
+}
+export async function setMute(req: Request, res: Response) {
+  const me = req.userId!;
+  const { convo } = await loadConversation(req.params.id, me);
+
+  // Получаем время, до которого нужно отключить (если null - значит включить обратно)
+  const { mutedUntil } = req.body as { mutedUntil: string | null };
+
+  // Обновляем поле в базе данных для текущего пользователя
+  await Conversation.updateOne(
+    { _id: convo._id },
+    { $set: { [`mutedUntil.${me}`]: mutedUntil ? new Date(mutedUntil) : null } }
+  );
+  await emitToUsers([me], "message:changed", { conversationId: str(convo._id) });
+
   res.status(204).end();
 }

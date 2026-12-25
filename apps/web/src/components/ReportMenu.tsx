@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useLocation } from "react-router-dom";
 import type { AvatarFrame, ReportReason } from "@commune/shared";
 import { api } from "../lib/api";
+import { useAuth } from "../store/auth";
 import Avatar from "./Avatar";
 import NavigationIcon from "./NavigationIcon";
 import FeedPinButton from "./FeedPinButton";
@@ -23,6 +24,7 @@ type Report = {
 type Reports = { items: Report[]; nextCursor: string | null };
 
 export default function ReportMenu() {
+  const { user, confirmed } = useAuth();
   const location = useLocation();
   const [openedAt, setOpenedAt] = useState<typeof location | null>(null);
   const open = openedAt === location;
@@ -32,6 +34,13 @@ export default function ReportMenu() {
   const reports = useQuery({
     queryKey: ["moderation", "reports", "all", "open", undefined],
     queryFn: () => api<Reports>("/moderation/reports?kind=all&status=open"),
+    refetchInterval: 30_000,
+    refetchOnWindowFocus: true,
+  });
+  const review = useQuery({
+    queryKey: ["moderation", "review-count", user?.id, user?.role],
+    queryFn: ({ signal }) => api<{ count: number }>("/moderation/review-count", { signal }),
+    enabled: confirmed && (user?.role === "admin" || user?.role === "moderator"),
     refetchInterval: 30_000,
     refetchOnWindowFocus: true,
   });
@@ -56,17 +65,25 @@ export default function ReportMenu() {
     };
   }, [open]);
   const count = reports.data?.items.length ?? 0;
+  const reviewCount = review.data?.count ?? 0;
+  const total = count + reviewCount;
+  const badge = total > 99 ? "99+" : reports.data?.nextCursor ? `${total}+` : total;
+  const description = [count > 0 && `Открытых жалоб: ${reports.data?.nextCursor ? "более 30" : count}`,
+    reviewCount > 0 && `Материалов на проверке: ${reviewCount}`].filter(Boolean).join(". ");
   return <div className="notification-menu" ref={root} onBlur={(event) => {
     if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpenedAt(null);
   }}>
     <button type="button" ref={button} className="icon-btn" aria-label="Жалобы пользователей"
-      aria-description={count ? `Открытых жалоб: ${reports.data?.nextCursor ? "более 30" : count}` : undefined}
+      aria-description={description || undefined}
       aria-expanded={open} aria-controls={open ? id : undefined}
-      onClick={() => { if (open) setOpenedAt(null); else { setOpenedAt(location); void reports.refetch(); } }}>
+      onClick={() => { if (open) setOpenedAt(null); else { setOpenedAt(location); void reports.refetch(); if (confirmed) void review.refetch(); } }}>
       <NavigationIcon name="flag" size={22} />
-      {count > 0 && <span aria-hidden="true" className="badge">{reports.data?.nextCursor ? "30+" : count}</span>}
+      {total > 0 && <span aria-hidden="true" className="badge">{badge}</span>}
     </button>
     {open && <section className="notification-popup" id={id} aria-label="Последние жалобы">
+      {reviewCount > 0 && <Link className="notification-popup-link" to="/moderation?tab=review" onClick={() => setOpenedAt(null)}>
+        Материалы на проверке · {reviewCount}
+      </Link>}
       <div className="notification-filter"><strong>Открытые жалобы</strong></div>
       <div className="notification-list notification-list-compact report-popup-list">
         {reports.isLoading && <p role="status">Загрузка…</p>}

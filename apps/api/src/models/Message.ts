@@ -3,6 +3,14 @@ import { MESSAGE_MAX_LENGTH } from "@commune/shared";
 import { pollSchema } from "./poll.js";
 import { repostSource } from "./repostSource.js";
 
+const forwardedFromSchema = new Schema(
+  {
+    userId: { type: String, required: true },
+    username: { type: String, required: true },
+  },
+  { _id: false },
+);
+
 const messageSchema = new Schema({
   conversation: { type: Schema.Types.ObjectId, ref: "Conversation", required: true },
   sender: { type: Schema.Types.ObjectId, ref: "User", required: true },
@@ -18,6 +26,8 @@ const messageSchema = new Schema({
   poll: { type: pollSchema },
   repost: { type: repostSource },
   repostAncestors: { type: [Schema.Types.ObjectId], default: undefined },
+  replyTo: { type: Schema.Types.ObjectId, ref: "Message" },
+  forwardedFrom: { type: forwardedFromSchema },
   clientMessageId: { type: String },
   createdAt: { type: Date, default: Date.now },
   editedAt: { type: Date },
