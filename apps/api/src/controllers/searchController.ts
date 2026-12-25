@@ -119,6 +119,6 @@ export async function posts(req: Request, res: Response) {
     .lean()) as unknown as PopulatedPost[];
 
   const { items, nextCursor } = paginate(rows, page);
-  const body: Page<PostDTO> = { items: await presentPosts(req.userId!, items), nextCursor };
+  const body: Page<PostDTO> = { items: await presentPosts(req.userId!, items, req.userRole), nextCursor };
   res.json(body);
 }

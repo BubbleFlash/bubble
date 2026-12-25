@@ -167,8 +167,10 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onOpenGam
                 {gamesInDrawer}
                 {user.role === "admin" && item("/admin", "shield", "Админка")}
                 {(user.role === "moderator" || user.role === "juniorModerator") && item("/moderation", "shield", "Модерация")}
-                {item("/about", "info", "О проекте")}
-                {item("/rules", "info", "Правила сообщества")}
+                <div className="drawer-info-links">
+                  {item("/about", "info", "О проекте")}
+                  {item("/rules", "info", "Правила сообщества")}
+                </div>
               </nav>
               {open && <><OnlineCount /><ServerFundraiser /></>}
               {open && <TelegramWidget />}
@@ -181,8 +183,10 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onOpenGam
               <nav className="drawer-links" aria-label="Меню">
                 {navigationFor("guest", "drawer").map((entry) => <span key={entry.id}>{item(entry.to(""), entry.icon, entry.guestLabel ?? entry.label, undefined, entry.end)}</span>)}
                 {gamesInDrawer}
-                {item("/about", "info", "О проекте")}
-                {item("/rules", "info", "Правила сообщества")}
+                <div className="drawer-info-links">
+                  {item("/about", "info", "О проекте")}
+                  {item("/rules", "info", "Правила сообщества")}
+                </div>
               </nav>
             </>
           )}

@@ -356,6 +356,7 @@ export const wallpaperQuerySchema = z.object({
 });
 
 export interface WallpaperDTO {
+  canHide?: boolean;
   id: string;
   name: string;
   imageUrl: string;
@@ -399,13 +400,24 @@ export const reportQuerySchema = paginationSchema.omit({ feed: true }).extend({
 export const MESSAGE_MAX_LENGTH = 2000;
 export const editMessageSchema = z.object({ text: z.string().trim().max(MESSAGE_MAX_LENGTH) }).strict();
 export const linkPreviewSchema = z.object({ url: z.string().max(2048).url() });
+export const forwardedFromSchema = z.object({
+  userId: objectIdSchema,
+  username: usernameSchema,
+  displayName: z.string().trim().max(DISPLAY_NAME_MAX_LENGTH).optional(),
+}).strict();
+
 export const sendMessageSchema = z.object({
   text: z.string().trim().max(MESSAGE_MAX_LENGTH).default(""),
   musicTrackIds: musicTrackIdsSchema.optional(),
   imageIds: z.array(z.string().regex(/^[a-f0-9]{24}$/i).transform((id) => id.toLowerCase())).max(10).refine((ids) => new Set(ids).size === ids.length).optional(),
   clientMessageId: z.string().uuid().optional(),
   repost: repostSourceSchema.optional(),
-}).refine((value) => Boolean(value.text || value.musicTrackIds?.length || value.imageIds?.length || value.repost), { message: "Write a message or attach a file", path: ["text"] });
+  replyToId: objectIdSchema.optional(),
+  forwardedFrom: forwardedFromSchema.optional(),
+}).refine((value) => Boolean(value.text || value.musicTrackIds?.length || value.imageIds?.length || value.repost), {
+  message: "Write a message or attach a file",
+  path: ["text"],
+});
 export const messagesQuerySchema = z.object({
   /** Timestamp and message id; legacy ISO-only cursors still work. */
   cursor: z.string().refine((cursor) => {
@@ -430,6 +442,23 @@ export const contactSchema = z.object({
   website: z.string().max(200).optional(),
 });
 
+export type ReplyPreviewDTO =
+  | { id: string; unavailable: true }
+  | {
+      id: string;
+      unavailable: false;
+      senderId: string;
+      senderName: string;
+      text: string;
+      hasAttachments?: boolean;
+    };
+
+export interface ForwardedFromDTO {
+  userId: string;
+  username: string;
+  displayName?: string;
+  }
+  
 export interface MessageDTO {
   id: string;
   conversationId: string;
@@ -439,6 +468,8 @@ export interface MessageDTO {
   imageIds?: string[];
   hasRepost?: boolean;
   repost?: RepostPreviewDTO;
+  replyTo?: ReplyPreviewDTO;
+  forwardedFrom?: ForwardedFromDTO;
   clientMessageId?: string;
   createdAt: string;
   editedAt?: string;
@@ -452,6 +483,7 @@ export interface ConversationDTO {
   unread: number;
   /** True when the other person has read everything and your message is the latest one. */
   seenByOther: boolean;
+  mutedUntil: string | null;
 }
 
 export interface MessagePage {
@@ -491,6 +523,11 @@ export type Role = (typeof SITE_ROLES)[number];
 
 export function canAccessModeration(role: Role | undefined) {
   return role === "juniorModerator" || role === "moderator" || role === "admin";
+}
+
+export function wallpaperHideAuthorRoles(role: Role | undefined): Role[] {
+  if (!role || !canAccessModeration(role)) return [];
+  return SITE_ROLES.slice(0, SITE_ROLES.indexOf(role) + 1);
 }
 
 export const SITE_TEAM_DEFAULT_TITLES = {
@@ -581,6 +618,7 @@ export interface PostDTO {
   id: string;
   pinned?: boolean;
   canPin?: boolean;
+  canHideForReview?: boolean;
   content: string;
   hideAuthor?: boolean;
   adult?: boolean;
@@ -731,6 +769,7 @@ export interface EarningsDTO {
 }
 
 export interface CommentDTO {
+  canHideForReview?: boolean;
   id: string;
   postId: string;
   parentId: string | null;
@@ -810,6 +849,7 @@ export interface NotificationDTO {
   commentId?: string;
   postComment?: boolean;
   repostedComment?: boolean;
+  friendRequestAccepted?: boolean;
   read: boolean;
   createdAt: string;
 }
@@ -933,14 +973,14 @@ export const completeUploadSchema = z.object({
 export type UploadTicket =
   | { mode: "server" }
   | {
-      mode: "direct";
-      uploadUrl: string;
-      apiKey: string;
-      timestamp: string;
-      publicId: string;
-      allowedFormats: string;
-      signature: string;
-    };
+    mode: "direct";
+    uploadUrl: string;
+    apiKey: string;
+    timestamp: string;
+    publicId: string;
+    allowedFormats: string;
+    signature: string;
+  };
 
 export interface ReportDTO {
   id: string;

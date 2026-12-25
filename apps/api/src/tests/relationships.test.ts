@@ -105,10 +105,13 @@ describe("follow relationship API", () => {
     expect(notifications.notify).toHaveBeenCalledTimes(1);
   });
 
-  it("notifies a new one-way request, but not a repeated request or a mutual acceptance", async () => {
+  it("notifies the sender of mutual acceptance only once and distinguishes one-way requests", async () => {
     pairs.add(`${other}:${me}`);
     expect((await request(app).put("/api/users/alice/follow").set(auth)).status).toBe(200);
-    expect(notifications.notify).not.toHaveBeenCalled();
+    await request(app).put("/api/users/alice/follow").set(auth);
+    expect(notifications.notify).toHaveBeenCalledTimes(1);
+    expect(notifications.notify).toHaveBeenCalledWith({ user: other, actor: String(me), type: "follow", friendRequestAccepted: true });
+    vi.mocked(notifications.notify).mockClear();
     pairs.clear();
     await request(app).put("/api/users/alice/follow").set(auth);
     await request(app).put("/api/users/alice/follow").set(auth);
@@ -129,6 +132,26 @@ describe("follow relationship API", () => {
     expect((await request(app).post("/api/users/alice/follow").set(auth)).body.followedByMe).toBe(
       false,
     );
+  });
+
+  it("classifies acceptance through the legacy POST as an acceptance notification", async () => {
+    pairs.add(`${other}:${me}`);
+    const path = "/api/users/alice/follow";
+
+    const accepted = await request(app).post(path).set(auth);
+    expect(accepted.status).toBe(200);
+    expect(accepted.body).toMatchObject({ followedByMe: true, followsMe: true });
+    expect(notifications.notify).toHaveBeenCalledWith({
+      user: other,
+      actor: String(me),
+      type: "follow",
+      friendRequestAccepted: true,
+    });
+
+    const removed = await request(app).post(path).set(auth);
+    expect(removed.status).toBe(200);
+    expect(removed.body.followedByMe).toBe(false);
+    expect(notifications.notify).toHaveBeenCalledTimes(1);
   });
 
   it("rejects writes from suspended users", async () => {

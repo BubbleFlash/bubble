@@ -5,7 +5,7 @@ import { useDialogBackdrop } from "../hooks/useDialogBackdrop";
 import { useNearViewport } from "../hooks/useNearViewport";
 import type { FeedCardState } from "../lib/feedWindow";
 import { imageDimensions, type ImageDimensionsByUrl } from "@commune/shared";
-import { galleryRatio, isGalleryCarousel } from "../lib/galleryGeometry";
+import { galleryRatio, GALLERY_GAP, isGalleryCarousel, landscapeGridRows, landscapeRatios, landscapeStackedColumn } from "../lib/galleryGeometry";
 
 function GalleryImage({ src, alt, hidden, ratio, onSettled, onMeasure }: {
   src: string; alt: string; hidden: boolean; ratio: number; onSettled?: (loaded: boolean) => void; onMeasure?: (ratio: number) => void;
@@ -37,7 +37,7 @@ export default function ImageGallery({ images, alt, dimensions, mobileCarouselFr
   const [slide, setSlide] = useState(() => Math.max(0, images.indexOf(retained?.slideUrl ?? "")));
   const [readySlide, setReadySlide] = useState<{ index: number; url: string }>();
   const [failedSlide, setFailedSlide] = useState<number>();
-  const [measured, setMeasured] = useState<{ url: string; ratio: number }>();
+  const [measuredRatios, setMeasuredRatios] = useState<Record<string, number> | undefined>(() => retained?.galleryRatios && { ...retained.galleryRatios });
   const { ref: gallery, near } = useNearViewport<HTMLDivElement>("240px 0px");
   const [mobile, setMobile] = useState(() => window.matchMedia("(max-width: 600px)").matches);
   const [showArrows, setShowArrows] = useState(true);
@@ -85,18 +85,33 @@ export default function ImageGallery({ images, alt, dimensions, mobileCarouselFr
   const firstUrl = images[0]!;
   const single = images.length === 1;
   const measure = single && !imageDimensions(firstUrl, dimensions);
-  const ratio = measure && measured?.url === firstUrl ? measured.ratio : galleryRatio(firstUrl, dimensions);
+  const canMeasureGrid = !single && !isGalleryCarousel(images.length, false);
+  const landscape = single ? undefined : landscapeRatios(images, dimensions, carousel ? undefined : measuredRatios);
+  const landscapeGrid = !carousel ? landscape : undefined;
+  const stackedColumn = landscapeGrid?.length === 3 ? landscapeStackedColumn(landscapeGrid) : undefined;
+  const gridWidths = landscapeGrid && !stackedColumn ? landscapeGridRows(landscapeGrid).flatMap(row => {
+    const total = row.reduce((sum, value) => sum + value, 0);
+    return row.map(value => `calc((100% - ${GALLERY_GAP * (row.length - 1)}px) * ${value / total})`);
+  }) : undefined;
+  const measuredFirst = measure ? measuredRatios?.[firstUrl] : undefined;
+  const ratio = carousel && landscape ? Math.max(...landscape) : measuredFirst ?? galleryRatio(firstUrl, dimensions);
   const slides = images.map((url, i) => {
     const distance = Math.abs(i - requestedSlide);
     // Keep the displayed image mounted while loading the requested image and its neighbors.
     if (carousel && i !== visibleSlide && (!near || Math.min(distance, images.length - distance) > 1)) return null;
+    const photoRatio = landscapeGrid?.[i] ?? ratio;
+    const measureGrid = canMeasureGrid && !imageDimensions(url, dimensions) && measuredRatios?.[url] === undefined;
     return <button type="button" className="image-gallery__item" key={`${url}-${i}`}
+      style={gridWidths ? { "--gallery-item-width": gridWidths[i] } as CSSProperties : undefined}
       hidden={carousel && i !== visibleSlide} onClick={() => setIndex(i)}
       aria-label={`Открыть изображение ${i + 1} из ${images.length}`}>
-      {near ? <GalleryImage src={url} alt={alt} ratio={ratio} hidden={carousel && i !== visibleSlide && i !== requestedSlide}
+      {near ? <GalleryImage src={url} alt={alt} ratio={photoRatio} hidden={carousel && i !== visibleSlide && i !== requestedSlide}
         onSettled={carousel && i === requestedSlide ? settleSlide : undefined}
-        onMeasure={measure ? (naturalRatio) => setMeasured({ url, ratio: naturalRatio }) : undefined}
-      /> : <span className="gallery-image gallery-image--waiting" style={{ aspectRatio: ratio }} />}
+        onMeasure={measure || measureGrid ? (naturalRatio) => {
+          if (measureGrid && retained) (retained.galleryRatios ??= {})[url] = naturalRatio;
+          setMeasuredRatios(current => ({ ...current, [url]: naturalRatio }));
+        } : undefined}
+      /> : <span className="gallery-image gallery-image--waiting" style={{ aspectRatio: photoRatio }} />}
     </button>;
   });
   const moveSlide = (offset: number) => {
@@ -158,8 +173,10 @@ export default function ImageGallery({ images, alt, dimensions, mobileCarouselFr
       <span className="image-gallery__count" aria-live="polite">{visibleSlide + 1} / {images.length}</span>
       <button type="button" className="image-gallery__zone image-gallery__zone--previous" aria-label="Предыдущее фото" onClick={() => moveSlide(-1)}><span className="image-gallery__arrow" aria-hidden="true">‹</span></button>
       <button type="button" className="image-gallery__zone image-gallery__zone--next" aria-label="Следующее фото" onClick={() => moveSlide(1)}><span className="image-gallery__arrow" aria-hidden="true">›</span></button>
-    </div> : <div ref={gallery} className={`image-gallery image-gallery--${images.length}`}
-      style={single ? { "--gallery-ratio": ratio } as CSSProperties : undefined}>
+    </div> : <div ref={gallery} className={`image-gallery image-gallery--${images.length}${landscapeGrid ? " image-gallery--landscape" : ""}`}
+      style={single ? { "--gallery-ratio": ratio } as CSSProperties : stackedColumn ? {
+        "--gallery-secondary-column": `max(1px, calc((100% - ${stackedColumn.inset}px) * ${stackedColumn.share}))`,
+      } as CSSProperties : undefined}>
       {slides}
     </div>}
     <dialog ref={dialog} {...backdrop} className={`image-viewer${showArrows ? "" : " image-viewer--idle"}`} aria-label="Просмотр изображения" onClose={() => { clearTimeout(hideTimer.current); setIndex(null); setFullSize(false); }} onPointerMove={(event) => showTemporarily(event.pointerType === "touch")} onKeyDown={(event) => {

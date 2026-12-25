@@ -10,6 +10,7 @@ import Icon from "./Icon";
 import { LinkedText, LinkPreview } from "./LinkContent";
 import RepostButton from "./RepostButton";
 import CommentReportDialog from "./CommentReportDialog";
+import HideContentButton from "./HideContentButton";
 import { useAuth } from "../store/auth";
 import { createImageDraftStore, useImageDraft } from "../hooks/useImageDraft";
 import type { FeedCardState } from "../lib/feedWindow";
@@ -93,7 +94,7 @@ export default function InlineComments({ postId, focusedId, open = true, retaine
     <section ref={section} className="inline-comments" aria-label="Комментарии" data-feed-keep={add.isPending || pickerOpen || undefined}>
       {(comments.isLoading || (comments.isFetching && rows.length === 0)) && <p role="status">Загрузка комментариев…</p>}
       {comments.isError && <p className="error" role="alert">{comments.error.message} <button type="button" className="link-btn" onClick={() => void comments.refetch()}>Попробовать снова</button></p>}
-      {comments.isSuccess && !comments.isFetching && rows.length === 0 && <p className="muted">Комментариев пока нет.</p>}
+      {comments.isSuccess && !comments.isFetching && rows.length === 0 && <p className="muted inline-comments__empty">Комментариев пока нет.</p>}
       {comments.hasNextPage && <button type="button" className="btn btn-ghost" disabled={comments.isFetching} onClick={() => void comments.fetchNextPage()}>
         {comments.isFetchingNextPage ? "Загрузка…" : "Показать более ранние комментарии"}
       </button>}
@@ -150,6 +151,7 @@ const CommentRow = memo(function CommentRow({ comment, prefix, focused, onReply 
           <button type="button" className="btn btn-ghost" onClick={() => onReply(comment)}>Ответить{comment.replyCount ? ` · ${comment.replyCount}` : ""}</button>
           <RepostButton source={{ post: comment.postId, comment: comment.id }} />
           {user?.id !== comment.author.id && <button ref={trigger} type="button" className="btn btn-ghost comment-report" aria-label="Пожаловаться на комментарий" title="Пожаловаться на комментарий" onClick={() => setReporting(true)}><Icon name="flag" size={15} /></button>}
+          <HideContentButton kind="comment" id={comment.id} mine={user?.id === comment.author.id} canHideForReview={comment.canHideForReview} />
           {user?.id === comment.author.id && <button type="button" className="btn btn-ghost comment-report" aria-label="Удалить комментарий" title="Удалить комментарий" disabled={remove.isPending} onClick={() => { if (window.confirm("Удалить комментарий? Ответы сохранятся.")) remove.mutate(comment.id); }}><Icon name="trash" size={15} /></button>}
         </div>
         {reporting && trigger.current && <CommentReportDialog postId={comment.postId} commentId={comment.id} trigger={trigger.current} onClose={() => setReporting(false)} />}

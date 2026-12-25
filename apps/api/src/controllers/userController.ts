@@ -186,6 +186,11 @@ export async function pinPost(req: Request, res: Response) {
   res.status(204).end();
 }
 
+async function notifyNewFollow(user: mongoose.Types.ObjectId, actor: string) {
+  const reverse = await Follow.exists({ follower: user, following: actor });
+  await notify({ user, actor, type: "follow", ...(reverse && { friendRequestAccepted: true }) });
+}
+
 /** Toggles following. Returns the updated profile so the UI can refresh counts in one step. */
 export async function toggleFollow(req: Request, res: Response) {
   const user = await findByUsername(req.params.username, true);
@@ -195,7 +200,7 @@ export async function toggleFollow(req: Request, res: Response) {
   if (!removed) {
     try {
       await Follow.create({ follower: req.userId, following: user._id });
-      await notify({ user: user._id, actor: req.userId!, type: "follow" });
+      await notifyNewFollow(user._id, req.userId!);
     } catch (err) {
       // A concurrent request already created the follow; treat as success.
       if ((err as { code?: number }).code !== 11000) throw err;
@@ -210,9 +215,7 @@ export async function follow(req: Request, res: Response) {
   if (user._id.toString() === req.userId) throw badRequest("You can't follow yourself");
   try {
     await Follow.create({ follower: req.userId, following: user._id });
-    if (!(await Follow.exists({ follower: user._id, following: req.userId }))) {
-      await notify({ user: user._id, actor: req.userId!, type: "follow" });
-    }
+    await notifyNewFollow(user._id, req.userId!);
   } catch (err) {
     if ((err as { code?: number }).code !== 11000) throw err;
   }
@@ -230,7 +233,7 @@ export async function declineFriendRequest(req: Request, res: Response) {
   if (String(sender._id) === req.userId) throw badRequest("You can't follow yourself");
   if (await Follow.exists({ follower: req.userId, following: sender._id })) throw forbidden("Friend request has already been accepted");
   await Follow.updateOne({ follower: sender._id, following: req.userId }, { $set: { requestDeclined: true } });
-  await Notification.deleteMany({ user: req.userId, actor: sender._id, type: "follow" });
+  await Notification.deleteMany({ user: req.userId, actor: sender._id, type: "follow", friendRequestAccepted: { $ne: true } });
   await emitToUsers([req.userId!, sender._id], "notification:new");
   res.status(204).end();
 }

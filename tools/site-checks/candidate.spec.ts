@@ -193,6 +193,237 @@ test("portrait photos are fitted and rounded in grids and carousels", async ({ p
   }
 });
 
+test("306 mobile drawer uses the desktop icons and opens friends and communities", async ({ page }) => {
+  test.skip(page.viewportSize()!.width > 1100, "Mobile drawer only");
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.goto(origin);
+  const drawer = page.getByRole("dialog", { name: "Меню" });
+  for (const [label, path, icon] of [
+    ["Друзья", "/friends", "friends"], ["Группы", "/communities", "communities"],
+  ]) {
+    await page.locator(".bottom-menu-toggle").click();
+    const link = drawer.getByRole("link", { name: label, exact: true });
+    await expect.soft(link.locator("img")).toHaveAttribute("src", `/icons/navigation/${icon}.png`, { timeout: 1000 });
+    if (page.viewportSize()!.width <= 400) {
+      await expect(link).toHaveCSS("min-height", "36px");
+      await expect(drawer.locator(".drawer-info-links")).toHaveCSS("border-top-width", "1px");
+      await drawer.getByRole("button", { name: "Выйти", exact: true }).scrollIntoViewIfNeeded();
+      await expect(drawer.getByRole("button", { name: "Выйти", exact: true })).toBeInViewport();
+    }
+    await link.click();
+    await expect(page).toHaveURL(origin + path);
+    await expect(page.getByRole("heading", { name: label, exact: true })).toBeVisible();
+  }
+});
+
+test("306 landscape photo galleries fit the actual photos in posts", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const photos = Array.from({ length: 5 }, (_, i) => `/fixture-landscape/${i}.svg`);
+  const sizes = photos.map((_, i) => ({ width: 900, height: i % 2 ? 300 : 450 }));
+  const imageDimensions = Object.fromEntries(photos.map((url, i) => [url, sizes[i]!]));
+  const landscapePost = { ...posts[0]!, id: "landscape-2", imageUrls: photos.slice(0, 2), imageDimensions, musicAttachments: [] };
+  const release = Promise.withResolvers<void>();
+  await page.route("**/fixture-landscape/*.svg", async route => {
+    await release.promise;
+    const { width, height } = imageDimensions[new URL(route.request().url()).pathname]!;
+    return route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="teal"/></svg>` });
+  });
+  await page.route("**/api/posts?*", route => route.fulfill({ json: {
+    items: [1, 2, 3, 4, 5].map(count => ({ ...posts[0]!, id: `landscape-${count}`, imageUrls: photos.slice(0, count), imageDimensions, musicAttachments: [] }))
+      .concat([{ ...posts[0]!, id: "landscape-legacy", imageUrls: photos.slice(0, 2), imageDimensions: {}, musicAttachments: [] }]), nextCursor: null,
+  } }));
+  const group = { id: "group", slug: "group", name: "Тестовое сообщество", createdAt, description: "",
+    memberCount: 1, joinedByMe: true, myRole: "owner", permissions: DEFAULT_COMMUNITY_PERMISSIONS,
+    actions: { publish: true, editAppearance: true, manageMembers: true } };
+  await page.route("**/api/posts/landscape-2", route => route.fulfill({ json: landscapePost }));
+  await page.route("**/api/communities/group", route => route.fulfill({ json: group }));
+  await page.route("**/api/communities/group/team", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/communities/group/posts", route => route.fulfill({ json: { items: [{ ...landscapePost, community: group }], nextCursor: null } }));
+  await page.goto(origin, { waitUntil: "domcontentloaded" });
+  const twoPhotos = page.locator('[data-post-id="landscape-2"] .image-gallery');
+  let reservedHeight: number;
+  try {
+    await twoPhotos.scrollIntoViewIfNeeded();
+    const bounds = (await twoPhotos.boundingBox())!;
+    reservedHeight = bounds.height;
+    expect(reservedHeight).toBeCloseTo((bounds.width - 4) / 5, 0);
+  } finally {
+    release.resolve();
+  }
+
+  for (const [id, count] of [["1", 1], ["2", 2], ["3", 3], ["4", 4], ["5", 5], ["legacy", 2]] as const) {
+    const gallery = page.locator(`[data-post-id="landscape-${id}"] .image-gallery`);
+    await gallery.scrollIntoViewIfNeeded();
+    const images = gallery.locator(".image-gallery__item:not([hidden]) img");
+    const carousel = count >= (page.viewportSize()!.width <= 600 ? 3 : 5);
+    await expect(images).toHaveCount(carousel ? 1 : count);
+    for (const image of await images.all()) {
+      await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(900);
+      await expect(image.locator("..")).not.toHaveClass(/gallery-image--waiting/);
+      await expect.poll(() => image.evaluate(img => img.parentElement!.getBoundingClientRect().height - img.getBoundingClientRect().height)).toBeLessThan(2);
+    }
+    const bounds = (await gallery.boundingBox())!;
+    if (id === "2") expect(bounds.height).toBeCloseTo(reservedHeight, 0);
+    if (carousel) {
+      await gallery.getByRole("button", { name: "Следующее фото" }).click();
+      await expect(gallery.locator(".image-gallery__count")).toHaveText(`2 / ${count}`);
+      await expect.poll(() => images.first().evaluate(img => img.parentElement!.getBoundingClientRect().height - img.getBoundingClientRect().height)).toBeLessThan(2);
+      expect((await gallery.boundingBox())!.height).toBeCloseTo(bounds.height, 0);
+      await gallery.getByRole("button", { name: "Предыдущее фото" }).click();
+      await expect(gallery.locator(".image-gallery__count")).toHaveText(`1 / ${count}`);
+    } else if (count > 1) {
+      const expectedHeight = count === 4 ? (bounds.width - 4) / 5 * 2 + 4 : count === 3 ? (bounds.width + 0.8) / 3.2 : (bounds.width - 4) / 5;
+      expect(bounds.height).toBeCloseTo(expectedHeight, 0);
+    }
+    await gallery.getByRole("button", { name: `Открыть изображение 1 из ${count}` }).click();
+    await expect(page.getByRole("dialog", { name: "Просмотр изображения" })).toBeVisible();
+    await page.keyboard.press("Escape");
+  }
+  const initialViewport = page.viewportSize()!;
+  const threePhotos = page.locator('[data-post-id="landscape-3"] .image-gallery');
+  // WebKit can exclude the styled scrollbar from the media-query width.
+  const mediaGutter = await page.evaluate(() => matchMedia(`(width: ${innerWidth}px)`).matches ? 0 : innerWidth - document.documentElement.clientWidth);
+  for (const width of [600, 601]) {
+    await page.setViewportSize({ width: width + mediaGutter, height: initialViewport.height });
+    await threePhotos.scrollIntoViewIfNeeded();
+    await expect.poll(() => page.evaluate(size => matchMedia(`(width: ${size}px)`).matches, width)).toBe(true);
+    await expect(threePhotos.locator(".image-gallery__item:not([hidden])")).toHaveCount(width === 600 ? 1 : 3);
+    const bounds = (await threePhotos.boundingBox())!;
+    expect(bounds.height).toBeCloseTo(width === 600 ? bounds.width / 3 : (bounds.width + 0.8) / 3.2, 0);
+  }
+  await page.setViewportSize(initialViewport);
+  for (const path of ["/posts/landscape-2", "/c/group"]) {
+    await page.goto(origin + path);
+    const gallery = page.locator('[data-post-id="landscape-2"] .image-gallery');
+    await expect(gallery).toBeVisible();
+    const { width, height } = (await gallery.boundingBox())!;
+    expect(height).toBeCloseTo((width - 4) / 5, 0);
+  }
+});
+
+test("306 group header keeps the title readable with three actions and larger text", async ({ page }) => {
+  test.skip(page.viewportSize()!.width > 1100, "Narrow group header only");
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const group = { id: "header-group", slug: "header-group", name: "Очень длинное название любимой тестовой группы", createdAt, description: "",
+    memberCount: 123, joinedByMe: true, myRole: "admin", permissions: DEFAULT_COMMUNITY_PERMISSIONS,
+    actions: { publish: true, editAppearance: true, manageMembers: true } };
+  await page.route("**/api/communities/header-group", route => route.fulfill({ json: group }));
+  await page.route("**/api/communities/header-group/team", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/communities/header-group/posts", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  for (const width of [320, 360, 480, 481]) {
+    await page.setViewportSize({ width, height: 850 });
+    await page.goto(`${origin}/c/header-group`);
+    const title = page.getByRole("heading", { name: group.name, exact: true });
+    const buttons = page.locator(".community-head__actions button");
+    await expect(title).toBeVisible();
+    await expect(buttons).toHaveCount(3);
+    const normalSize = await title.evaluate(element => parseFloat(getComputedStyle(element).fontSize));
+    for (const fontSize of ["100%", "150%"]) {
+      await page.evaluate(size => { document.documentElement.style.fontSize = size; }, fontSize);
+      expect.soft((await title.boundingBox())!.width, `${width}px at ${fontSize} text`).toBeGreaterThanOrEqual(100);
+      expect.soft(await title.evaluate(element => {
+        const range = document.createRange();
+        range.selectNodeContents(element);
+        const bounds = element.closest(".community-head")!.getBoundingClientRect();
+        return [...range.getClientRects()].every(line => line.left >= bounds.left - 1 && line.right <= bounds.right + 1);
+      })).toBe(true);
+      const boxes = await Promise.all((await buttons.all()).map(button => button.boundingBox()));
+      for (const box of boxes) {
+        expect.soft(box!.width).toBeGreaterThanOrEqual(44);
+        expect.soft(box!.height).toBeGreaterThanOrEqual(44);
+        expect.soft(box!.x).toBeGreaterThanOrEqual(0);
+        expect.soft(box!.x + box!.width).toBeLessThanOrEqual(width);
+      }
+      for (let i = 1; i < boxes.length; i++) {
+        const previous = boxes[i - 1]!, current = boxes[i]!;
+        expect.soft(current.x >= previous.x + previous.width || current.y >= previous.y + previous.height).toBe(true);
+      }
+      expect.soft(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    }
+    expect.soft(await title.evaluate(element => parseFloat(getComputedStyle(element).fontSize))).toBeGreaterThan(normalSize);
+    await page.getByRole("button", { name: "Управление группой", exact: true }).click();
+    await expect(page.locator(".community-management")).toBeVisible();
+  }
+});
+
+test("321 group header has compact spacing when its description is empty", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  let description = "";
+  await page.route("**/api/communities/compact-header", route => route.fulfill({ json: {
+    id: "compact-header", slug: "compact-header", name: "Очень длинное название любимой тестовой группы", createdAt,
+    description, memberCount: 123, joinedByMe: true, myRole: "admin", permissions: DEFAULT_COMMUNITY_PERMISSIONS,
+    actions: { publish: true, editAppearance: true, manageMembers: true },
+  } }));
+  await page.route(/\/api\/communities\/compact-header\/(team|posts)(\?.*)?$/, route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/communities/compact-header/team*", route => route.fulfill({ json: {
+    items: [{ id: "manager", username: "manager", displayName: "Тестовый управляющий", role: "admin", avatarUrl: null }], nextCursor: null,
+  } }));
+  const compact = page.viewportSize()!.width < 600;
+  if (compact) await page.setViewportSize({ width: 360, height: 640 });
+
+  for (const value of ["", "  \n ", "Описание тестовой группы"]) {
+    description = value;
+    await page.goto(`${origin}/c/compact-header`);
+    const header = page.locator(".community-head");
+    const divider = header.getByRole("region", { name: "Управляющие группы" });
+    const bio = header.locator(".profile-bio");
+    await expect(divider).toBeVisible();
+    if (value.trim()) await expect(bio).toHaveText(value);
+    else {
+      await expect(bio).toHaveCount(0);
+      expect(await divider.evaluate(element => {
+        const top = element.previousElementSibling!.getBoundingClientRect();
+        return element.getBoundingClientRect().top - top.bottom;
+      })).toBeCloseTo(12, 0);
+      const gaps = await divider.evaluate(element => {
+        const actions = element.parentElement!.querySelector(".community-head__actions")!.getBoundingClientRect();
+        const line = element.getBoundingClientRect().top;
+        const border = parseFloat(getComputedStyle(element).borderTopWidth);
+        const heading = element.querySelector(".profile-friends-heading")!.getBoundingClientRect();
+        return { above: line - actions.bottom, below: heading.top - line - border };
+      });
+      expect(gaps.above).toBeCloseTo(12, 0);
+      expect(gaps.below).toBeCloseTo(4, 0);
+    }
+  }
+  await expect(page.getByRole("link", { name: /Тестовый управляющий/ })).toBeVisible();
+  if (compact) {
+    const nav = page.getByRole("navigation", { name: "Вкладки" });
+    for (const [label, path] of [["Профиль", `/u/${viewer.username}`], ["Лента", "/"]]) {
+      await nav.getByRole("link", { name: label, exact: true }).click();
+      await expect(page).toHaveURL(origin + path);
+      await expect(page.getByRole("banner").locator(".header-logo img")).toHaveCSS("width", "44px");
+      await expect(page.getByRole("banner").getByRole("link", { name: "Поиск" }).locator("img")).toHaveCSS("width", "28px");
+      await expect(nav.getByRole("link", { name: "Уведомления" }).locator("img")).toHaveCSS("width", "31px");
+    }
+    await expect(page.locator(".aero-window-chrome > .aero-titlebar")).toBeVisible();
+    const header = page.getByRole("banner");
+    const logo = header.getByRole("link", { name: "На главную Bubble" });
+    const notifications = header.getByRole("button", { name: "Уведомления" });
+    const search = header.getByRole("link", { name: "Поиск" });
+    await expect(logo).toHaveText("");
+    await expect(logo.locator("img")).toHaveCSS("width", "44px");
+    await expect(notifications.locator("img")).toHaveCSS("width", "28px");
+    await expect(search.locator("img")).toHaveCSS("width", "28px");
+    expect(await header.evaluate(element => {
+      const { left, right, width } = element.getBoundingClientRect();
+      const logo = element.querySelector(".brand")!.getBoundingClientRect();
+      const actions = element.querySelector(".header-actions")!.getBoundingClientRect();
+      return logo.right < left + width / 2 && actions.left > left + width / 2 && actions.right <= right;
+    })).toBe(true);
+    await expect(nav).toHaveCSS("border-top-left-radius", "0px");
+    await expect(nav).toHaveCSS("border-top-right-radius", "0px");
+    await expect(nav.getByRole("link", { name: "Сообщения" })).toBeVisible();
+    await expect(nav.getByRole("link", { name: "Уведомления" })).toBeVisible();
+    await expect(nav.getByRole("link", { name: "Уведомления" }).locator("img")).toHaveCSS("width", "31px");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  }
+});
+
 test("back to top stays above the growing reply form", async ({ page }, info) => {
   test.skip(!info.project.use.hasTouch);
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
@@ -607,13 +838,37 @@ test("open junior moderation, hide a reported post and apply and lift a publishi
     accessToken: "fixture", user: { ...viewer, role: "juniorModerator" },
   } }));
   const reportId = "a1b2c3d4e5f6789012345679";
+  const dismissedId = "a1b2c3d4e5f6789012345680";
+  const commentId = "a1b2c3d4e5f6789012345681";
+  const wallpaperId = "a1b2c3d4e5f6789012345682";
   let hidden = false;
-  await page.route(/\/api\/moderation\/reports\?/, (route) => route.fulfill({ json: {
-    items: [{
-      _id: reportId, kind: "post", post: "fixture-0", reason: "spam", status: "open", author: target,
+  await page.route(/\/api\/moderation\/reports\?/, (route) => {
+    const query = new URL(route.request().url()).searchParams;
+    const reports = [{
+      _id: reportId, kind: "post", post: "fixture-0", reason: "spam", status: "open", author: target, canOpenPost: !hidden,
       target: { _id: "fixture-0", content: "Запись по жалобе", moderationState: hidden ? "hidden" : "published", moderationReviewPending: hidden },
-    }], nextCursor: null,
-  } }));
+    }, {
+      _id: dismissedId, kind: "post", post: "fixture-dismissed", reason: "spam", status: "dismissed", author: target,
+      reporter: { username: viewer.username }, decision: "Нарушение не обнаружено",
+      target: { _id: "fixture-dismissed", content: "Отклонённая запись", moderationState: "published" },
+    }, {
+      _id: commentId, kind: "comment", post: "fixture-comment", reason: "spam", status: "resolved", author: target,
+      decision: "Комментарий проверен", target: { _id: "fixture-comment", content: "Проверенный комментарий", moderationState: "hidden" },
+    }, {
+      _id: wallpaperId, kind: "wallpaper", post: "fixture-wallpaper", reason: "spam", status: "resolved", author: target,
+      decision: "Фон скрыт", target: { _id: "fixture-wallpaper", name: "Фон по жалобе", imageUrl: "/uploads/fixture.png", moderationState: "hidden" },
+    }, {
+      _id: "a1b2c3d4e5f6789012345683", kind: "comment", post: "fixture-open-comment", reason: "spam", status: "open", author: target,
+      target: { _id: "fixture-open-comment", content: "Открытый комментарий", moderationState: "published" },
+    }];
+    return route.fulfill({ json: { items: reports.filter(report =>
+      (query.get("kind") === "all" || query.get("kind") === report.kind) &&
+      (query.get("status") === "all" || query.get("status") === report.status) &&
+      (!query.has("report") || query.get("report") === report._id)), nextCursor: null } });
+  });
+  await page.route(`**/api/moderation/content/wallpaper/fixture-wallpaper/images/0?report=${wallpaperId}`, route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="blue"/></svg>',
+  }));
   await page.route("**/api/moderation/content/post/fixture-0", (route) => {
     const body = route.request().postDataJSON();
     expect(body).toMatchObject({ state: "hidden", reportId });
@@ -637,13 +892,48 @@ test("open junior moderation, hide a reported post and apply and lift a publishi
   if (page.viewportSize()!.width <= 1100) await page.getByRole("button", { name: "Открыть меню" }).click();
   await page.getByRole("link", { name: "Модерация", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Панель модерации" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Журнал", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Журнал", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Контент", exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: "Скрыть до проверки" }).click();
+  const typeFilter = page.getByRole("combobox", { name: "Тип", exact: true });
+  const statusFilter = page.getByRole("combobox", { name: "Статус", exact: true });
+  await expect(typeFilter).toHaveValue("all");
+  await expect(statusFilter).toHaveValue("open");
+  await expect(page.getByText("Открытый комментарий")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Скрыть до проверки" })).toHaveCount(2);
+  await page.getByRole("link", { name: "Открыть запись" }).click();
+  await expect(page).toHaveURL(`${origin}/posts/fixture-0`);
+  await expect(page.getByText("Тестовая запись 0", { exact: false })).toBeVisible();
+  await page.goBack();
+  await statusFilter.selectOption("dismissed");
+  await expect(page.getByText("Отклонённая запись")).toBeVisible();
+  await expect(page.getByText("Решение · Нарушение не обнаружено")).toBeVisible();
+  await expect(page.getByText("Отклонённая", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Скрыть до проверки" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Отклонить", exact: true })).toHaveCount(0);
+  await typeFilter.selectOption("comment");
+  await expect(page.getByText("Жалоб в этом разделе нет.")).toBeVisible();
+  await statusFilter.selectOption("resolved");
+  await expect(page.getByText("Решение · Комментарий проверен")).toBeVisible();
+  await typeFilter.selectOption("wallpaper");
+  await expect(page.getByText("Решение · Фон скрыт")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Открыть изображение 1 из 1" })).toBeVisible();
+  await expect(page.getByText("Не удалось загрузить вложения.")).toHaveCount(0);
+  await typeFilter.selectOption("all");
+  await statusFilter.selectOption("all");
+  await expect(page.getByText("Отклонённая запись")).toBeVisible();
+  await expect(page.getByText("Проверенный комментарий")).toBeVisible();
+  await expect(page.getByText("Открытый комментарий")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Скрыть до проверки" })).toHaveCount(2);
+  await page.goto(`${origin}/moderation?kind=comment&report=${commentId}`);
+  await expect(page.getByText("Решение · Комментарий проверен")).toBeVisible();
+  await expect(page.getByText("Отклонённая запись")).toHaveCount(0);
+  await page.getByRole("button", { name: "Все жалобы" }).click();
+  await page.getByRole("article").filter({ hasText: "Запись по жалобе" }).getByRole("button", { name: "Скрыть до проверки" }).click();
   const hideDialog = page.getByRole("dialog", { name: "Скрыть до проверки" });
   await hideDialog.getByLabel("Причина").selectOption({ index: 1 });
   await hideDialog.getByRole("button", { name: "Подтвердить" }).click();
-  await expect(page.getByText("Запись скрыта младшим модератором и ожидает проверки.")).toBeVisible();
+  await expect(page.getByText("Материал скрыт младшим модератором и ожидает проверки.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Открыть запись" })).toHaveCount(0);
   await page.getByRole("button", { name: "Пользователи", exact: true }).click();
   await page.getByRole("button", { name: "author · @author" }).click();
   await expect(page.getByRole("button", { name: "Временная блокировка", exact: true })).toHaveCount(0);
@@ -663,6 +953,156 @@ test("open junior moderation, hide a reported post and apply and lift a publishi
   await expect(lift).toHaveCount(0);
 });
 
+test("hide a post as junior moderator from its card without reporting it", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, role: "juniorModerator" },
+  } }));
+  let hidden = false;
+  await page.route("**/api/posts/fixture-0", route => hidden
+    ? route.fulfill({ status: 404, json: { error: "Post not found" } })
+    : route.fulfill({ json: { ...posts[0], canHideForReview: true } }));
+  await page.route("**/api/moderation/content/post/fixture-0", route => {
+    expect(route.request().postDataJSON()).toEqual({ state: "hidden", reason: "Спам" });
+    hidden = true;
+    return route.fulfill({ status: 204 });
+  });
+  await page.route("**/api/moderation/reports?**", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/moderation/history", route => route.fulfill({ json: {
+    items: hidden ? [{ kind: "post", target: "fixture-0", actorName: viewer.username,
+      event: { _id: "hide-event", actor: viewer.id, actorRole: "juniorModerator", action: "hidden", reason: "Спам", time: createdAt } }] : [],
+    nextCursor: null,
+  } }));
+  await page.route("**/api/moderation/content?kind=post&target=fixture-0", route => route.fulfill({ json: {
+    items: [{ _id: "fixture-0", kind: "post", content: "Скрытая запись на проверке", moderationState: "hidden",
+      moderationReviewPending: true, hiddenReason: "Спам", imageUrl: "/uploads/fixture.png" }], nextCursor: null,
+  } }));
+  await page.route("**/api/moderation/content/post/fixture-0/images/0", route => route.fulfill({
+    contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="blue"/></svg>',
+  }));
+  await page.goto(`${origin}/posts/fixture-0`);
+  await page.getByRole("button", { name: "Действия с записью" }).click();
+  await page.getByRole("menuitem", { name: "Скрыть запись до проверки" }).click();
+  const dialog = page.getByRole("dialog", { name: "Скрыть запись до проверки" });
+  await dialog.getByLabel("Причина").selectOption("Спам");
+  await dialog.getByRole("button", { name: "Скрыть", exact: true }).click();
+  await expect(page.getByText("Запись не найдена.")).toBeVisible();
+  await expect(page.locator('[data-post-id="fixture-0"]')).toHaveCount(0);
+  await page.goto(`${origin}/moderation`);
+  await page.getByRole("button", { name: "Журнал", exact: true }).click();
+  await expect(page.getByText("Скрытие", { exact: true })).toBeVisible();
+  await expect(page.getByText("Спам", { exact: true })).toBeVisible();
+  await expect(page.getByText("Запись · fixture-0")).toBeVisible();
+  await page.getByRole("button", { name: "Посмотреть запись" }).click();
+  await expect(page.getByText("Скрытая запись на проверке")).toBeVisible();
+  await expect(page.getByText("Ожидает проверки")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Открыть изображение 1 из 1" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Восстановить" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Подтвердить скрытие" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Свернуть просмотр" }).click();
+  await expect(page.getByText("Скрытая запись на проверке")).toHaveCount(0);
+});
+
+test("hide comments and wallpapers directly as junior and senior moderators", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  const expectThemedDialog = async (dialog: Locator) => {
+    await expect(dialog.getByRole("combobox")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+    await expect(dialog.getByRole("button", { name: "Отмена" })).toHaveCSS("border-radius", "6px");
+    await expect(dialog.getByRole("button", { name: "Отмена" })).toHaveCSS("background-image", /gradient/);
+    await expect(dialog.getByRole("button", { name: "Скрыть", exact: true })).toBeDisabled();
+    await dialog.getByRole("combobox").selectOption("other");
+    await expect(dialog.getByLabel("Укажите причину")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  };
+  for (const role of ["juniorModerator", "moderator", "admin", "user"] as const) {
+    await page.unrouteAll({ behavior: "wait" });
+    await installFixtures(page, origin);
+    await page.route("**/api/auth/refresh", route => route.fulfill({ json: { accessToken: "fixture", user: { ...viewer, role } } }));
+    let commentHidden = false;
+    let wallpaperHidden = false;
+    let ownWallpaperHidden = false;
+    await page.route("**/api/posts/fixture-0/comments**", route => route.fulfill({ json: commentHidden ? [] : [{
+      id: "comment-319", postId: "fixture-0", content: "Комментарий на проверку", author: posts[0].author,
+      createdAt, likeCount: 0, likedByMe: false, replyCount: 0, canHideForReview: true,
+    }] }));
+    await page.route("**/api/wallpapers?**", route => route.fulfill({ json: {
+      items: [
+        ...(wallpaperHidden ? [] : [{ id: "wallpaper-319", imageUrl: "/test-wallpaper.png", name: "Фон на проверку", author: "author", mine: false, liked: false, favorite: true, likeCount: 0, canHide: role !== "user" }]),
+        { id: "staff-wallpaper", imageUrl: "/staff.png", name: "Фон модератора", author: "staff", mine: false, liked: false, favorite: true, likeCount: 0, canHide: role === "admin" || role === "moderator" },
+        { id: "admin-wallpaper", imageUrl: "/admin.png", name: "Фон администратора", author: "admin", mine: false, liked: false, favorite: true, likeCount: 0, canHide: role === "admin" },
+        ...(ownWallpaperHidden ? [] : [{ id: "own-wallpaper", imageUrl: "/own.png", name: "Собственный фон", author: viewer.username, mine: true, liked: false, favorite: true, likeCount: 0, canHide: role !== "user" }]),
+      ], totalPages: 1,
+    } }));
+    await page.route("**/api/moderation/content/comment/comment-319", route => {
+      expect(route.request().postDataJSON()).toEqual({ state: "hidden", reason: "Спам" }); commentHidden = true; return route.fulfill({ status: 204 });
+    });
+    await page.route("**/api/moderation/content/wallpaper/wallpaper-319", route => {
+      expect(route.request().postDataJSON()).toEqual({ state: "hidden", reason: "Спам" }); wallpaperHidden = true; return route.fulfill({ status: 204 });
+    });
+    await page.route("**/api/moderation/content/wallpaper/own-wallpaper", route => {
+      expect(role).not.toBe("user");
+      expect(route.request().postDataJSON()).toEqual({ state: "hidden", reason: "Спам" });
+      ownWallpaperHidden = true;
+      return route.fulfill({ status: 204 });
+    });
+    const suffix = role === "juniorModerator" ? " до проверки" : "";
+    if (role === "user") {
+      await page.goto(`${origin}/settings`);
+      await page.getByRole("tab", { name: "Визуал" }).click();
+      const favoriteTile = page.locator(".wallpaper-tile").filter({ hasText: "Фон на проверку" });
+      await expect(favoriteTile.getByRole("button", { name: "Пожаловаться на фон" })).toBeEnabled();
+      await expect(favoriteTile.getByRole("button", { name: /Скрыть фон|Скрытие недоступно/ })).toHaveCount(0);
+      await page.getByRole("button", { name: "Мастерская фонов" }).click();
+      const workshop = page.getByRole("dialog", { name: "Мастерская фонов" });
+      await expect(workshop.getByRole("button", { name: "Пожаловаться на фон" })).toHaveCount(4);
+      await expect(workshop.getByRole("button", { name: /Скрыть фон|Скрытие недоступно/ })).toHaveCount(0);
+      continue;
+    }
+    await page.goto(`${origin}/posts/fixture-0`);
+    await page.getByRole("button", { name: `Скрыть комментарий${suffix}` }).click();
+    let dialog = page.getByRole("dialog", { name: `Скрыть комментарий${suffix}` });
+    await expectThemedDialog(dialog);
+    await dialog.getByLabel("Причина").selectOption("Спам");
+    await dialog.getByRole("button", { name: "Скрыть", exact: true }).click();
+    await expect(page.getByText("Комментарий на проверку")).toHaveCount(0);
+    await page.goto(`${origin}/settings`);
+    await page.getByRole("tab", { name: "Визуал" }).click();
+    const wallpaperTile = page.locator(".wallpaper-tile").filter({ hasText: "Фон на проверку" });
+    await expect(wallpaperTile.locator(".wallpaper-tile-actions").getByRole("button", { name: `Скрыть фон${suffix}` })).toBeEnabled();
+    await page.getByRole("button", { name: "Мастерская фонов" }).click();
+    const workshop = page.getByRole("dialog", { name: "Мастерская фонов" });
+    const ownTile = workshop.locator(".wallpaper-tile").filter({ hasText: "Собственный фон" });
+    {
+      await expect(ownTile.getByRole("button", { name: `Скрыть фон${suffix}` })).toBeEnabled();
+      await ownTile.getByRole("button", { name: `Скрыть фон${suffix}` }).click();
+      const ownDialog = page.getByRole("dialog", { name: `Скрыть фон${suffix}` });
+      await ownDialog.getByLabel("Причина").selectOption("Спам");
+      await ownDialog.getByRole("button", { name: "Скрыть", exact: true }).click();
+      await expect(ownTile).toHaveCount(0);
+    }
+    const catalogTile = workshop.locator(".wallpaper-tile").filter({ hasText: "Фон на проверку" });
+    const hideWallpaper = catalogTile.locator(".wallpaper-tile-actions").getByRole("button", { name: `Скрыть фон${suffix}` });
+    await expect(hideWallpaper).toBeEnabled();
+    await expect(hideWallpaper).toHaveText("");
+    await expect(hideWallpaper).toHaveCSS("height", "18px");
+    await expect(hideWallpaper).toHaveCSS("width", await catalogTile.getByRole("button", { name: "Пожаловаться на фон" }).evaluate(button => getComputedStyle(button).width));
+    const staffTile = workshop.locator(".wallpaper-tile").filter({ hasText: "Фон модератора" });
+    if (role === "juniorModerator") {
+      await expect(staffTile.getByRole("button", { name: "Скрытие недоступно" })).toBeDisabled();
+      await expect(staffTile.getByRole("button", { name: "Пожаловаться на фон" })).toBeEnabled();
+    } else await expect(staffTile.getByRole("button", { name: "Скрыть фон" })).toBeEnabled();
+    const adminTile = workshop.locator(".wallpaper-tile").filter({ hasText: "Фон администратора" });
+    if (role === "admin") await expect(adminTile.getByRole("button", { name: "Скрыть фон" })).toBeEnabled();
+    else await expect(adminTile.getByRole("button", { name: "Скрытие недоступно" })).toBeDisabled();
+    await hideWallpaper.click();
+    dialog = page.getByRole("dialog", { name: `Скрыть фон${suffix}` });
+    await expectThemedDialog(dialog);
+    await dialog.getByLabel("Причина").selectOption("Спам");
+    await dialog.getByRole("button", { name: "Скрыть", exact: true }).click();
+    await expect(page.getByText("Фон на проверку")).toHaveCount(0);
+  }
+});
+
 test("show the public user ID for a restriction in the moderation journal", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -670,11 +1110,19 @@ test("show the public user ID for a restriction in the moderation journal", asyn
     accessToken: "fixture", user: { ...viewer, role: "moderator" },
   } }));
   const target = "a1b2c3d4e5f6789012345678";
+  const postId = "a1b2c3d4e5f6789012345679";
   await page.route("**/api/moderation/history", (route) => route.fulfill({ json: {
     items: [{
       kind: "user", target, targetUsername: "wAs", actorName: "viewer",
       event: { _id: "event", action: "publishing", reason: "Спам", time: createdAt },
+    }, {
+      kind: "post", target: postId, actorName: "junior",
+      event: { _id: "hide-event", action: "hidden", reason: "Спам", time: createdAt },
     }], nextCursor: null,
+  } }));
+  await page.route(`**/api/moderation/content?kind=post&target=${postId}`, route => route.fulfill({ json: {
+    items: [{ _id: postId, kind: "post", content: "Запись для проверки старшим составом", moderationState: "hidden",
+      moderationReviewPending: true, hiddenReason: "Спам" }], nextCursor: null,
   } }));
   await page.goto(`${origin}/moderation`);
   await page.getByRole("button", { name: "Журнал", exact: true }).click();
@@ -682,6 +1130,62 @@ test("show the public user ID for a restriction in the moderation journal", asyn
   await expect(entry.getByRole("link", { name: "@wAs", exact: true })).toHaveAttribute("href", "/u/wAs");
   await expect(entry).toContainText("@viewer");
   await expect(entry).not.toContainText(target);
+  await page.getByRole("button", { name: "Посмотреть запись" }).click();
+  await expect(page.getByText("Запись для проверки старшим составом")).toBeVisible();
+  await expect(page.getByText("Причина скрытия · Спам")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Подтвердить скрытие" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Восстановить" })).toBeVisible();
+});
+
+test("open the junior hide review queue from the flag and confirm a hide", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, role: "moderator" },
+  } }));
+  const postId = "a1b2c3d4e5f6789012345678";
+  const reviewEventId = "a1b2c3d4e5f6789012345679";
+  let pending = true;
+  await page.route("**/api/moderation/reports?**", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/moderation/review-count", route => route.fulfill({ json: { count: pending ? 1 : 0 } }));
+  await page.route("**/api/moderation/content?review=pending", route => route.fulfill({ json: {
+    items: pending ? [{ _id: postId, kind: "post", content: "Скрытая запись на проверку", moderationState: "hidden",
+      moderationReviewPending: true, hiddenReason: "Спам", reviewEventId,
+      author: { _id: "author-id", username: "author", displayName: "Автор тестовой записи" },
+      hiddenBy: { username: "junior", displayName: "Тестовый младший модератор" } }] : [], nextCursor: null,
+  } }));
+  await page.route(`**/api/moderation/content/post/${postId}`, route => {
+    expect(route.request().postDataJSON()).toEqual({ state: "hidden", reason: "Спам", reviewEventId });
+    pending = false;
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto(origin);
+  const flag = page.getByRole("button", { name: "Жалобы пользователей" });
+  await expect(flag).toHaveAttribute("aria-description", "Материалов на проверке: 1");
+  await flag.click();
+  await page.getByRole("link", { name: "Материалы на проверке · 1" }).click();
+  await expect(page).toHaveURL(`${origin}/moderation?tab=review`);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "На проверке" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText("Скрытая запись на проверку")).toBeVisible();
+  const author = page.getByRole("link", { name: "Автор тестовой записи" });
+  const hider = page.getByRole("link", { name: "Тестовый младший модератор" });
+  await expect(author).toHaveAttribute("href", "/u/author");
+  await expect(hider).toHaveAttribute("href", "/u/junior");
+  await hider.click();
+  await expect(page).toHaveURL(`${origin}/u/junior`);
+  await page.goBack();
+  await author.click();
+  await expect(page).toHaveURL(`${origin}/u/author`);
+  await page.goBack();
+  await page.getByRole("button", { name: "Подтвердить скрытие" }).click();
+  const dialog = page.getByRole("dialog", { name: "Подтвердить скрытие" });
+  await dialog.getByLabel("Причина").selectOption("Спам");
+  await dialog.getByRole("button", { name: "Подтвердить" }).click();
+  await expect(page.getByText("Нет материалов, ожидающих проверки.")).toBeVisible();
+  await expect(flag).not.toHaveAttribute("aria-description", /Материалов на проверке/);
+  await flag.click();
+  await expect(page.getByRole("link", { name: /Материалы на проверке/ })).toHaveCount(0);
 });
 
 test("manage the team roster and show unique themed cards on About", async ({ page }) => {
@@ -1587,6 +2091,18 @@ test("comment attachment menu follows the configured theme on the feed and post 
   for (const path of ["/", "/posts/fixture-0"]) {
     await page.goto(origin + path);
     if (path === "/") await page.locator(".feed-post").first().getByRole("button", { name: "0 комментариев" }).click();
+    if (page.viewportSize()!.width <= 400) {
+      const card = page.locator('[data-post-id="fixture-0"]');
+      const comments = page.getByRole("region", { name: "Комментарии" });
+      await expect(card).toHaveCSS("padding-top", "8px");
+      await expect(comments).toHaveCSS("border-top-width", "1px");
+      const field = comments.getByRole("textbox", { name: "Написать комментарий" });
+      const send = comments.getByRole("button", { name: "Отправить", exact: true });
+      await expect(send).toHaveCSS("height", "44px");
+      await expect(field).toHaveCSS("min-height", "44px");
+      const [input, button] = await Promise.all([field.boundingBox(), send.boundingBox()]);
+      expect(button!.x).toBeGreaterThanOrEqual(input!.x + input!.width);
+    }
     const toggle = page.getByRole("button", { name: "Вложения", exact: true });
     await toggle.click();
     const menu = page.locator(".comment-attachment-menu");
@@ -2984,6 +3500,8 @@ test("notification actor and event have independent links and type icons", async
   const items: NotificationDTO[] = [
     { id: "event", type: "comment", actor, postId: "fixture-0", read: false, createdAt },
     { id: "public-repost", type: "repost", actor, postId: "fixture-0", repostedComment: true, read: true, createdAt },
+    { id: "accepted", type: "follow", actor, postId: null, friendRequestAccepted: true, read: false, createdAt },
+    { id: "request", type: "follow", actor, postId: null, read: false, createdAt },
   ];
   await page.route("**/api/notifications?**", (route) => route.fulfill({ json: { items, nextCursor: null } }));
   await page.goto(`${origin}/notifications`);
@@ -2993,6 +3511,8 @@ test("notification actor and event have independent links and type icons", async
   await expect(row.locator(".notification-type--comment")).toBeVisible();
   const repostLink = page.getByRole("link", { name: "Автор поделился вашим комментарием" });
   await expect(repostLink).toHaveAttribute("href", "/posts/fixture-0");
+  await expect(page.getByRole("link", { name: "Автор принял(а) вашу заявку в друзья" })).toHaveAttribute("href", "/u/author");
+  await expect(page.getByRole("link", { name: "Автор хочет добавить вас в друзья" })).toHaveAttribute("href", "/u/author");
 
   const viewport = page.viewportSize()!;
   if (viewport.width <= 1100) {

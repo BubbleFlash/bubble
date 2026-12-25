@@ -1,6 +1,7 @@
 import type { WallpaperDTO } from "@commune/shared";
 import type { useWallpaperReaction } from "../hooks/useWallpapers";
 import Icon from "./Icon";
+import HideContentButton from "./HideContentButton";
 
 export default function WallpaperTileActions({
   item,
@@ -52,6 +53,7 @@ export default function WallpaperTileActions({
       >
         <Icon name="flag" size={14} />
       </button>
+      <HideContentButton kind="wallpaper" id={item.id} mine={item.mine} canHideWallpaper={item.canHide} />
     </div>
   );
 }
