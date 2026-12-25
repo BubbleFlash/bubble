@@ -320,7 +320,17 @@ export function displayNameOf(person: { username: string; displayName?: string |
   return person.displayName || person.username;
 }
 
+export interface ProfileBadge { id: string; caption: string }
+export interface CatalogBadge extends ProfileBadge { deleting?: boolean }
+export const badgeSettingsSchema = z.object({
+  hidden: z.array(objectIdSchema),
+  nickname: objectIdSchema.nullable(),
+});
+export type BadgeSettings = z.infer<typeof badgeSettingsSchema>;
+export const createBadgeSchema = z.object({ caption: z.string().trim().min(1).max(200) });
+
 export const updateProfileSchema = z.object({
+  badgeSettings: badgeSettingsSchema.optional(),
   bio: z.string().trim().max(160).optional(),
   displayName: displayNameSchema.optional(),
   avatarUrl: uploadUrlSchema.nullable().optional(),
@@ -517,6 +527,7 @@ export type SiteTeamSettingsDTO = SiteTeamLayout & Record<SiteTeamManualGroup, s
   participants?: SiteTeamEditorParticipant[];
 };
 type SiteTeamMember = {
+  nicknameBadge?: ProfileBadge;
   id?: string;
   username: string;
   displayName: string;
@@ -533,6 +544,7 @@ export type PublicSiteTeamDTO = SiteTeamLayout & {
 };
 
 export interface PublicUser {
+  nicknameBadge?: ProfileBadge;
   id: string;
   username: string;
   displayName?: string;
@@ -554,6 +566,7 @@ export interface AccountUser extends PublicUser {
 }
 
 export interface AuthorDTO {
+  nicknameBadge?: ProfileBadge;
   online?: boolean;
   id: string;
   username: string;
@@ -620,6 +633,7 @@ export type MusicAttachmentDTO =
   | { id: string; unavailable: true };
 
 export interface UserSummaryDTO {
+  nicknameBadge?: ProfileBadge;
   id: string;
   online?: boolean;
   username: string;
@@ -687,6 +701,7 @@ export interface CommunityDTO {
 }
 
 export interface CommunityMemberDTO {
+  nicknameBadge?: ProfileBadge;
   id: string;
   username: string;
   displayName?: string | null;
@@ -744,6 +759,8 @@ export interface Page<T> {
 }
 
 export interface ProfileDTO extends PublicUser {
+  badges?: ProfileBadge[];
+  hiddenBadgeIds?: string[];
   profileAppearance?: Partial<SiteAppearance>;
   online?: boolean;
   followerCount: number;
@@ -788,7 +805,7 @@ export type ReadNotificationsInput = z.infer<typeof readNotificationsSchema>;
 export interface NotificationDTO {
   id: string;
   type: NotificationType;
-  actor: Pick<PublicUser, "id" | "username" | "displayName"> & { avatarUrl?: string | null; avatarFrame?: AvatarFrame };
+  actor: Pick<PublicUser, "nicknameBadge" | "id" | "username" | "displayName"> & { avatarUrl?: string | null; avatarFrame?: AvatarFrame };
   postId: string | null;
   commentId?: string;
   postComment?: boolean;

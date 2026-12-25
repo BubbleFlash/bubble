@@ -1,3 +1,4 @@
+import BadgeIcon from "./BadgeIcon";
 import { useId, useLayoutEffect, useMemo, useState, type MouseEvent } from "react";
 import { Link } from "react-router-dom";
 import { displayNameOf, notificationTypes, type NotificationDTO, type NotificationType } from "@commune/shared";
@@ -73,7 +74,7 @@ export default function NotificationList({ compact, onItems, onSelect }: {
             <Link className="notification-target" to={notificationTarget(item)} state={notificationLinkState} aria-label={`${displayNameOf(item.actor)} ${notificationText(item)}`} onClick={(event) => onSelect?.(item, event)} />
             <span className="row">
               <span className="notification-avatar"><Avatar username={item.actor.username} displayName={item.actor.displayName} url={item.actor.avatarUrl} frame={item.actor.avatarFrame} size={24} trackOnline /><span className={`notification-type notification-type--${item.type}`} title={notificationLabels[item.type]}><Icon name={typeIcons[item.type]} size={12} /></span></span>
-              <span><Link className="notification-actor" to={`/u/${encodeURIComponent(item.actor.username)}`} state={notificationLinkState} onClick={(event) => onSelect?.(item, event)}><strong>{displayNameOf(item.actor)}</strong></Link> {notificationText(item)}</span>
+              <span><Link className="notification-actor" to={`/u/${encodeURIComponent(item.actor.username)}`} state={notificationLinkState} onClick={(event) => onSelect?.(item, event)}><strong>{displayNameOf(item.actor)}<BadgeIcon badge={item.actor.nicknameBadge} /></strong></Link> {notificationText(item)}</span>
             </span>
             <time className="muted small" dateTime={item.createdAt}>{timeAgo(item.createdAt)}</time>
           </div>

@@ -1,3 +1,4 @@
+import BadgeIcon from "./BadgeIcon";
 import { displayNameOf } from "@commune/shared";
 import NavigationIcon from "./NavigationIcon";
 import ServerFundraiser from "./ServerFundraiser";
@@ -115,7 +116,7 @@ export default function Header({ menuOpen: open, setMenuOpen: setOpen, onOpenGam
               <>
                 <Link to={`/u/${user.username}`} className="nav-link nav-profile">
                   <Avatar username={user.username} displayName={user.displayName} url={user.avatarUrl} frame={user.avatarFrame} size={26} online />
-                  <span className="nav-profile-name">{displayNameOf(user)}</span>
+                  <span className="nav-profile-name">{displayNameOf(user)}<BadgeIcon badge={user.nicknameBadge} /></span>
                   <PlusBadge plus={user.plus} />
                 </Link>
                 <button className="btn btn-ghost" onClick={confirmLogout}>Выйти</button>

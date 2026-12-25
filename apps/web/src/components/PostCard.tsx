@@ -1,3 +1,4 @@
+import BadgeIcon from "./BadgeIcon";
 import { displayNameOf } from "@commune/shared";
 import { pluralRu } from "../lib/plural";
 import { memo, useEffect, useId, useRef, useState } from "react";
@@ -132,7 +133,7 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
       <div className="post-main">
         <div className="post-meta">
           {post.community ? <Link to={`/c/${post.community.slug}`} className="user-link community-name">{post.community.name}</Link> : <>
-            <Link to={`/u/${post.author.username}`} className="user-link">{displayNameOf(post.author)}</Link>
+            <Link to={`/u/${post.author.username}`} className="user-link">{displayNameOf(post.author)}<BadgeIcon badge={post.author.nicknameBadge} /></Link>
             <PlusBadge plus={post.author.plus} />
           </>}
           {inlineComments ? (
@@ -159,7 +160,7 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
         </>}
         {post.repost && <RepostCard preview={post.repost} source={`post-repost:${post.id}`} />}
         {post.community && post.author.id && <p className="muted community-post-author">
-          <Link to={`/u/${post.author.username}`}>{displayNameOf(post.author)}</Link>
+          <Link to={`/u/${post.author.username}`}>{displayNameOf(post.author)}<BadgeIcon badge={post.author.nicknameBadge} /></Link>
           {post.hideAuthor && <span title="Автор скрыт для остальных пользователей" aria-label="Автор скрыт для остальных пользователей"><Icon name="eye-off" size={15} /></span>}
         </p>}
         <div className="post-actions">

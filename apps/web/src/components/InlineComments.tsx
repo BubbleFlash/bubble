@@ -1,3 +1,4 @@
+import BadgeIcon from "./BadgeIcon";
 import { COMMENT_MAX_LENGTH, displayNameOf, type CommentDTO, type MusicTrackDTO } from "@commune/shared";
 import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
@@ -136,7 +137,7 @@ const CommentRow = memo(function CommentRow({ comment, prefix, focused, onReply 
       <ProfileAvatar username={comment.author.username} displayName={comment.author.displayName} url={comment.author.avatarUrl} frame={comment.author.avatarFrame} size={28} />
       <div>
         <div className="repost-comment-meta">
-          <Link to={`/u/${comment.author.username}`}>{displayNameOf(comment.author)}</Link>
+          <Link to={`/u/${comment.author.username}`}>{displayNameOf(comment.author)}<BadgeIcon badge={comment.author.nicknameBadge} /></Link>
           <time className="muted inline-comment__time" dateTime={comment.createdAt}>{new Date(comment.createdAt).toLocaleString("ru-RU", { dateStyle: "short", timeStyle: "short" })}</time>
         </div>
         <p>{comment.mention && comment.content.startsWith(`${comment.mention.name},`) ? <>

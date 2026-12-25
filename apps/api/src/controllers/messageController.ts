@@ -21,7 +21,7 @@ import { env } from "../config/env.js";
 import { allowAccountAction } from "../middleware/rateLimit.js";
 
 const PREVIEW_LENGTH = 120;
-const USER_FIELDS = "username displayName bio avatarUrl avatarFrame plusUntil banned accountRestriction deletionExpiresAt anonymizedAt";
+const USER_FIELDS = "username displayName bio avatarUrl avatarFrame nicknameBadge plusUntil banned accountRestriction deletionExpiresAt anonymizedAt";
 
 interface LeanUser {
   _id: unknown;
@@ -29,6 +29,7 @@ interface LeanUser {
   displayName?: string | null;
   bio?: string;
   avatarUrl?: string | null;
+  nicknameBadge?: import("@commune/shared").ProfileBadge | null;
   avatarFrame?: AvatarFrame | null;
   plusUntil?: Date | null;
 }
@@ -86,6 +87,7 @@ function toConversationDTO(c: LeanConversation, me: string, other: LeanUser, las
       displayName: other.displayName ?? undefined,
       bio: other.bio ?? "",
       avatarUrl: other.avatarUrl ?? null,
+      nicknameBadge: other.nicknameBadge ?? undefined,
       avatarFrame: other.avatarFrame ?? undefined,
       plus: isPlusActive(other.plusUntil),
     },

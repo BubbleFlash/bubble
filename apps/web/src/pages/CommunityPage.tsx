@@ -1,3 +1,4 @@
+import BadgeIcon from "../components/BadgeIcon";
 import { pluralRu } from "../lib/plural";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { CardsSkeleton } from "../components/Skeleton";
@@ -146,7 +147,7 @@ function CommunityView({ slug }: { slug: string }) {
           <div className="community-team">
             {team.data?.pages.flatMap((page) => page.items).map((person) => <Link className="community-team__person" key={person.id} to={`/u/${person.username}`}>
               <Avatar username={person.username} displayName={person.displayName ?? undefined} url={person.avatarUrl} size={48} trackOnline />
-              <span><strong>{person.displayName || person.username}</strong><small className="muted">{person.note || COMMUNITY_ROLES[person.role]}</small></span>
+              <span><strong>{person.displayName || person.username}<BadgeIcon badge={person.nicknameBadge} /></strong><small className="muted">{person.note || COMMUNITY_ROLES[person.role]}</small></span>
             </Link>)}
           </div>
           {team.hasNextPage && <button className="btn btn-ghost" onClick={() => void team.fetchNextPage()}>Показать ещё</button>}

@@ -176,6 +176,7 @@ export function createApp() {
   const postJson = express.json({ limit: "160kb" });
   app.post(["/api/posts", "/api/posts/reposts"], postJson);
   app.patch("/api/posts/:id", postJson);
+  app.patch("/api/users/me", express.json({ limit: "512kb" }));
   app.use(express.json({ limit: "10kb" }));
   app.use(cookieParser());
 

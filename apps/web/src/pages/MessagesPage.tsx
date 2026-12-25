@@ -1,3 +1,4 @@
+import BadgeIcon from "../components/BadgeIcon";
 import { useProfile } from "../hooks/useSocial";
 import { displayNameOf } from "@commune/shared";
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -371,7 +372,7 @@ function Thread({ id }: { id: string }) {
             <Avatar username={other.username} displayName={other.displayName} url={other.avatarUrl} frame={other.avatarFrame} size={36} online={online} />
             <span className="person-text">
               <strong>
-                {displayNameOf(other)} <PlusBadge plus={other.plus} />
+                {displayNameOf(other)}<BadgeIcon badge={other.nicknameBadge} /> <PlusBadge plus={other.plus} />
               </strong>
               {typing ? (
                 <span className="chat-status typing-label">печатает…</span>
@@ -589,7 +590,7 @@ export default function MessagesPage() {
             <span className="convo-main">
               <span className="convo-top">
                 <strong>
-                  {displayNameOf(c.other)} <PlusBadge plus={c.other.plus} />
+                  {displayNameOf(c.other)}<BadgeIcon badge={c.other.nicknameBadge} /> <PlusBadge plus={c.other.plus} />
                 </strong>
                 <span className="muted small">{timeAgo(c.lastMessageAt)}</span>
               </span>

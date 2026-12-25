@@ -247,11 +247,11 @@ export async function removeMember(req: Request, res: Response) {
 
 interface ListedMember {
   _id: Types.ObjectId;
-  user: { _id: Types.ObjectId; username: string; displayName?: string | null; avatarUrl?: string | null };
+  user: { _id: Types.ObjectId; username: string; nicknameBadge?: import("@commune/shared").ProfileBadge | null; displayName?: string | null; avatarUrl?: string | null };
 }
 
 function presentMember(user: ListedMember["user"], role: CommunityRole): CommunityMemberDTO {
-  return { id: String(user._id), username: user.username, displayName: user.displayName, avatarUrl: user.avatarUrl, role };
+  return { id: String(user._id), username: user.username, displayName: user.displayName, nicknameBadge: user.nicknameBadge ?? undefined, avatarUrl: user.avatarUrl, role };
 }
 
 async function listMembers(req: Request, res: Response, managers: boolean, publicTeam = false) {
@@ -267,7 +267,7 @@ async function listMembers(req: Request, res: Response, managers: boolean, publi
   const hidden = new Set((community.hiddenTeam ?? []).map(String));
   const items: CommunityMemberDTO[] = [];
   if (managers && !cursor) {
-    const owner = await User.findById(community.creator).select("username displayName avatarUrl").lean();
+    const owner = await User.findById(community.creator).select("username displayName avatarUrl nicknameBadge").lean();
     if (owner && (!publicTeam || !hidden.has(String(owner._id))) && (!pattern || pattern.test(owner.username) || pattern.test(owner.displayName ?? ""))) {
       items.push({ ...presentMember(owner, "owner"), note: community.managerNotes?.[String(owner._id)] ?? "", visibleInTeam: !hidden.has(String(owner._id)) });
     }
@@ -277,7 +277,7 @@ async function listMembers(req: Request, res: Response, managers: boolean, publi
     { $match: { community: community._id, user: publicTeam ? { $nin: [community.creator, ...(community.hiddenTeam ?? [])] } : { $ne: community.creator }, _id: idFilter } },
     { $sort: { _id: 1 } },
     { $lookup: { from: User.collection.name, localField: "user", foreignField: "_id", as: "user",
-      pipeline: [{ $project: { username: 1, displayName: 1, avatarUrl: 1 } }] } },
+      pipeline: [{ $project: { username: 1, displayName: 1, avatarUrl: 1, nicknameBadge: 1 } }] } },
     { $unwind: "$user" },
     ...(pattern ? [{ $match: { $or: [{ "user.username": pattern }, { "user.displayName": pattern }] } }] : []),
     { $limit: limit + 1 },

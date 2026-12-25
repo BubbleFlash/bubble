@@ -1,3 +1,4 @@
+import BadgeSettingsPanel, { UserBadgeButton } from "../components/BadgeSettingsPanel";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, Navigate, useSearchParams } from "react-router-dom";
@@ -948,7 +949,7 @@ export default function ModerationPage() {
         <ModerationHelp junior={junior} />
       </div>
       <nav className="tabs feed-tabs moderation-tabs" aria-label="Панель модерации">
-        {["Жалобы", "Пользователи", ...(junior ? [] : ["Контент", "Журнал", "Игры"]), ...(user.role === "admin" ? ["Адреса групп", "Регистрация", "Тестовый доступ", "Дневник", "Тексты", "Лимиты", "Сбор"] : [])].map((name) => (
+        {["Жалобы", "Пользователи", ...(junior ? [] : ["Контент", "Журнал", "Игры", "Значки"]), ...(user.role === "admin" ? ["Адреса групп", "Регистрация", "Тестовый доступ", "Дневник", "Тексты", "Лимиты", "Сбор"] : [])].map((name) => (
           <button
             key={name}
             className={"tab" + (currentSection === name ? " active" : "")}
@@ -978,6 +979,7 @@ export default function ModerationPage() {
         />
       )}
       {currentSection === "Журнал" && <HistoryList />}
+      {currentSection === "Значки" && <BadgeSettingsPanel key={user.id} viewer={user.id} />}
       {currentSection === "Игры" && <GameCatalogSettings key={user.id} />}
       {section === "Адреса групп" && user.role === "admin" && <CommunityAddresses key={user.id} />}
       {section === "Регистрация" && user.role === "admin" && <RegistrationSettings />}
@@ -1052,6 +1054,9 @@ export default function ModerationPage() {
                     )}
                   </div>
                 ))}
+                {!junior && <div className="moderation-buttons">
+                  <UserBadgeButton key={user.id + ":" + detail.data._id} viewer={user.id} person={detail.data} />
+                </div>}
                 <UserActions
                   target={detail.data}
                   role={user.role}
