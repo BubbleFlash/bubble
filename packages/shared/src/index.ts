@@ -345,6 +345,7 @@ export const paginationSchema = z.object({
 // ---- Wallpaper workshop ----
 
 export const WALLPAPER_NAME_MAX_LENGTH = 80;
+export const WALLPAPER_DELETE_WINDOW_MS = 5 * 60 * 1000;
 export const wallpaperNameSchema = z.string().trim().min(1, "Wallpaper name is required").max(WALLPAPER_NAME_MAX_LENGTH, "Wallpaper name is too long");
 export const unnamedWallpaper = "Без названия";
 export const wallpaperViewSchema = z.enum(["popular", "new", "friends", "favorites"]);
@@ -362,6 +363,7 @@ export interface WallpaperDTO {
   imageUrl: string;
   author: string;
   mine: boolean;
+  deleteUntil?: number;
   likeCount: number;
   liked: boolean;
   favorite: boolean;

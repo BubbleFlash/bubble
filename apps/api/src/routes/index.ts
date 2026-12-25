@@ -258,6 +258,7 @@ router.post("/uploads/font", requireAuth, uploadLimiter, requireActive, parseFon
 
 router.get("/wallpapers", requireAuth, validate(wallpaperQuerySchema, "query"), asyncHandler(wallpapers.list));
 router.post("/wallpapers", requireAuth, uploadLimiter, requireActive, parseImageUpload, asyncHandler(wallpapers.publish));
+router.delete("/wallpapers/:id", requireAuth, requireActive, asyncHandler(wallpapers.remove));
 for (const kind of ["like", "favorite"] as const) {
   router.put(`/wallpapers/:id/${kind}`, requireAuth, requireActive, asyncHandler(wallpapers.reactToWallpaper(kind, true)));
   router.delete(`/wallpapers/:id/${kind}`, requireAuth, requireActive, asyncHandler(wallpapers.reactToWallpaper(kind, false)));

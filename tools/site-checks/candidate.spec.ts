@@ -93,6 +93,44 @@ async function moveCaretToEnd(field: Locator) {
   });
 }
 
+test("wallpaper author can remove a recent background and the control expires", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.clock.install();
+  const deadline = Date.now() + 60_000;
+  const wallpaper = { imageUrl: "/bubble-background.jpg", author: "viewer", mine: true, likeCount: 0, liked: false, favorite: true, usedByFriends: false };
+  let items = [
+    { ...wallpaper, id: "delete", name: "Удаляемый фон", deleteUntil: deadline },
+    { ...wallpaper, id: "expire", name: "Фон с истекающим сроком", deleteUntil: deadline },
+    { ...wallpaper, id: "foreign", name: "Чужой фон", author: "friend", mine: false },
+  ];
+  await page.route("**/api/wallpapers**", async (route) => {
+    if (route.request().method() === "DELETE") {
+      expect(new URL(route.request().url()).pathname).toBe("/api/wallpapers/delete");
+      items = items.filter((item) => item.id !== "delete");
+      return route.fulfill({ status: 204 });
+    }
+    return route.fulfill({ json: { items, totalPages: 1 } });
+  });
+  await page.goto(`${origin}/settings`);
+  await page.getByRole("tab", { name: "Визуал" }).click();
+  const remove = (name: string) => page.locator(".wallpaper-tile").filter({ hasText: name }).getByRole("button", { name: "Удалить фон из каталога" });
+  await expect(remove("Удаляемый фон")).toBeVisible();
+  await expect(remove("Чужой фон")).toHaveCount(0);
+  await page.getByRole("button", { name: "Мастерская фонов" }).click();
+  const workshop = page.getByRole("dialog", { name: "Мастерская фонов" });
+  await expect(workshop.getByRole("button", { name: "Удалить фон из каталога" })).toHaveCount(2);
+  page.once("dialog", (dialog) => void dialog.accept());
+  await workshop.locator(".wallpaper-tile").filter({ hasText: "Удаляемый фон" }).getByRole("button", { name: "Удалить фон из каталога" }).click();
+  await expect(workshop.getByText("Удаляемый фон")).toHaveCount(0);
+  await page.clock.fastForward(61_000);
+  await expect(workshop.getByRole("button", { name: "Удалить фон из каталога" })).toHaveCount(0);
+  await expect(workshop.getByText("Фон с истекающим сроком")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByText("Удаляемый фон")).toHaveCount(0);
+  await expect(remove("Фон с истекающим сроком")).toHaveCount(0);
+});
+
 test("single photo is centered and clipped in personal and community posts", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);

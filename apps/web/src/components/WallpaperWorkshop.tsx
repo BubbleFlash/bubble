@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { WALLPAPER_NAME_MAX_LENGTH, type WallpaperDTO, type WallpaperView } from "@commune/shared";
-import { useWallpaperReaction, useWallpapers } from "../hooks/useWallpapers";
+import { useWallpaperReaction, useWallpaperRemoval, useWallpapers } from "../hooks/useWallpapers";
 import WallpaperUploadDialog from "./WallpaperUploadDialog";
 import { assetUrl } from "../lib/api";
 import WallpaperTileActions from "./WallpaperTileActions";
@@ -41,6 +41,7 @@ export default function WallpaperWorkshop({
   const queryClient = useQueryClient();
   const key = ["wallpapers", userId];
   const reaction = useWallpaperReaction(userId);
+  const removal = useWallpaperRemoval(userId);
 
   useEffect(() => {
     const element = dialog.current!;
@@ -146,6 +147,7 @@ export default function WallpaperWorkshop({
                     {reaction.error.message}
                   </p>
                 )}
+                {removal.error && <p role="alert" className="error">{removal.error.message}</p>}
                 {(query.isPending || query.isPlaceholderData) && (
                   <p role="status">Загружаем фоны…</p>
                 )}
@@ -179,6 +181,7 @@ export default function WallpaperWorkshop({
                       <WallpaperTileActions
                         item={item}
                         reaction={reaction}
+                        removal={removal}
                         onReport={() => {
                           reportTriggerId.current = item.id;
                           setReportTarget(item);

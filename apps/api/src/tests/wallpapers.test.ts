@@ -132,6 +132,26 @@ describe("wallpaper workshop", () => {
     });
   });
 
+  it("withdraws only the viewer's still-eligible wallpaper in one write", async () => {
+    const update = vi.spyOn(Wallpaper, "updateOne").mockResolvedValueOnce({ matchedCount: 1 } as never)
+      .mockResolvedValueOnce({ matchedCount: 0 } as never);
+    const path = `/api/wallpapers/${wallpaperId}`;
+    expect((await request(app).delete(path)).status).toBe(401);
+    expect((await request(app).delete(path).set(auth)).status).toBe(204);
+    expect((await request(app).delete(path).set(auth)).status).toBe(403);
+    const [filter] = update.mock.calls[0]!;
+    expect(filter).toMatchObject({
+      _id: wallpaperId.toString(),
+      author: viewer.toString(),
+      withdrawnAt: { $exists: false },
+      moderationState: { $nin: ["hidden", "removed", "withdrawn"] },
+      createdAt: { $gt: expect.any(Date), $lte: expect.any(Date) },
+    });
+    const { $gt, $lte } = (filter as { createdAt: { $gt: Date; $lte: Date } }).createdAt;
+    expect($lte.getTime() - $gt.getTime()).toBe(300_000);
+    expect(update).toHaveBeenNthCalledWith(1, filter, expect.objectContaining({ $set: { withdrawnAt: $lte } }));
+  });
+
   it("keeps a published image after its last user stops using it", async () => {
     vi.spyOn(Comment, "exists").mockResolvedValue(null);
     vi.spyOn(Community, "exists").mockResolvedValue(null);

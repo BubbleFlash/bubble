@@ -812,6 +812,32 @@ integration("moderation on isolated MongoDB", () => {
     expect(storage.deleteObject).toHaveBeenCalledTimes(2);
   });
 
+  it("allows an author to remove a recent wallpaper from the catalog without preventing moderation", async () => {
+    const author = await User.create({ username: "wallpaper_author", email: "wallpaper_author@example.invalid", passwordHash: "test", emailVerified: true });
+    const authorAuth = { Authorization: "Bearer " + signAccessToken(String(author._id)) };
+    const createWallpaper = (name: string) => Wallpaper.create({ author: author._id, name, imageUrl: "/uploads/" + randomUUID().replaceAll("-", "") + ".png" });
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR2QAAAAASUVORK5CYII=", "base64");
+    const published = await app.post("/api/wallpapers").set(authorAuth).field("name", "Withdrawal check").attach("file", png, "pixel.png");
+    expect(published.status).toBe(201);
+    const recent = (await Wallpaper.findOne({ imageUrl: published.body.url }))!;
+    const old = await createWallpaper("Withdrawal expired");
+    await Wallpaper.collection.updateOne({ _id: old._id }, { $set: { createdAt: new Date(Date.now() - 300_000) } });
+    const path = `/api/wallpapers/${recent._id}`;
+    const read = (headers: { Authorization: string }) => app.get("/api/wallpapers").query({ q: "Withdrawal check", view: "new" }).set(headers);
+    expect((await read(authorAuth)).body.items).toMatchObject([{ id: String(recent._id), mine: true, deleteUntil: expect.any(Number) }]);
+    expect((await read(auth("reporter"))).body.items[0].deleteUntil).toBeUndefined();
+    expect((await app.delete(path).set(auth("reporter"))).status).toBe(403);
+    expect((await app.delete(`/api/wallpapers/${old._id}`).set(authorAuth)).status).toBe(403);
+    const responses = await Promise.all([app.delete(path).set(authorAuth), app.delete(path).set(authorAuth)]);
+    expect(responses.map(({ status }) => status).sort()).toEqual([204, 403]);
+    expect((await read(authorAuth)).body.items).toEqual([]);
+    expect((await read(auth("reporter"))).body.items).toEqual([]);
+    expect((await app.put(`${path}/favorite`).set(auth("reporter"))).status).toBe(404);
+    expect((await post("moderator", `/moderation/content/wallpaper/${recent._id}`, { state: "hidden", reason: "Проверка" })).status).toBe(204);
+    expect((await post("moderator", `/moderation/content/wallpaper/${recent._id}`, { state: "published", reason: "Пересмотр" })).status).toBe(204);
+    expect((await read(authorAuth)).body.items).toEqual([]);
+  });
+
   it("preserves historical accounts and closes comment and wallpaper reports", async () => {
     const legacyId = new mongoose.Types.ObjectId();
     await User.create({ _id: legacyId, username: "legacy", email: "legacy@example.invalid", passwordHash: "test", banned: true });
