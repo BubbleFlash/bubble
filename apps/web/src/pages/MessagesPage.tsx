@@ -880,25 +880,26 @@ function Thread({ id }: { id: string }) {
             >
               <div className={`bubble${m.hasRepost || m.musicAttachments?.length || m.imageIds?.length || splitLinks(m.text).some((part) => part.href) ? " bubble--music" : ""}`}
                onContextMenu={(event) => {
-  if (!canOpenMenu) return;
+                  if (!canOpenMenu) return;
 
-  const target = event.target as HTMLElement | null;
-  const isImage = Boolean(target?.closest("img"));
-  const viewerOpen = Boolean(
-    target?.closest('[data-media-viewer="true"], .media-viewer, .lightbox')
-  );
+                  const target = event.target instanceof Element ? event.target : null;
+                  const isImage = Boolean(target?.closest("img"));
+                  const viewerOpen = Boolean(
+                    target?.closest('[data-media-viewer="true"], .media-viewer, .lightbox')
+                  );
 
-  if (viewerOpen && isImage) return;
+                  // В полноэкранном просмотрщике отдаём управление нативному меню браузера
+                  if (viewerOpen && isImage) return;
 
-  event.preventDefault();
-  cancelLongPress();
-  const rect = event.currentTarget.getBoundingClientRect();
-  setMessageMenu({
-    message: m,
-    x: event.clientX || rect.right,
-    y: event.clientY || rect.top,
-  });
-}}
+                  event.preventDefault();
+                  cancelLongPress();
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  setMessageMenu({
+                    message: m,
+                    x: event.clientX || rect.right,
+                    y: event.clientY || rect.top,
+                  });
+                }}
                 onPointerDown={(event) => {
                   if (!canOpenMenu || event.pointerType !== "touch" || !event.isPrimary) return;
                   cancelLongPress();
