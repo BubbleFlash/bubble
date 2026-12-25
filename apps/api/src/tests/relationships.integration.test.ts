@@ -84,6 +84,34 @@ integration("relationships with isolated local MongoDB", () => {
     await Follow.deleteMany({ $or: [{ follower: owner, following: viewer }, { follower: viewer, following: owner }] });
   });
 
+  it("notifies the requester once on acceptance and never on decline or cancellation", async () => {
+    const senderAuth = { Authorization: `Bearer ${signAccessToken(String(owner))}` };
+    const accepted = { user: owner, actor: viewer, type: "follow", friendRequestAccepted: true };
+    await Follow.deleteMany({ $or: [{ follower: owner, following: viewer }, { follower: viewer, following: owner }] });
+    await Notification.deleteMany({ $or: [{ user: owner, actor: viewer }, { user: viewer, actor: owner }] });
+
+    expect((await request(app).put("/api/users/viewer/follow").set(senderAuth)).status).toBe(200);
+    expect((await request(app).delete("/api/users/owner/friend-request").set(auth)).status).toBe(204);
+    expect(await Notification.countDocuments(accepted)).toBe(0);
+    expect((await request(app).delete("/api/users/viewer/follow").set(senderAuth)).status).toBe(200);
+
+    expect((await request(app).put("/api/users/viewer/follow").set(senderAuth)).status).toBe(200);
+    expect((await request(app).delete("/api/users/viewer/follow").set(senderAuth)).status).toBe(200);
+    expect(await Notification.countDocuments(accepted)).toBe(0);
+
+    expect((await request(app).put("/api/users/viewer/follow").set(senderAuth)).status).toBe(200);
+    const replies = await Promise.all(Array.from({ length: 5 }, () => request(app).put("/api/users/owner/follow").set(auth)));
+    expect(replies.every((reply) => reply.status === 200)).toBe(true);
+    expect(await Notification.countDocuments(accepted)).toBe(1);
+    const response = await request(app).get("/api/notifications").set(senderAuth);
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual(expect.arrayContaining([expect.objectContaining({
+      type: "follow", friendRequestAccepted: true, actor: expect.objectContaining({ username: "viewer" }), read: false,
+    })]));
+    await Follow.deleteMany({ $or: [{ follower: owner, following: viewer }, { follower: viewer, following: owner }] });
+    await Notification.deleteMany({ $or: [{ user: owner, actor: viewer }, { user: viewer, actor: owner }] });
+  });
+
   it("keeps online people first across pages when their presence changes", async () => {
     const snapshot = vi.spyOn(realtime, "onlineUserSnapshot").mockResolvedValue([String(owner), String(third)]);
     const first = await request(app).get("/api/search/people?limit=1").set(auth);

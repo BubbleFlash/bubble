@@ -69,7 +69,6 @@ describe("POST /api/communities", () => {
   });
 
   it("creates the community and makes the creator its owner", async () => {
-    vi.spyOn(Community, "countDocuments").mockResolvedValue(0 as never);
     vi.spyOn(Community, "exists").mockResolvedValue(null);
     const index = vi.spyOn(Community.collection, "createIndex").mockResolvedValue("unique_protected_community_slug");
     const created = community();
@@ -86,8 +85,7 @@ describe("POST /api/communities", () => {
     );
   });
 
-  it("answers 409 for a taken address and 403 past the per-user limit", async () => {
-    vi.spyOn(Community, "countDocuments").mockResolvedValue(0 as never);
+  it("answers 409 for a taken address, including a concurrent claim", async () => {
     vi.spyOn(Community.collection, "createIndex").mockResolvedValue("unique_protected_community_slug");
     const exists = vi.spyOn(Community, "exists").mockResolvedValueOnce({ _id: oid() } as never).mockResolvedValue(null);
     const create = vi.spyOn(Community, "create").mockRejectedValue(
@@ -98,9 +96,6 @@ describe("POST /api/communities", () => {
     expect(create).not.toHaveBeenCalled();
     expect((await request(app).post("/api/communities").set(auth).send(body)).status).toBe(409);
     expect(create).toHaveBeenCalledOnce();
-
-    vi.spyOn(Community, "countDocuments").mockResolvedValue(5 as never);
-    expect((await request(app).post("/api/communities").set(auth).send(body)).status).toBe(403);
   });
 });
 

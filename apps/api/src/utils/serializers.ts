@@ -27,6 +27,7 @@ interface UserLike {
   bio?: string | null;
   avatarUrl?: string | null;
   avatarFrame?: AvatarFrame | null;
+  nicknameBadge?: PublicUser["nicknameBadge"] | null;
   role?: string | null;
   sessionVersion?: number | null;
   banned?: boolean | null;
@@ -40,9 +41,11 @@ interface UserLike {
 export interface PopulatedAuthor {
   _id: Types.ObjectId;
   username: string;
+  role?: string | null;
   displayName?: string | null;
   avatarUrl?: string | null;
   avatarFrame?: AvatarFrame | null;
+  nicknameBadge?: PublicUser["nicknameBadge"] | null;
   plusUntil?: Date | null;
   deletionExpiresAt?: Date | null;
   anonymizedAt?: Date | null;
@@ -84,11 +87,12 @@ export interface PopulatedComment {
 export interface PopulatedNotification {
   _id: Types.ObjectId;
   type: NotificationType;
-  actor: { _id: Types.ObjectId; username: string; displayName?: string | null; avatarUrl?: string | null; avatarFrame?: PopulatedAuthor["avatarFrame"] };
+  actor: { _id: Types.ObjectId; username: string; displayName?: string | null; avatarUrl?: string | null; nicknameBadge?: PopulatedAuthor["nicknameBadge"]; avatarFrame?: PopulatedAuthor["avatarFrame"] };
   post: Types.ObjectId | null;
   comment?: Types.ObjectId | null;
   postComment?: boolean;
   repostedComment?: boolean | null;
+  friendRequestAccepted?: boolean | null;
   read: boolean;
   createdAt: Date;
 }
@@ -121,7 +125,7 @@ export const toAuthor = (a: PopulatedAuthor) => a.deletionExpiresAt || a.anonymi
   username: a.username,
   displayName: a.displayName ?? undefined,
   avatarUrl: a.avatarUrl ?? null,
-  avatarFrame: a.avatarFrame ?? undefined,
+  nicknameBadge: a.nicknameBadge ?? undefined, avatarFrame: a.avatarFrame ?? undefined,
   plus: isPlusActive(a.plusUntil),
 });
 
@@ -132,7 +136,7 @@ export function toPublicUser(u: UserLike): PublicUser {
     displayName: u.displayName ?? undefined,
     bio: u.bio ?? "",
     avatarUrl: u.avatarUrl ?? null,
-    avatarFrame: u.avatarFrame ?? undefined,
+    nicknameBadge: u.nicknameBadge ?? undefined, avatarFrame: u.avatarFrame ?? undefined,
     role: u.role === "admin" || u.role === "moderator" || u.role === "juniorModerator" ? u.role : "user",
     plus: isPlusActive(u.plusUntil),
     emailVerified: Boolean(u.emailVerified),
@@ -223,11 +227,12 @@ export function toNotificationDTO(n: PopulatedNotification): NotificationDTO {
   return {
     id: n._id.toString(),
     type: n.type,
-    actor: { id: n.actor._id.toString(), username: n.actor.username, displayName: n.actor.displayName ?? undefined, avatarUrl: n.actor.avatarUrl ?? null, avatarFrame: n.actor.avatarFrame ?? undefined },
+    actor: { id: n.actor._id.toString(), username: n.actor.username, displayName: n.actor.displayName ?? undefined, avatarUrl: n.actor.avatarUrl ?? null, nicknameBadge: n.actor.nicknameBadge ?? undefined, avatarFrame: n.actor.avatarFrame ?? undefined },
     postId: n.post ? n.post.toString() : null,
     ...(n.comment ? { commentId: n.comment.toString() } : {}),
     ...(n.postComment ? { postComment: true } : {}),
     ...(n.repostedComment ? { repostedComment: true } : {}),
+    ...(n.friendRequestAccepted ? { friendRequestAccepted: true } : {}),
     read: n.read,
     createdAt: n.createdAt.toISOString(),
   };

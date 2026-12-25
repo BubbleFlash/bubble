@@ -1,3 +1,4 @@
+import { Types } from "mongoose";
 import { Comment } from "../models/Comment.js";
 import { CommentLike } from "../models/CommentLike.js";
 import { CommentReport, commentReportsForPost, commentReportTarget } from "../models/CommentReport.js";
@@ -11,6 +12,8 @@ import { Wallpaper, WallpaperReaction, WallpaperReport } from "../models/Wallpap
 import { User } from "../models/User.js";
 import { disconnectUser } from "./realtime.js";
 import { deleteUploadIfUnused } from "./uploadService.js";
+
+export const pendingContentReview = { moderationState: "hidden", moderationReviewPending: true } as const;
 
 /**
  * Deletes a post and everything attached to it (comments, likes, notifications, image).
@@ -65,13 +68,14 @@ export async function changeContent(
   who: { id: string; role: string },
   why: string,
   reportId?: string,
+  reviewEventId?: string,
 ) {
   if (next === "removed") {
     await permanentlyRemoveContent(kind, target, who, why, reportId);
     return;
   }
   const event = moderationEvent(who.id, who.role, next, why, { reportId });
-  const pendingReview = kind === "post" && who.role === "juniorModerator";
+  const pendingReview = next === "hidden" && who.role === "juniorModerator";
   const previous =
     next === "published"
       ? { $in: ["hidden"] }
@@ -80,13 +84,16 @@ export async function changeContent(
         : { $nin: ["removed", "withdrawn"] };
   const query = {
     _id: target,
-    ...(kind === "post" && next === "hidden" && !pendingReview
+    ...(reviewEventId ? {
+      ...pendingContentReview,
+      $expr: { $eq: [{ $arrayElemAt: ["$moderationEvents._id", -1] }, new Types.ObjectId(reviewEventId)] },
+    } : next === "hidden" && !pendingReview
       ? { $or: [{ moderationState: previous }, { moderationState: "hidden", moderationReviewPending: true }] }
       : { moderationState: previous }),
   };
   const update = {
     $set: { moderationState: next, ...(pendingReview && { moderationReviewPending: true }) },
-    ...(kind === "post" && !pendingReview && { $unset: { moderationReviewPending: 1 } }),
+    ...(!pendingReview && { $unset: { moderationReviewPending: 1 } }),
     $push: { moderationEvents: event },
   };
   const changed = await (kind === "post"
@@ -97,7 +104,7 @@ export async function changeContent(
         _id: target,
         moderationState: next,
         "moderationEvents.reportId": reportId,
-        ...(kind === "post" && next === "hidden" && { moderationReviewPending: pendingReview ? true : { $ne: true } }),
+        ...(next === "hidden" && { moderationReviewPending: pendingReview ? true : { $ne: true } }),
     };
     const retry = reportId && await (kind === "post" ? Post.exists(retryQuery) : kind === "comment" ? Comment.exists(retryQuery) : Wallpaper.exists(retryQuery));
     if (!retry) throw conflict("Content is missing or its state changed");
@@ -145,7 +152,7 @@ async function permanentlyRemoveContent(
     },
     $unset: kind === "post"
       ? { content: 1, imageUrl: 1, imageUrls: 1, musicTrackIds: 1, repost: 1, premiumContent: 1, moderationReviewPending: 1 }
-      : kind === "comment" ? { content: 1 } : { name: 1 },
+      : kind === "comment" ? { content: 1, moderationReviewPending: 1 } : { name: 1, moderationReviewPending: 1 },
     $push: { moderationEvents: event },
   };
   const previous = kind === "post"

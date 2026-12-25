@@ -1,3 +1,4 @@
+import BadgeIcon from "../components/BadgeIcon";
 import { displayNameOf } from "@commune/shared";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import Avatar from "../components/Avatar";
@@ -57,7 +58,7 @@ export default function SearchPage() {
             <Link key={u.id} to={`/u/${u.username}`} className="card person">
               <Avatar username={u.username} displayName={u.displayName} url={u.avatarUrl} frame={u.avatarFrame} size={44} trackOnline online={u.online} />
               <div>
-                <strong>{displayNameOf(u)}</strong> <PlusBadge plus={u.plus} />
+                <strong>{displayNameOf(u)}<BadgeIcon badge={u.nicknameBadge} /></strong> <PlusBadge plus={u.plus} />
                 {u.bio && <p className="muted">{u.bio}</p>}
               </div>
             </Link>

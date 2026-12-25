@@ -17,6 +17,7 @@ const postNotificationText: Record<NotificationType, string> = {
 };
 
 export function notificationText(notification: NotificationDTO) {
+  if (notification.type === "follow" && notification.friendRequestAccepted) return "принял(а) вашу заявку в друзья";
   if (notification.commentId && notification.type === "like") return "понравился ваш комментарий";
   if (notification.type === "repost" && (notification.repostedComment || notification.commentId)) return "поделился вашим комментарием";
   if (notification.commentId && notification.type === "comment" && !notification.postComment) return "ответил на ваш комментарий";

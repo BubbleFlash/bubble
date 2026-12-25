@@ -18,6 +18,8 @@ const commentSchema = new Schema(
 
 commentSchema.index({ post: 1, _id: 1 });
 commentSchema.index({ post: 1, parent: 1 });
+commentSchema.index({ imageUrls: 1 }, { sparse: true });
 commentSchema.index({ moderationState: 1, _id: -1 });
+commentSchema.index({ moderationReviewPending: 1, _id: -1 }, { partialFilterExpression: { moderationState: "hidden", moderationReviewPending: true } });
 
 export const Comment = model("Comment", commentSchema);

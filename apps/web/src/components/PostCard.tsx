@@ -1,3 +1,4 @@
+import BadgeIcon from "./BadgeIcon";
 import { displayNameOf } from "@commune/shared";
 import { pluralRu } from "../lib/plural";
 import { memo, useEffect, useId, useRef, useState } from "react";
@@ -61,13 +62,13 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
     mutationFn: () => api<void>(`${pinTarget}/posts/${post.id}/pin`, { method: post.pinned ? "DELETE" : "PUT" }),
     onSuccess: () => { void cache.invalidateQueries({ queryKey: ["feed"] }); },
   });
-  const [moderating, setModerating] = useState(false);
+  const [moderating, setModerating] = useState<"hidden" | "removed" | null>(null);
   const [reason, setReason] = useState("");
   const [customReason, setCustomReason] = useState("");
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
-  useEffect(() => { if (moderating) dialog.current?.showModal(); }, [moderating]);
-  const backdrop = useDialogBackdrop(() => { if (!moderate.isPending) setModerating(false); });
+  useEffect(() => { if (moderating && !dialog.current?.open) dialog.current?.showModal(); }, [moderating]);
+  const backdrop = useDialogBackdrop(() => { if (!moderate.isPending) setModerating(null); });
   const [commentsOpen, setCommentsOpen] = useState(retained?.commentsOpen ?? false);
   const [commentsMounted, setCommentsMounted] = useState(retained?.commentsMounted ?? false);
   const commentsDisclosure = useRef<HTMLDivElement | null>(null);
@@ -106,16 +107,23 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
   const canDelete = isAdmin || staffRemoval || (post.community ? post.communityActions?.delete : mine);
   const canEdit = Boolean(post.communityActions?.edit) || Boolean(!post.community && mine && !editExpired);
   const showEditor = editing && (canEdit || (!post.community && mine));
+  const startModeration = (state: "hidden" | "removed") => {
+    setReason("");
+    setCustomReason("");
+    moderate.reset();
+    setModerating(state);
+  };
   const controls: Array<{ label: string; icon: "pin" | "trash" | "flag" | "eye-off"; disabled?: boolean; run: () => void }> = [];
   if (feedPin.canPin) controls.push({ label: feedPin.label, icon: "pin", disabled: feedPin.disabled, run: feedPin.toggle });
   if (pinTarget && post.canPin) controls.push({ label: post.pinned ? "Открепить запись" : "Закрепить запись", icon: "pin", disabled: pin.isPending, run: () => pin.mutate() });
-  if (canDelete) controls.push({ label: "Удалить запись", icon: "trash", disabled: del.isPending || moderate.isPending, run: () => { if (staffRemoval) { setReason(""); setCustomReason(""); moderate.reset(); setModerating(true); } else if (window.confirm("Удалить эту запись?")) del.mutate(post.id); } });
+  if (canDelete) controls.push({ label: "Удалить запись", icon: "trash", disabled: del.isPending || moderate.isPending, run: () => { if (staffRemoval) startModeration("removed"); else if (window.confirm("Удалить эту запись?")) del.mutate(post.id); } });
+  if ((!mine && (isAdmin || user?.role === "moderator")) || (user?.role === "juniorModerator" && post.canHideForReview)) controls.push({ label: user?.role === "juniorModerator" ? "Скрыть запись до проверки" : "Скрыть запись", icon: "eye-off", disabled: moderate.isPending, run: () => startModeration("hidden") });
   if (!mine) controls.push({ label: "Пожаловаться", icon: "flag", run: () => setReporting(true) });
   if (!post.community && !mine && post.author.username) controls.push({ label: "Скрыть публикации пользователя", icon: "eye-off", disabled: mute.isPending, run: () => mute.mutate({ kind: "users", name: post.author.username }) });
   if (post.community) controls.push({ label: "Скрыть публикации сообщества", icon: "eye-off", disabled: mute.isPending, run: () => mute.mutate({ kind: "communities", name: post.community!.slug }) });
 
   return (
-    <article data-post-id={post.id} data-feed-keep={moderating || reporting || undefined} className={`card post post-head${inlineComments ? " feed-post" : ""}`}>
+    <article data-post-id={post.id} data-feed-keep={Boolean(moderating || reporting) || undefined} className={`card post post-head${inlineComments ? " feed-post" : ""}`}>
       {post.community ? <Link to={`/c/${post.community.slug}`} className="profile-avatar-link"><Avatar username={post.community.slug} displayName={post.community.name} url={post.community.avatarUrl} /></Link> : <ProfileAvatar username={post.author.username} displayName={post.author.displayName} url={post.author.avatarUrl} frame={post.author.avatarFrame} online={post.author.online} />}
       <div className="post-controls">
         {controls.length === 1 && <button type="button" className="btn btn-ghost post-report" title={controls[0]!.label} aria-label={controls[0]!.label} disabled={controls[0]!.disabled} onClick={controls[0]!.run}><Icon name={controls[0]!.icon} size={18} /></button>}
@@ -132,7 +140,7 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
       <div className="post-main">
         <div className="post-meta">
           {post.community ? <Link to={`/c/${post.community.slug}`} className="user-link community-name">{post.community.name}</Link> : <>
-            <Link to={`/u/${post.author.username}`} className="user-link">{displayNameOf(post.author)}</Link>
+            <Link to={`/u/${post.author.username}`} className="user-link">{displayNameOf(post.author)}<BadgeIcon badge={post.author.nicknameBadge} /></Link>
             <PlusBadge plus={post.author.plus} />
           </>}
           {inlineComments ? (
@@ -159,7 +167,7 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
         </>}
         {post.repost && <RepostCard preview={post.repost} source={`post-repost:${post.id}`} />}
         {post.community && post.author.id && <p className="muted community-post-author">
-          <Link to={`/u/${post.author.username}`}>{displayNameOf(post.author)}</Link>
+          <Link to={`/u/${post.author.username}`}>{displayNameOf(post.author)}<BadgeIcon badge={post.author.nicknameBadge} /></Link>
           {post.hideAuthor && <span title="Автор скрыт для остальных пользователей" aria-label="Автор скрыт для остальных пользователей"><Icon name="eye-off" size={15} /></span>}
         </p>}
         <div className="post-actions">
@@ -189,13 +197,13 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
         {pin.error && <p className="error" role="alert">{pin.error.message}</p>}
         {feedPin.error && <p className="error" role="alert">{feedPin.error}</p>}
         {mute.error && <p className="error" role="alert">{mute.error.message}</p>}
-        {moderating && <dialog ref={dialog} {...backdrop} className="aero-dialog moderation-dialog post-moderation-dialog" aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); if (!moderate.isPending) setModerating(false); }}>
-          <AeroTitlebar closeLabel="Закрыть окно" onClose={() => { if (!moderate.isPending) setModerating(false); }}><h2 id={titleId}>Удалить запись</h2></AeroTitlebar>
-          <form className="aero-dialog__body moderation-action" onSubmit={(event) => { event.preventDefault(); const selected = reason === "other" ? customReason.trim() : reason; if (selected) moderate.mutate({ id: post.id, reason: selected }, { onSuccess: () => setModerating(false) }); }}>
-            <p>Запись будет удалена без возможности восстановления. Причина сохранится в журнале модерации.</p>
+        {moderating && <dialog ref={dialog} {...backdrop} className="aero-dialog moderation-dialog post-moderation-dialog" aria-labelledby={titleId} onCancel={(event) => { event.preventDefault(); if (!moderate.isPending) setModerating(null); }}>
+          <AeroTitlebar closeLabel="Закрыть окно" onClose={() => { if (!moderate.isPending) setModerating(null); }}><h2 id={titleId}>{moderating === "hidden" ? user?.role === "juniorModerator" ? "Скрыть запись до проверки" : "Скрыть запись" : "Удалить запись"}</h2></AeroTitlebar>
+          <form className="aero-dialog__body moderation-action" onSubmit={(event) => { event.preventDefault(); const selected = reason === "other" ? customReason.trim() : reason; if (selected) moderate.mutate({ id: post.id, reason: selected, state: moderating }, { onSuccess: () => setModerating(null) }); }}>
+            <p>{moderating === "hidden" ? "Запись исчезнет с сайта. Модератор или администратор сможет подтвердить скрытие или восстановить её." : "Запись будет удалена без возможности восстановления. Причина сохранится в журнале модерации."}</p>
             <label>Причина<select required value={reason} onChange={(event) => setReason(event.target.value)}><option value="">Выберите причину</option>{violationReasons.map((option) => <option key={option} value={option}>{option}</option>)}<option value="other">Другая причина</option></select></label>
             {reason === "other" && <label>Укажите причину<textarea required maxLength={500} value={customReason} onChange={(event) => setCustomReason(event.target.value)} /></label>}
-            <div className="moderation-buttons"><button className="btn" disabled={!reason || (reason === "other" && !customReason.trim()) || moderate.isPending}>Удалить</button><button type="button" className="btn btn-outline" disabled={moderate.isPending} onClick={() => setModerating(false)}>Отмена</button></div>
+            <div className="moderation-buttons"><button className="btn" disabled={!reason || (reason === "other" && !customReason.trim()) || moderate.isPending}>{moderating === "hidden" ? "Скрыть" : "Удалить"}</button><button type="button" className="btn btn-outline" disabled={moderate.isPending} onClick={() => setModerating(null)}>Отмена</button></div>
             {moderate.error && <p className="error" role="alert">{moderate.error.message}</p>}
           </form>
         </dialog>}

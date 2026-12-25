@@ -1,3 +1,4 @@
+import BadgeIcon from "../components/BadgeIcon";
 import { useProfile } from "../hooks/useSocial";
 import { displayNameOf } from "@commune/shared";
 import { useEffect, useRef, useState } from "react";
@@ -38,7 +39,7 @@ function PersonRow({ person, tab, isMe }: { person: UserSummaryDTO; tab: Tab; is
     <div className="card person friend-list-row">
       <Link className="friend-person-link" to={`/u/${encodeURIComponent(person.username)}`}>
         <Avatar username={person.username} displayName={person.displayName} url={person.avatarUrl} frame={person.avatarFrame} size={44} trackOnline online={person.online} />
-        <strong>{displayNameOf(person)}</strong>
+        <strong>{displayNameOf(person)}<BadgeIcon badge={person.nicknameBadge} /></strong>
         <PlusBadge plus={person.plus} />
       </Link>
       {isMe && (tab !== "people" || person.id !== user?.id) && (

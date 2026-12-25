@@ -13,6 +13,7 @@ const wallpaperSchema = new Schema(
   { timestamps: { createdAt: true, updatedAt: false } },
 );
 wallpaperSchema.index({ moderationState: 1, _id: -1 });
+wallpaperSchema.index({ moderationReviewPending: 1, _id: -1 }, { partialFilterExpression: { moderationState: "hidden", moderationReviewPending: true } });
 
 const reactionSchema = new Schema({
   wallpaper: { type: Schema.Types.ObjectId, ref: "Wallpaper", required: true },

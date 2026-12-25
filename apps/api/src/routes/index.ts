@@ -1,3 +1,4 @@
+import * as badges from "../controllers/badgeController.js";
 import { Router } from "express";
 import type { RequestHandler } from "express";
 import {
@@ -551,15 +552,23 @@ router.get(
 router.get("/moderation/notices", requireAuth, asyncHandler(moderation.ownNotices));
 router.get("/moderation/reports", ...moderationAccess, asyncHandler(moderation.listReports));
 router.post("/moderation/reports/:kind/:id", ...staff, asyncHandler(moderation.decideReport));
-router.get("/moderation/content", ...staff, asyncHandler(moderation.listContent));
-router.get("/moderation/content/:kind/:id/images/:index", ...staff, asyncHandler(moderation.contentImage));
+router.get("/moderation/content", ...moderationAccess, asyncHandler(moderation.listContent));
+router.get("/moderation/review-count", ...staff, asyncHandler(moderation.reviewCount));
+router.get("/moderation/content/:kind/:id/images/:index", ...moderationAccess, asyncHandler(moderation.contentImage));
 router.post("/moderation/content/:kind/:id", ...moderationAccess, asyncHandler(moderation.moderateContent));
 router.get("/moderation/users", ...moderationAccess, asyncHandler(moderation.listUsers));
 router.get("/moderation/users/:id", ...moderationAccess, asyncHandler(moderation.getUser));
 router.post("/moderation/users/:id/warnings/:warningId/lift", ...staff, asyncHandler(moderation.liftWarning));
 router.post("/moderation/users/:id/measures", ...moderationAccess, asyncHandler(moderation.applyMeasure));
 router.patch("/moderation/users/:id/role", ...staff, asyncHandler(moderation.changeRole));
-router.get("/moderation/history", ...staff, asyncHandler(moderation.history));
+router.get("/moderation/history", ...moderationAccess, asyncHandler(moderation.history));
+router.get("/badges/:id/icon", asyncHandler(badges.icon));
+router.get("/moderation/badges", ...staff, asyncHandler(badges.list));
+router.post("/moderation/badges", ...staff, uploadLimiter, parseImageUpload, asyncHandler(badges.create));
+router.delete("/moderation/badges/:id", ...staff, asyncHandler(badges.remove));
+router.get("/moderation/users/:userId/badges", ...staff, asyncHandler(badges.owned));
+router.put("/moderation/users/:userId/badges/:id", ...staff, asyncHandler(badges.grant));
+router.delete("/moderation/users/:userId/badges/:id", ...staff, asyncHandler(badges.revoke));
 router.post("/moderation/games", ...staff, validate(gameLinkSchema), asyncHandler(gameCatalog.add));
 router.put("/moderation/games/help", ...staff, validate(gameCatalogHelpSchema), asyncHandler(gameCatalog.updateHelp));
 router.patch("/moderation/games/:id", ...staff, validate(gameLinkSchema), asyncHandler(gameCatalog.edit));
@@ -642,6 +651,11 @@ router.post(
   requireActive,
   accountActionLimiter("message"),
   asyncHandler(messages.start),
+);
+router.patch(
+  "/messages/:id/mute",
+  requireAuth,
+  asyncHandler(messages.setMute),
 );
 router.get(
   "/messages/:id",

@@ -6,7 +6,6 @@ import type { CommunityMemberDTO, CommunityPermissions, CommunityRole, Page } fr
 import { Community, ensureCommunitySlugIndex } from "../models/Community.js";
 import { Post } from "../models/Post.js";
 import { User } from "../models/User.js";
-import { isPlusActive } from "../utils/plan.js";
 import { Membership } from "../models/Membership.js";
 import { env } from "../config/env.js";
 import { badRequest, conflict, forbidden, isDuplicateKey, notFound } from "../utils/errors.js";
@@ -16,8 +15,6 @@ import { sendPostPage } from "./postController.js";
 import { deleteUploadIfUnused } from "../services/uploadService.js";
 import { communityMembership, communityPermissions, communityRole, meetsCommunityRole } from "../services/communityAccess.js";
 
-const MAX_COMMUNITIES_FREE = 5;
-const MAX_COMMUNITIES_PLUS = 20;
 const LIST_LIMIT = 30;
 
 async function findBySlug(raw: string | undefined) {
@@ -72,20 +69,6 @@ export async function create(req: Request, res: Response) {
     name: string;
     description: string;
   };
-
-  // A cap keeps one account from claiming every good name.
-  const [owned, owner] = await Promise.all([
-    Community.countDocuments({ creator: req.userId }),
-    User.findById(req.userId).select("plusUntil").lean(),
-  ]);
-  const cap = isPlusActive(owner?.plusUntil) ? MAX_COMMUNITIES_PLUS : MAX_COMMUNITIES_FREE;
-  if (owned >= cap) {
-    throw forbidden(
-      cap === MAX_COMMUNITIES_FREE
-        ? `You can create up to ${cap} communities. Commune Plus raises this to ${MAX_COMMUNITIES_PLUS}.`
-        : `You can create up to ${cap} communities`,
-    );
-  }
 
   await assertCommunitySlugAvailable(slug);
   let community;
@@ -247,11 +230,11 @@ export async function removeMember(req: Request, res: Response) {
 
 interface ListedMember {
   _id: Types.ObjectId;
-  user: { _id: Types.ObjectId; username: string; displayName?: string | null; avatarUrl?: string | null };
+  user: { _id: Types.ObjectId; username: string; nicknameBadge?: import("@commune/shared").ProfileBadge | null; displayName?: string | null; avatarUrl?: string | null };
 }
 
 function presentMember(user: ListedMember["user"], role: CommunityRole): CommunityMemberDTO {
-  return { id: String(user._id), username: user.username, displayName: user.displayName, avatarUrl: user.avatarUrl, role };
+  return { id: String(user._id), username: user.username, displayName: user.displayName, nicknameBadge: user.nicknameBadge ?? undefined, avatarUrl: user.avatarUrl, role };
 }
 
 async function listMembers(req: Request, res: Response, managers: boolean, publicTeam = false) {
@@ -267,7 +250,7 @@ async function listMembers(req: Request, res: Response, managers: boolean, publi
   const hidden = new Set((community.hiddenTeam ?? []).map(String));
   const items: CommunityMemberDTO[] = [];
   if (managers && !cursor) {
-    const owner = await User.findById(community.creator).select("username displayName avatarUrl").lean();
+    const owner = await User.findById(community.creator).select("username displayName avatarUrl nicknameBadge").lean();
     if (owner && (!publicTeam || !hidden.has(String(owner._id))) && (!pattern || pattern.test(owner.username) || pattern.test(owner.displayName ?? ""))) {
       items.push({ ...presentMember(owner, "owner"), note: community.managerNotes?.[String(owner._id)] ?? "", visibleInTeam: !hidden.has(String(owner._id)) });
     }
@@ -277,7 +260,7 @@ async function listMembers(req: Request, res: Response, managers: boolean, publi
     { $match: { community: community._id, user: publicTeam ? { $nin: [community.creator, ...(community.hiddenTeam ?? [])] } : { $ne: community.creator }, _id: idFilter } },
     { $sort: { _id: 1 } },
     { $lookup: { from: User.collection.name, localField: "user", foreignField: "_id", as: "user",
-      pipeline: [{ $project: { username: 1, displayName: 1, avatarUrl: 1 } }] } },
+      pipeline: [{ $project: { username: 1, displayName: 1, avatarUrl: 1, nicknameBadge: 1 } }] } },
     { $unwind: "$user" },
     ...(pattern ? [{ $match: { $or: [{ "user.username": pattern }, { "user.displayName": pattern }] } }] : []),
     { $limit: limit + 1 },

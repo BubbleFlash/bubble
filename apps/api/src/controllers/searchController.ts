@@ -42,7 +42,7 @@ export async function users(_req: Request, res: Response) {
     .sort({ username: 1 })
     .skip((page - 1) * SEARCH_PAGE_SIZE)
     .limit(SEARCH_PAGE_SIZE + 1)
-    .select("username displayName bio avatarUrl avatarFrame plusUntil")
+    .select("username displayName bio avatarUrl avatarFrame nicknameBadge plusUntil")
     .lean();
 
   const { items, nextCursor } = paginate(rows, page);
@@ -55,6 +55,7 @@ export async function users(_req: Request, res: Response) {
       displayName: u.displayName ?? undefined,
       bio: u.bio ?? "",
       avatarUrl: u.avatarUrl ?? null,
+      nicknameBadge: u.nicknameBadge ?? undefined,
       avatarFrame: u.avatarFrame ?? undefined,
       plus: isPlusActive(u.plusUntil),
     })),
@@ -79,7 +80,7 @@ export async function people(req: Request, res: Response) {
     ...usableAccountFilter(),
     ...(q ? { $or: [{ displayName: prefix }, { username: prefix }] } : {}),
   };
-  const select = "username displayName bio avatarUrl avatarFrame plusUntil";
+  const select = "username displayName bio avatarUrl avatarFrame nicknameBadge plusUntil";
   const fetchPhase = (current: number, before: string | undefined, count: number) => User.find({ ...filter,
     _id: { [current === 0 ? "$in" : "$nin"]: snapshot.online, ...(before ? { $lt: new mongoose.Types.ObjectId(before) } : {}) },
   }).sort({ _id: -1 }).limit(count).select(select).lean();
@@ -98,6 +99,7 @@ export async function people(req: Request, res: Response) {
   const body: Page<UserSummaryDTO> = {
     items: items.map((u) => ({ id: u._id.toString(), online: online.has(String(u._id)), username: u.username,
       displayName: u.displayName ?? undefined, bio: u.bio ?? "", avatarUrl: u.avatarUrl ?? null,
+      nicknameBadge: u.nicknameBadge ?? undefined,
       avatarFrame: u.avatarFrame ?? undefined, plus: isPlusActive(u.plusUntil),
       followedByMe: followed.has(String(u._id)), followsMe: followers.has(String(u._id)) })),
     nextCursor: rows.length > limit ? `${snapshot._id}|${phase === 1 || items.length > first.length ? 1 : 0}|${items[items.length - 1]!._id}` : null,
@@ -117,6 +119,6 @@ export async function posts(req: Request, res: Response) {
     .lean()) as unknown as PopulatedPost[];
 
   const { items, nextCursor } = paginate(rows, page);
-  const body: Page<PostDTO> = { items: await presentPosts(req.userId!, items), nextCursor };
+  const body: Page<PostDTO> = { items: await presentPosts(req.userId!, items, req.userRole), nextCursor };
   res.json(body);
 }

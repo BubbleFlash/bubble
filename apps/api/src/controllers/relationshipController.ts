@@ -27,6 +27,7 @@ type Row = {
     displayName?: string | null;
     bio?: string;
     avatarUrl?: string | null;
+    nicknameBadge?: import("@commune/shared").ProfileBadge;
     avatarFrame?: AvatarFrame | null;
     plusUntil?: Date | null;
   };
@@ -152,6 +153,7 @@ async function page(owner: Types.ObjectId, query: Query): Promise<Page<UserSumma
         "person.displayName": 1,
         "person.bio": 1,
         "person.avatarUrl": 1,
+        "person.nicknameBadge": 1,
         "person.avatarFrame": 1,
         "person.plusUntil": 1,
       },
@@ -171,6 +173,7 @@ async function page(owner: Types.ObjectId, query: Query): Promise<Page<UserSumma
       displayName: person.displayName ?? undefined,
       bio: person.bio ?? "",
       avatarUrl: person.avatarUrl ?? null,
+      nicknameBadge: person.nicknameBadge,
       avatarFrame: person.avatarFrame ?? undefined,
       plus: isPlusActive(person.plusUntil),
     })),

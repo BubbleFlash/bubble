@@ -1,3 +1,4 @@
+import sharp from "sharp";
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import request from "supertest";
@@ -49,6 +50,63 @@ integration("moderation on isolated MongoDB", () => {
     await mongoose.disconnect();
   });
 
+  it("limits badge management to staff and keeps private choices out of other profiles", async () => {
+    const junior = await User.create({ username: "badge_junior", role: "juniorModerator", email: "badge@example.invalid", passwordHash: "test" });
+    const juniorAuth = { Authorization: "Bearer " + signAccessToken(String(junior._id), 0) };
+    const catalog = "/api/moderation/badges";
+    const path = "/api/moderation/users/" + ids.reporter + "/badges";
+    for (const headers of [juniorAuth, auth("user")]) {
+      await app.get(catalog).set(headers).expect(403);
+      await app.post(catalog).set(headers).expect(403);
+      await app.delete(catalog + "/" + ids.user).set(headers).expect(403);
+      await app.get(path).set(headers).expect(403);
+      await app.put(path + "/" + ids.user).set(headers).expect(403);
+      await app.delete(path + "/" + ids.user).set(headers).expect(403);
+    }
+    await User.deleteOne({ _id: junior._id });
+    await app.post(catalog).set(auth("admin")).field("caption", "Test").attach("file", Buffer.from("invalid"), "bad.png").expect(400);
+    const png = await sharp({ create: { width: 20, height: 10, channels: 4, background: "red" } }).png().toBuffer();
+    const { body: badge } = await app.post(catalog).set(auth("moderator")).field("caption", "Участник").attach("file", png, "badge.png").expect(201);
+    await app.get("/api/badges/" + badge.id + "/icon").expect("Content-Type", /webp/).expect(200);
+    expect((await app.get(catalog).set(auth("admin"))).body.items).toContainEqual(badge);
+    const settings = { nickname: badge.id, hidden: [badge.id] };
+    const save = (badgeSettings: object) => app.patch("/api/users/me").set(auth("reporter")).send({ badgeSettings });
+    await save(settings).expect(400);
+    await Promise.all([auth("admin"), auth("moderator")].map(headers => app.put(path + "/" + badge.id).set(headers).expect(204)));
+    await app.get(path).set(auth("moderator")).expect(200, [badge]);
+    const profile = (who: keyof typeof ids) => app.get("/api/users/reporter").set(auth(who));
+    expect((await profile("user")).body.badges).toEqual([badge]);
+    await save(settings).expect(200);
+    expect((await profile("reporter")).body).toMatchObject({ badges: [badge], hiddenBadgeIds: [badge.id] });
+    const other = (await profile("user")).body;
+    expect(other).toMatchObject({ badges: [], nicknameBadge: badge });
+    expect(other.hiddenBadgeIds).toBeUndefined();
+    await save({ nickname: null, hidden: [] }).expect(200);
+    expect((await profile("user")).body.nicknameBadge).toBeUndefined();
+    await save(settings).expect(200);
+    await app.delete(path + "/" + badge.id).set(auth("moderator")).expect(204);
+    await app.get(path).set(auth("admin")).expect(200, []);
+    expect((await profile("reporter")).body).toMatchObject({ badges: [], hiddenBadgeIds: [] });
+    expect((await profile("user")).body.nicknameBadge).toBeUndefined();
+    await save(settings).expect(400);
+
+    await app.put(path + "/" + badge.id).set(auth("moderator")).expect(204);
+    await save(settings).expect(200);
+    const secondPath = "/api/moderation/users/" + ids.user + "/badges";
+    const [grant, deletion] = await Promise.all([
+      app.put(secondPath + "/" + badge.id).set(auth("admin")),
+      app.delete(catalog + "/" + badge.id).set(auth("moderator")),
+    ]);
+    expect([204, 404]).toContain(grant.status);
+    expect(deletion.status).toBe(204);
+    await app.get(path).set(auth("admin")).expect(200, []);
+    await app.get(secondPath).set(auth("admin")).expect(200, []);
+    await app.get("/api/badges/" + badge.id + "/icon").expect(404);
+    await app.put(path + "/" + badge.id).set(auth("admin")).expect(404);
+    expect((await profile("reporter")).body.nicknameBadge).toBeUndefined();
+    await app.delete(catalog + "/" + badge.id).set(auth("admin")).expect(204);
+  });
+
   it("rejects duplicate group addresses and lets admins repair a legacy collision by internal ID", async () => {
     const slug = "legacy_collision";
     const [original, duplicate] = await Community.create([
@@ -76,6 +134,41 @@ integration("moderation on isolated MongoDB", () => {
     const claim = { slug: "simultaneous_claim", name: "Simultaneous group" };
     const results = await Promise.all([post("moderator", "/communities", claim), post("user", "/communities", claim)]);
     expect(results.map(({ status }) => status).sort()).toEqual([201, 409]);
+  });
+
+  it("creates more groups regardless of site role or legacy Plus status", async () => {
+    const accounts = [
+      { name: "free", role: "user", count: 5, plusUntil: null },
+      { name: "plus", role: "user", count: 20, plusUntil: new Date(Date.now() + 86_400_000) },
+      { name: "junior", role: "juniorModerator", count: 21, plusUntil: null },
+      { name: "moderator", role: "moderator", count: 21, plusUntil: null },
+      { name: "admin", role: "admin", count: 21, plusUntil: null },
+    ] as const;
+
+    for (const { name, role, count, plusUntil } of accounts) {
+      const username = `group_limit_${name}`;
+      const user = await User.create({ username, email: `${username}@example.invalid`, passwordHash: "test", role, plusUntil });
+      try {
+        await Community.insertMany(Array.from({ length: count }, (_, index) => ({
+          slug: `${name}_group_${index}`,
+          name: `Group ${index}`,
+          creator: user._id,
+          memberCount: 1,
+        })));
+        const headers = { Authorization: `Bearer ${signAccessToken(String(user._id))}` };
+        const slug = `${name}_extra_group`;
+        const created = await app.post("/api/communities").set(headers).send({ slug, name: "Extra group" });
+        expect(created.status).toBe(201);
+        expect(created.body).toMatchObject({ slug, myRole: "owner", memberCount: 1 });
+        expect(await Community.countDocuments({ creator: user._id })).toBe(count + 1);
+        const opened = await app.get(`/api/communities/${slug}`).set(headers);
+        expect(opened.status).toBe(200);
+        expect(opened.body).toMatchObject({ id: created.body.id, myRole: "owner" });
+      } finally {
+        await Community.deleteMany({ creator: user._id });
+        await User.deleteOne({ _id: user._id });
+      }
+    }
   });
 
   it("changes a public username by internal ID and rejects an occupied name regardless of case", async () => {
@@ -229,7 +322,7 @@ integration("moderation on isolated MongoDB", () => {
     expect((await app.patch(rolePath).set(auth("reporter")).send(appoint)).status).toBe(403);
     expect((await app.patch(rolePath).set(auth("moderator")).send(appoint)).status).toBe(204);
     expect((await app.get("/api/users/me").set(auth("junior"))).body.role).toBe("juniorModerator");
-    expect((await app.get("/api/moderation/history").set(auth("junior"))).status).toBe(403);
+    expect((await app.get("/api/moderation/history").query({ user: String(ids.user) }).set(auth("junior"))).status).toBe(403);
     expect((await app.get("/api/moderation/content").set(auth("junior"))).status).toBe(403);
     expect((await app.get("/api/moderation/users/" + ids.moderator).set(auth("junior"))).status).toBe(404);
     expect((await app.patch("/api/moderation/users/" + ids.reporter + "/role").set(auth("junior")).send(appoint)).status).toBe(403);
@@ -274,12 +367,13 @@ integration("moderation on isolated MongoDB", () => {
     expect((await app.get(reportQuery).set(auth("admin"))).body.items[0].canPinPost).toBe(true);
     const path = "/moderation/content/post/" + entry.id;
     const reason = "Спам";
-    expect((await post("junior", path, { state: "hidden", reason })).status).toBe(403);
+    expect((await app.get(reportQuery).set(auth("junior"))).body.items[0].canOpenPost).toBe(true);
     expect((await post("junior", path, { state: "removed", reportId: report.id, reason })).status).toBe(403);
     expect((await post("junior", path, { state: "hidden", reportId: report.id, reason })).status).toBe(204);
     expect((await app.get("/api/posts/" + entry.id).set(auth("reporter"))).status).toBe(404);
     const queue = await app.get(reportQuery).set(auth("moderator"));
     expect(queue.body.items[0]).toMatchObject({ status: "open", target: { moderationState: "hidden", moderationReviewPending: true } });
+    expect(queue.body.items[0].canOpenPost).toBeUndefined();
     const decisionPath = "/moderation/reports/post/" + report.id;
     expect((await post("junior", decisionPath, { status: "dismissed", reason })).status).toBe(403);
     expect((await post("moderator", decisionPath, { status: "dismissed", reason })).status).toBe(409);
@@ -288,6 +382,262 @@ integration("moderation on isolated MongoDB", () => {
     const final = await Post.findById(entry._id).lean();
     expect(final?.moderationReviewPending).toBeUndefined();
     expect(final?.moderationEvents?.map((event) => event.actorRole)).toEqual(["juniorModerator", "moderator"]);
+  });
+
+  it("lets junior moderators hide a readable post from its card without creating a report", async () => {
+    const imageUrl = "/uploads/" + randomUUID().replaceAll("-", "") + ".png";
+    const community = await Community.create({ slug: "hidden_post_review", name: "Проверка скрытия", creator: ids.moderator });
+    const [entry, privatePost, staffPost, ownPost] = await Post.create([
+      { author: ids.user, content: "Проверка скрытия", imageUrl, community: community._id, hideAuthor: true },
+      { author: ids.user, content: "Личная запись", visibility: "private" },
+      { author: ids.moderator, content: "Запись модератора" },
+      { author: ids.junior, content: "Своя запись" },
+    ]);
+    const readPost = (postId: string, role: "junior" | "reporter") => app.get("/api/posts/" + postId).set(auth(role));
+    expect((await readPost(entry!.id, "junior")).body.canHideForReview).toBe(true);
+    expect((await readPost(entry!.id, "reporter")).body.canHideForReview).toBeUndefined();
+    expect((await readPost(staffPost!.id, "junior")).body.canHideForReview).toBeUndefined();
+    expect((await readPost(ownPost!.id, "junior")).body.canHideForReview).toBeUndefined();
+    const privateReport = await Report.create({ post: privatePost!._id, reporter: ids.user, reason: "spam" });
+    const privateQueue = await app.get("/api/moderation/reports").query({ kind: "post", report: privateReport.id }).set(auth("junior"));
+    expect(privateQueue.status).toBe(200);
+    expect(privateQueue.body.items[0].canOpenPost).toBeUndefined();
+
+    const hide = { state: "hidden", reason: "Спам" };
+    const path = "/moderation/content/post/" + entry!.id;
+    expect((await post("junior", "/moderation/content/post/" + privatePost!.id, hide)).status).toBe(404);
+    expect((await post("junior", "/moderation/content/post/" + staffPost!.id, hide)).status).toBe(403);
+    expect((await post("junior", "/moderation/content/post/" + ownPost!.id, hide)).status).toBe(403);
+    expect((await post("reporter", path, hide)).status).toBe(403);
+    expect((await post("junior", path, hide)).status).toBe(204);
+    expect((await readPost(entry!.id, "reporter")).status).toBe(404);
+    expect(await Report.exists({ post: entry!._id })).toBeNull();
+    const preview = (role: "junior" | "moderator" | "reporter") => app.get("/api/moderation/content")
+      .query({ kind: "post", target: entry!.id }).set(auth(role));
+    const image = (role: "junior" | "reporter") => app.get(`/api/moderation/content/post/${entry!.id}/images/0`).set(auth(role));
+    const item = { moderationState: "hidden", moderationReviewPending: true, hiddenReason: hide.reason, content: entry!.content };
+    const content = await preview("moderator");
+    expect(content.body.items).toEqual([expect.objectContaining({ ...item, author: expect.objectContaining({ username: "user" }) })]);
+    const ownPreview = await preview("junior");
+    expect(ownPreview.status).toBe(200);
+    expect(ownPreview.body.items).toEqual([expect.objectContaining(item)]);
+    expect(ownPreview.body.items[0].author).toBeUndefined();
+    expect((await preview("reporter")).status).toBe(403);
+    expect((await image("reporter")).status).toBe(403);
+    storage.getObject.mockResolvedValueOnce({ ContentType: "image/png", Body: {
+      transformToWebStream: () => new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array([1, 2, 3])); controller.close(); } }),
+    } });
+    expect((await image("junior")).status).toBe(200);
+    await User.updateOne({ _id: ids.reporter }, { $set: { role: "juniorModerator" } });
+    try {
+      expect((await preview("reporter")).body.items).toEqual([]);
+      expect((await image("reporter")).status).toBe(404);
+    } finally {
+      await User.updateOne({ _id: ids.reporter }, { $set: { role: "user" } });
+    }
+    expect((await post("junior", path, { state: "published", reason: "Пересмотр" })).status).toBe(403);
+    expect((await post("moderator", path, { state: "published", reason: "Пересмотр" })).status).toBe(204);
+    expect((await readPost(entry!.id, "reporter")).status).toBe(200);
+    expect((await preview("junior")).body.items).toEqual([]);
+    expect((await image("junior")).status).toBe(404);
+    const audit = (await Post.findById(entry!._id).lean())?.moderationEvents;
+    expect(audit?.map(({ action, actorRole }) => [action, actorRole])).toEqual([["hidden", "juniorModerator"], ["published", "moderator"]]);
+
+    const journal = "/api/moderation/history";
+    const filter = { target: entry!.id };
+    const ownHistory = await app.get(journal).query(filter).set(auth("junior"));
+    expect(ownHistory.status).toBe(200);
+    expect(ownHistory.body.items).toEqual([expect.objectContaining({
+      target: entry!.id, kind: "post", event: expect.objectContaining({ action: "hidden", reason: hide.reason }),
+    })]);
+    const seniorHistory = await app.get(journal).query(filter).set(auth("moderator"));
+    expect(seniorHistory.body.items.map((row: { event: { action: string } }) => row.event.action)).toEqual(["published", "hidden"]);
+    await User.updateOne({ _id: ids.reporter }, { $set: { role: "juniorModerator" } });
+    try {
+      const anotherJunior = await app.get(journal).query(filter).set(auth("reporter"));
+      expect(anotherJunior.status).toBe(200);
+      expect(anotherJunior.body.items).toEqual([]);
+      expect((await app.get(journal).query({ ...filter, actor: "junior" }).set(auth("reporter"))).status).toBe(403);
+    } finally {
+      await User.updateOne({ _id: ids.reporter }, { $set: { role: "user" } });
+    }
+    expect((await app.get(journal).set(auth("reporter"))).status).toBe(403);
+  });
+
+  it("lets junior moderators read every report type and decision while limiting their actions", async () => {
+    const [closedPost, openPost] = await Post.create([
+      { author: ids.user, content: "Отклонённая жалоба" },
+      { author: ids.user, content: "Открытая жалоба" },
+    ]);
+    const closedReport = await Report.create({ post: closedPost!._id, reporter: ids.junior, reason: "spam" });
+    const openReport = await Report.create({ post: openPost!._id, reporter: ids.junior, reason: "spam" });
+    const comment = await Comment.create({ post: closedPost!._id, author: ids.user, content: "Комментарий" });
+    const commentReport = await CommentReport.create({ post: closedPost!._id, comment: comment._id, reporter: ids.junior, reason: "spam" });
+    const imageUrl = "/uploads/" + randomUUID().replaceAll("-", "") + ".png";
+    const [wallpaper, otherWallpaper] = await Wallpaper.create([
+      { author: ids.user, name: "Фон по жалобе", imageUrl },
+      { author: ids.user, name: "Другой фон", imageUrl: "/uploads/" + randomUUID().replaceAll("-", "") + ".png" },
+    ]);
+    const wallpaperReport = await WallpaperReport.create({ wallpaper: wallpaper!._id, reporter: ids.junior, reason: "spam" });
+    const legacyReport = await WallpaperReport.create({ wallpaper: otherWallpaper!._id, reporter: ids.junior, reason: "spam" });
+    await WallpaperReport.collection.updateOne({ _id: legacyReport._id }, { $unset: { status: "" } });
+
+    const dismissed = { status: "dismissed", reason: "Нарушение не обнаружено" };
+    const resolved = { status: "resolved", reason: "Приняты меры" };
+    expect((await post("moderator", "/moderation/reports/post/" + closedReport.id, dismissed)).status).toBe(204);
+    expect((await post("moderator", "/moderation/reports/comment/" + commentReport.id, resolved)).status).toBe(204);
+    expect((await post("moderator", "/moderation/content/wallpaper/" + wallpaper!.id,
+      { state: "hidden", reason: "Спам", reportId: wallpaperReport.id })).status).toBe(204);
+
+    const queue = (kind: string, status: string, report?: string) => app.get("/api/moderation/reports")
+      .query({ kind, status, ...(report && { report }) }).set(auth("junior"));
+    const open = await queue("all", "open");
+    expect(open.status).toBe(200);
+    expect(open.body.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ _id: openReport.id, kind: "post" }),
+      expect.objectContaining({ _id: legacyReport.id, kind: "wallpaper" }),
+    ]));
+    const rejected = await queue("all", "dismissed");
+    expect(rejected.status).toBe(200);
+    expect(rejected.body.items).toContainEqual(expect.objectContaining({ _id: closedReport.id, status: "dismissed", decision: dismissed.reason }));
+    const comments = await queue("comment", "resolved");
+    expect(comments.status).toBe(200);
+    expect(comments.body.items).toContainEqual(expect.objectContaining({ _id: commentReport.id, kind: "comment", decision: resolved.reason }));
+    const selected = await queue("wallpaper", "all", wallpaperReport.id);
+    expect(selected.status).toBe(200);
+    expect(selected.body.items).toEqual([expect.objectContaining({ _id: wallpaperReport.id, kind: "wallpaper", status: "resolved" })]);
+    const all = await queue("all", "all");
+    expect(all.status).toBe(200);
+    expect(all.body.items.map((item: { _id: string }) => item._id)).toEqual(expect.arrayContaining([
+      closedReport.id, openReport.id, commentReport.id, wallpaperReport.id, legacyReport.id,
+    ]));
+    expect((await queue("post", "open", closedReport.id)).body.items).toEqual([]);
+    expect((await app.get("/api/moderation/reports").set(auth("reporter"))).status).toBe(403);
+
+    const hide = { state: "hidden", reason: "Спам" };
+    expect((await post("junior", "/moderation/content/post/" + closedPost!.id, { ...hide, reportId: closedReport.id })).status).toBe(404);
+    expect((await post("junior", "/moderation/content/comment/" + comment.id, { ...hide, reportId: commentReport.id })).status).toBe(404);
+    expect((await post("junior", "/moderation/content/wallpaper/" + otherWallpaper!.id, { ...hide, reportId: legacyReport.id })).status).toBe(204);
+    expect((await post("junior", "/moderation/reports/post/" + openReport.id, dismissed)).status).toBe(403);
+
+    const imagePath = "/api/moderation/content/wallpaper/" + wallpaper!.id + "/images/0";
+    storage.getObject.mockReset();
+    expect((await app.get(imagePath).set(auth("junior"))).status).toBe(404);
+    expect((await app.get(imagePath).query({ report: legacyReport.id }).set(auth("junior"))).status).toBe(404);
+    expect((await app.get(imagePath).query({ report: wallpaperReport.id }).set(auth("reporter"))).status).toBe(403);
+    expect((await app.get("/api/moderation/content/post/" + closedPost!.id + "/images/0")
+      .query({ report: closedReport.id }).set(auth("junior"))).status).toBe(404);
+    expect(storage.getObject).not.toHaveBeenCalled();
+    storage.getObject.mockResolvedValueOnce({ ContentType: "image/png", Body: {
+      transformToWebStream: () => new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array([1, 2, 3])); controller.close(); } }),
+    } });
+    const image = await app.get(imagePath).query({ report: wallpaperReport.id }).set(auth("junior"));
+    expect(image.status).toBe(200);
+    expect(image.headers["cache-control"]).toBe("private, no-store");
+    expect(storage.getObject).toHaveBeenCalledWith(imageUrl.slice(1));
+  });
+
+  it("keeps junior hides in a separate senior review queue until the current hide is decided", async () => {
+    const [confirm, restore] = await Post.create([
+      { author: ids.user, content: "Проверить и подтвердить" },
+      { author: ids.user, content: "Проверить и восстановить" },
+    ]);
+    const content = "/api/moderation/content";
+    const countPath = "/api/moderation/review-count";
+    const baseline = (await app.get(countPath).set(auth("moderator"))).body.count;
+    expect((await app.get(countPath).set(auth("junior"))).status).toBe(403);
+    expect((await app.get(countPath).set(auth("reporter"))).status).toBe(403);
+    const decide = (postId: string, state: string, reviewEventId?: string) =>
+      post("moderator", "/moderation/content/post/" + postId, { state, reason: "Проверка", reviewEventId });
+    for (const entry of [confirm!, restore!]) {
+      expect((await post("junior", "/moderation/content/post/" + entry.id, { state: "hidden", reason: "Спам" })).status).toBe(204);
+    }
+    expect((await app.get(countPath).set(auth("admin"))).body.count).toBe(baseline + 2);
+    const queue = await app.get(content).query({ review: "pending" }).set(auth("moderator"));
+    expect(queue.status).toBe(200);
+    expect(queue.body.items).toEqual(expect.arrayContaining([confirm!, restore!].map(entry => expect.objectContaining({
+      _id: entry.id, moderationReviewPending: true, hiddenReason: "Спам", reviewEventId: expect.stringMatching(/^[a-f0-9]{24}$/),
+      author: expect.objectContaining({ username: "user" }), hiddenBy: expect.objectContaining({ username: "junior" }),
+    }))));
+    expect(queue.body.items.find((row: { _id: string }) => row._id === confirm!.id)).not.toHaveProperty("hiddenById");
+    await User.updateOne({ _id: ids.junior }, { $set: { username: "renamed_junior" } });
+    try {
+      const current = await app.get(content).query({ review: "pending", target: confirm!.id }).set(auth("admin"));
+      expect(current.body.items[0].hiddenBy.username).toBe("renamed_junior");
+      await User.updateOne({ _id: ids.junior }, { $set: { deletionExpiresAt: new Date() } });
+      const unavailable = await app.get(content).query({ review: "pending", target: confirm!.id }).set(auth("admin"));
+      expect(unavailable.body.items[0].hiddenBy).toBeUndefined();
+    } finally {
+      await User.updateOne({ _id: ids.junior }, { $set: { username: "junior" }, $unset: { deletionExpiresAt: 1 } });
+    }
+    expect((await app.get(content).query({ review: "pending", kind: "post", target: confirm!.id }).set(auth("junior"))).status).toBe(403);
+    const otherContent = await app.get(content).query({ kind: "post" }).set(auth("moderator"));
+    expect(otherContent.body.items.map((row: { _id: string }) => row._id)).not.toContain(confirm!.id);
+    const version = (postId: string) => queue.body.items.find((row: { _id: string }) => row._id === postId).reviewEventId;
+    expect((await decide(confirm!.id, "hidden", version(restore!.id))).status).toBe(409);
+    expect((await decide(confirm!.id, "hidden", version(confirm!.id))).status).toBe(204);
+    expect((await decide(confirm!.id, "published", version(confirm!.id))).status).toBe(409);
+    expect((await decide(restore!.id, "published", version(restore!.id))).status).toBe(204);
+    expect((await decide(restore!.id, "hidden", version(restore!.id))).status).toBe(409);
+    expect((await app.get(countPath).set(auth("moderator"))).body.count).toBe(baseline);
+    expect((await app.get(content).query({ kind: "post" }).set(auth("moderator"))).body.items.map((row: { _id: string }) => row._id)).toContain(confirm!.id);
+    for (const [entry, action] of [[confirm!, "hidden"], [restore!, "published"]] as const) {
+      const history = await app.get("/api/moderation/history").query({ target: entry.id }).set(auth("moderator"));
+      expect(history.body.items.map((row: { event: { action: string; actorRole: string } }) => [row.event.action, row.event.actorRole]))
+        .toEqual([[action, "moderator"], ["hidden", "juniorModerator"]]);
+    }
+  });
+
+  it("reviews comments and wallpapers hidden by junior moderators and lets seniors hide directly", async () => {
+    const parent = await Post.create({ author: ids.user, content: "Родитель" });
+    const comment = await Comment.create({ author: ids.user, post: parent._id, content: "Комментарий на проверку" });
+    const wallpaper = await Wallpaper.create({ author: ids.user, name: "Фон на проверку", imageUrl: "/uploads/" + randomUUID().replaceAll("-", "") + ".png" });
+    const commentReport = await CommentReport.create({ reporter: ids.junior, post: parent._id, comment: comment._id, reason: "spam" });
+    const hide = { state: "hidden", reason: "Спам" };
+    const countPath = "/api/moderation/review-count";
+    const baseline = (await app.get(countPath).set(auth("moderator"))).body.count;
+    expect((await app.get(`/api/posts/${parent.id}/comments`).set(auth("junior"))).body[0].canHideForReview).toBe(true);
+    expect((await app.get("/api/wallpapers?view=new&page=1").set(auth("junior"))).body.items.find((row: { id: string }) => row.id === wallpaper.id).canHide).toBe(true);
+    for (const [kind, entry] of [["comment", comment], ["wallpaper", wallpaper]] as const) {
+      expect((await post("reporter", `/moderation/content/${kind}/${entry.id}`, hide)).status).toBe(403);
+      expect((await post("junior", `/moderation/content/${kind}/${entry.id}`, hide)).status).toBe(204);
+      const preview = await app.get("/api/moderation/content").query({ kind, target: entry.id }).set(auth("junior"));
+      expect(preview.body.items).toEqual([expect.objectContaining({ moderationReviewPending: true })]);
+    }
+    expect((await app.get(`/api/posts/${parent.id}/comments`).set(auth("reporter"))).body).toEqual([]);
+    expect((await app.get("/api/wallpapers?view=new&page=1").set(auth("reporter"))).body.items.some((row: { id: string }) => row.id === wallpaper.id)).toBe(false);
+    expect((await app.get(countPath).set(auth("moderator"))).body.count).toBe(baseline + 2);
+    await app.get("/api/moderation/reports").query({ kind: "comment", status: "open" }).set(auth("moderator"));
+    expect((await CommentReport.findById(commentReport.id).lean())?.status).toBe("open");
+    expect((await post("moderator", `/moderation/reports/comment/${commentReport.id}`, { status: "dismissed", reason: "Проверка" })).status).toBe(409);
+    const queue = await app.get("/api/moderation/content").query({ review: "pending" }).set(auth("moderator"));
+    for (const [kind, entry] of [["comment", comment], ["wallpaper", wallpaper]] as const) {
+      const item = queue.body.items.find((row: { _id: string }) => row._id === entry.id);
+      expect(item).toMatchObject({ kind, hiddenBy: { username: "junior" } });
+      expect((await post("moderator", `/moderation/content/${kind}/${entry.id}`, { state: kind === "comment" ? "hidden" : "published", reason: "Проверка", reviewEventId: item.reviewEventId })).status).toBe(204);
+    }
+    expect((await CommentReport.findById(commentReport.id).lean())?.status).toBe("resolved");
+    expect((await app.get(countPath).set(auth("moderator"))).body.count).toBe(baseline);
+    expect((await post("moderator", `/moderation/content/wallpaper/${wallpaper.id}`, hide)).status).toBe(204);
+    expect((await app.get(countPath).set(auth("moderator"))).body.count).toBe(baseline);
+  });
+
+  it("allows staff to hide their own wallpapers and those of equal or lower roles", async () => {
+    const roles = ["reporter", "junior", "moderator", "admin"] as const;
+    for (const [actorRank, actor] of roles.entries()) {
+      const entries = await Promise.all(roles.map(author => Wallpaper.create({ author: ids[author], name: "Проверка роли", imageUrl: "/uploads/" + randomUUID().replaceAll("-", "") + ".png" })));
+      const catalog = await app.get("/api/wallpapers?view=new&page=1").set(auth(actor));
+      expect(catalog.status).toBe(200);
+      for (const [authorRank, entry] of entries.entries()) {
+        const allowed = actorRank > 0 && authorRank <= actorRank;
+        expect(catalog.body.items.find((row: { id: string }) => row.id === entry.id)?.canHide).toBe(allowed);
+        expect((await post(actor, `/moderation/content/wallpaper/${entry.id}`, { state: "hidden", reason: "Проверка" })).status).toBe(allowed ? 204 : 403);
+        if (allowed && actor === "junior") {
+          expect((await Wallpaper.findById(entry.id).lean())?.moderationReviewPending).toBe(true);
+          expect((await post("moderator", `/moderation/content/wallpaper/${entry.id}`, { state: "hidden", reason: "Подтверждение" })).status).toBe(204);
+        }
+      }
+    }
   });
 
   it("requires staff and a reason for deleting another user's post, and records the reason", async () => {
