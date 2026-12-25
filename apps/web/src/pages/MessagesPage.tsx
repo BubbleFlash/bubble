@@ -828,6 +828,7 @@ function Thread({ id }: { id: string }) {
 
   const saveReplyCache = (messageId: string, preview: ReplyPreviewDTO) => {
     if (!messageId || messageId.startsWith(PENDING_PREFIX)) return;
+    if (!preview.id || preview.id === messageId || preview.id.startsWith(PENDING_PREFIX)) return;
     try {
       const current = readReplyCache();
       current[messageId] = preview;
@@ -838,11 +839,11 @@ function Thread({ id }: { id: string }) {
   };
 
   const resolveMessageReply = (m: MessageDTO): ReplyPreviewDTO | undefined => {
-    if (m.replyTo) return m.replyTo;
+    if (m.replyTo && m.replyTo.id !== m.id) return m.replyTo;
     const cached = readReplyCache()[m.id];
-    if (cached) return cached;
+    if (cached && cached.id !== m.id) return cached;
     const rawReplyId = (m as MessageDTO & { replyToId?: string }).replyToId;
-    if (!rawReplyId) return undefined;
+    if (!rawReplyId || rawReplyId === m.id) return undefined;
     const source = messagesById.get(rawReplyId);
     if (!source) {
       return {
@@ -1174,6 +1175,7 @@ function Thread({ id }: { id: string }) {
           alignRight={messageMenu.alignRight}
           busy={change.isPending}
           canModify={messageMenu.message.senderId === user?.id}
+          imageId={messageMenu.message.imageIds?.[0]}
           onReply={() => {
             setReplyTarget(toReplyPreview(messageMenu.message));
             setMessageMenu(undefined);

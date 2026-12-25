@@ -1,0 +1,186 @@
+[1mdiff --git a/apps/api/src/controllers/messageController.ts b/apps/api/src/controllers/messageController.ts[m
+[1mindex f7d387c..4767440 100644[m
+[1m--- a/apps/api/src/controllers/messageController.ts[m
+[1m+++ b/apps/api/src/controllers/messageController.ts[m
+[36m@@ -1,7 +1,7 @@[m
+ import { accountRestriction } from "../services/restrictions.js";[m
+ import type { Request, Response } from "express";[m
+ import mongoose from "mongoose";[m
+[31m-import type { AvatarFrame, ConversationDTO, MessageDTO, MessagePage, RepostSource, SendMessageInput } from "@commune/shared";[m
+[32m+[m[32mimport type { AvatarFrame,  ConversationDTO,ForwardedFromDTO,MessageDTO,MessagePage, ReplyPreviewDTO, RepostSource,SendMessageInput,} from "@commune/shared";[m
+ import { Conversation } from "../models/Conversation.js";[m
+ import { Message } from "../models/Message.js";[m
+ import { MessageImage } from "../models/MessageImage.js";[m
+[36m@@ -9,9 +9,8 @@[m [mimport { randomBytes } from "node:crypto";[m
+ import { detectImageType } from "../utils/images.js";[m
+ import { createDownloadUrl, uploadObject } from "../services/storageService.js";[m
+ import { loadPostMusic, validateMusicTrackIds } from "../services/postMusic.js";[m
+[31m-import { presentReposts, validateRepostSource } from "../services/repostService.js";[m
+[32m+[m[32mimport { presentReposts, validateRepostSource, type ValidatedRepostSource } from "../services/repostService.js";[m
+ import { notifyRepost } from "../services/notificationService.js";[m
+[31m-import type { PopulatedPost } from "../utils/serializers.js";[m
+ import { User } from "../models/User.js";[m
+ import { badRequest, forbidden, notFound } from "../utils/errors.js";[m
+ import { pushConfigured, pushToUser } from "../services/pushService.js";[m
+[36m@@ -48,6 +47,8 @@[m [minterface LeanMessage {[m
+   clientMessageId?: string;[m
+   imageIds?: unknown[];[m
+   repost?: { post: mongoose.Types.ObjectId; comment?: mongoose.Types.ObjectId };[m
+[32m+[m[32m  replyTo?: mongoose.Types.ObjectId | unknown;[m
+[32m+[m[32m  forwardedFrom?: ForwardedFromDTO;[m
+   createdAt: Date;[m
+   editedAt?: Date;[m
+ }[m
+[36m@@ -60,7 +61,61 @@[m [mfunction messageText(message: { text: string; imageIds?: unknown[]; repost?: unk[m
+   return message.text || (message.repost ? "Репост" : message.imageIds?.length ? "Фото" : "Музыка");[m
+ }[m
+ [m
+[31m-function toMessageDTO(m: LeanMessage, musicAttachments: MessageDTO["musicAttachments"] = [], repost?: MessageDTO["repost"]): MessageDTO {[m
+[32m+[m[32masync function presentReplies(rows: LeanMessage[]) {[m
+[32m+[m[32m  const replyIds = Array.from([m
+[32m+[m[32m    new Set([m
+[32m+[m[32m      rows[m
+[32m+[m[32m        .map((row) => (row.replyTo ? str(row.replyTo) : ""))[m
+[32m+[m[32m        .filter((id): id is string => Boolean(id) && mongoose.isValidObjectId(id)),[m
+[32m+[m[32m    ),[m
+[32m+[m[32m  );[m
+[32m+[m[32m  const result = new Map<string, ReplyPreviewDTO>();[m
+[32m+[m[32m  if (!replyIds.length) return result;[m
+[32m+[m
+[32m+[m[32m  const originals = (await Message.find({ _id: { $in: replyIds } })[m
+[32m+[m[32m    .select("_id sender text imageIds musicTrackIds repost")[m
+[32m+[m[32m    .lean()) as unknown as Array<{[m
+[32m+[m[32m    _id: unknown;[m
+[32m+[m[32m    sender: unknown;[m
+[32m+[m[32m    text: string;[m
+[32m+[m[32m    imageIds?: unknown[];[m
+[32m+[m[32m    musicTrackIds?: unknown[];[m
+[32m+[m[32m    repost?: unknown;[m
+[32m+[m[32m  }>;[m
+[32m+[m
+[32m+[m[32m  const byId = new Map(originals.map((orig) => [str(orig._id), orig]));[m
+[32m+[m[32m  const senderIds = Array.from(new Set(originals.map((orig) => str(orig.sender))));[m
+[32m+[m[32m  const users = (await User.find({ _id: { $in: senderIds } })[m
+[32m+[m[32m    .select("username displayName")[m
+[32m+[m[32m    .lean()) as unknown as Array<{ _id: unknown; username: string; displayName?: string | null }>;[m
+[32m+[m[32m  const senderNames = new Map(users.map((u) => [str(u._id), u.displayName || u.username]));[m
+[32m+[m
+[32m+[m[32m  for (const id of replyIds) {[m
+[32m+[m[32m    const orig = byId.get(id);[m
+[32m+[m[32m    if (!orig) {[m
+[32m+[m[32m      result.set(id, { id, unavailable: true });[m
+[32m+[m[32m      continue;[m
+[32m+[m[32m    }[m
+[32m+[m[32m    const senderId = str(orig.sender);[m
+[32m+[m[32m    result.set(id, {[m
+[32m+[m[32m      id,[m
+[32m+[m[32m      unavailable: false,[m
+[32m+[m[32m      senderId,[m
+[32m+[m[32m      senderName: senderNames.get(senderId) ?? "Пользователь",[m
+[32m+[m[32m      text: orig.text,[m
+[32m+[m[32m      hasAttachments: Boolean(orig.imageIds?.length || orig.musicTrackIds?.length || orig.repost),[m
+[32m+[m[32m    });[m
+[32m+[m[32m  }[m
+[32m+[m
+[32m+[m[32m  return result;[m
+[32m+[m[32m}[m
+[32m+[m
+[32m+[m[32mfunction toMessageDTO([m
+[32m+[m[32m  m: LeanMessage,[m
+[32m+[m[32m  musicAttachments: MessageDTO["musicAttachments"] = [],[m
+[32m+[m[32m  repost?: MessageDTO["repost"],[m
+[32m+[m[32m  replyTo?: MessageDTO["replyTo"],[m
+[32m+[m[32m): MessageDTO {[m
+   return {[m
+     id: str(m._id),[m
+     conversationId: str(m.conversation),[m
+[36m@@ -69,6 +124,8 @@[m [mfunction toMessageDTO(m: LeanMessage, musicAttachments: MessageDTO["musicAttachm[m
+     musicAttachments,[m
+     imageIds: (m.imageIds ?? []).map(str),[m
+     ...(m.repost ? { hasRepost: true, repost } : {}),[m
+[32m+[m[32m    ...(replyTo ? { replyTo } : {}),[m
+[32m+[m[32m    ...(m.forwardedFrom ? { forwardedFrom: m.forwardedFrom } : {}),[m
+     ...(m.clientMessageId ? { clientMessageId: m.clientMessageId } : {}),[m
+     createdAt: m.createdAt.toISOString(),[m
+     ...(m.editedAt ? { editedAt: m.editedAt.toISOString() } : {}),[m
+[36m@@ -130,10 +187,29 @@[m [masync function notifyByPush(convoId: string, me: string, otherId: string, text:[m
+   });[m
+ }[m
+ [m
+[31m-async function saveMessage(convoId: string, me: string, otherId: string, input: SendMessageInput, source?: PopulatedPost) {[m
+[31m-  const { text, musicTrackIds = [], clientMessageId, imageIds = [], repost } = input;[m
+[31m-  const repostAncestors = source ? [...(source.repostAncestors ?? []), source._id] : undefined;[m
+[31m-  const message = await Message.create({ conversation: convoId, sender: me, text, musicTrackIds, clientMessageId, imageIds, repost, repostAncestors });[m
+[32m+[m[32masync function saveMessage(convoId: string, me: string, otherId: string, input: SendMessageInput, source?: ValidatedRepostSource) {[m
+[32m+[m[32m  const { text, musicTrackIds = [], clientMessageId, imageIds = [], repost, replyToId, forwardedFrom } = input;[m
+[32m+[m[32m  let validReplyToId: mongoose.Types.ObjectId | undefined;[m
+[32m+[m[32m  if (replyToId) {[m
+[32m+[m[32m    const targetReply = await Message.findOne({ _id: replyToId, conversation: convoId }).select("_id").lean();[m
+[32m+[m[32m    if (!targetReply) throw badRequest("Reply target not found in this conversation");[m
+[32m+[m[32m    validReplyToId = targetReply._id as mongoose.Types.ObjectId;[m
+[32m+[m[32m  }[m
+[32m+[m
+[32m+[m[32m  const post = source?.post;[m
+[32m+[m[32m  const repostAncestors = post ? [...(post.repostAncestors ?? []), post._id] : undefined;[m
+[32m+[m[32m  const message = await Message.create({[m
+[32m+[m[32m    conversation: convoId,[m
+[32m+[m[32m    sender: me,[m
+[32m+[m[32m    text,[m
+[32m+[m[32m    musicTrackIds,[m
+[32m+[m[32m    clientMessageId,[m
+[32m+[m[32m    imageIds,[m
+[32m+[m[32m    repost,[m
+[32m+[m[32m    repostAncestors,[m
+[32m+[m[32m    ...(validReplyToId ? { replyTo: validReplyToId } : {}),[m
+[32m+[m[32m    ...(forwardedFrom ? { forwardedFrom } : {}),[m
+[32m+[m[32m  });[m
+   const summary = messageText({ text, repost, imageIds });[m
+   await Conversation.updateOne([m
+     { _id: convoId },[m
+[36m@@ -143,14 +219,25 @@[m [masync function saveMessage(convoId: string, me: string, otherId: string, input:[m
+     },[m
+   );[m
+   const row = message.toObject() as unknown as LeanMessage;[m
+[31m-  const music = await loadPostMusic([row]);[m
+[32m+[m[32m  const [music, replyMap, [repostPreview]] = await Promise.all([[m
+[32m+[m[32m    loadPostMusic([row]),[m
+[32m+[m[32m    presentReplies([row]),[m
+[32m+[m[32m    presentReposts([row.repost], me),[m
+[32m+[m[32m  ]);[m
+[32m+[m[32m  const replyTo = row.replyTo ? replyMap.get(str(row.replyTo)) : undefined;[m
+   // Live events carry no repost preview. Each participant fetches their own accessible version.[m
+[31m-  const dto = toMessageDTO(row, music.get(str(row._id)) ?? []);[m
+[32m+[m[32m  const dto = toMessageDTO(row, music.get(str(row._id)) ?? [], undefined, replyTo);[m
+   // Live delivery to the recipient, and to the sender's other tabs and devices.[m
+[31m-  const [, , [repostPreview]] = await Promise.all([[m
+[32m+[m[32m  // Проверяем, не отключены ли уведомления у получателя[m
+[32m+[m[32m  const convoDoc = await Conversation.findById(convoId).select("mutedUntil").lean();[m
+[32m+[m[32m  const mutedUntil = convoDoc?.mutedUntil?.[otherId];[m
+[32m+[m[32m  const isMuted = mutedUntil && new Date(mutedUntil) > new Date();[m
+[32m+[m
+[32m+[m[32m  // Если уведомления отключены, не отправляем пуш[m
+[32m+[m[32m  const pushPromise = isMuted ? Promise.resolve() : notifyByPush(convoId, me, otherId, summary);[m
+[32m+[m[32m  await Promise.all([[m
+     emitToUsers([me, otherId], "message:new", { message: dto }),[m
+[31m-    notifyByPush(convoId, me, otherId, summary),[m
+[31m-    presentReposts([row.repost], me),[m
+[32m+[m[32m    pushPromise,[m
+     source && notifyRepost(source, me),[m
+   ]);[m
+   return { ...dto, ...(repostPreview ? { repost: repostPreview } : {}) };[m
+[36m@@ -250,12 +337,13 @@[m [mexport async function getMessages(req: Request, res: Response) {[m
+     .select(USER_FIELDS)[m
+     .lean()) as unknown as LeanUser | null;[m
+   page.reverse(); // oldest first for display[m
+[31m-  const [music, reposts] = await Promise.all([[m
+[32m+[m[32m  const [music, reposts, replies] = await Promise.all([[m
+     loadPostMusic(page),[m
+     presentReposts(page.map((row) => row.repost), me),[m
+[32m+[m[32m    presentReplies(page),[m
+   ]);[m
+   const result: MessagePage & { conversation?: ConversationDTO } = {[m
+[31m-    items: page.map((row, index) => toMessageDTO(row, music.get(str(row._id)) ?? [], reposts[index])),[m
+[32m+[m[32m    items: page.map((row, index) => toMessageDTO(row, music.get(str(row._id)) ?? [], reposts[index], replies.get(str(row._id)))),[m
+     nextCursor,[m
+   };[m
+   if (!cursor && other) {[m
