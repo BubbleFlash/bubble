@@ -3500,6 +3500,8 @@ test("notification actor and event have independent links and type icons", async
   const items: NotificationDTO[] = [
     { id: "event", type: "comment", actor, postId: "fixture-0", read: false, createdAt },
     { id: "public-repost", type: "repost", actor, postId: "fixture-0", repostedComment: true, read: true, createdAt },
+    { id: "accepted", type: "follow", actor, postId: null, friendRequestAccepted: true, read: false, createdAt },
+    { id: "request", type: "follow", actor, postId: null, read: false, createdAt },
   ];
   await page.route("**/api/notifications?**", (route) => route.fulfill({ json: { items, nextCursor: null } }));
   await page.goto(`${origin}/notifications`);
@@ -3509,6 +3511,8 @@ test("notification actor and event have independent links and type icons", async
   await expect(row.locator(".notification-type--comment")).toBeVisible();
   const repostLink = page.getByRole("link", { name: "Автор поделился вашим комментарием" });
   await expect(repostLink).toHaveAttribute("href", "/posts/fixture-0");
+  await expect(page.getByRole("link", { name: "Автор принял(а) вашу заявку в друзья" })).toHaveAttribute("href", "/u/author");
+  await expect(page.getByRole("link", { name: "Автор хочет добавить вас в друзья" })).toHaveAttribute("href", "/u/author");
 
   const viewport = page.viewportSize()!;
   if (viewport.width <= 1100) {
