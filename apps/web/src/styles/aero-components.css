@@ -937,20 +937,28 @@ button.poll-card__option:disabled { cursor: default; opacity: 1; }
 .aero-home .chat .chat-edit .chat-edit__cancel { color: inherit; }
 .aero-home .chat .chat-edit .chat-edit__cancel:hover:not(:disabled) { color: inherit; background: rgb(255 255 255 / 16%); }
 .chat-form { position: relative; }
-/* The native textarea and its visual mirror need identical emoji advances. */
+/* The font has empty standalone digits, # and *. Let the text font draw those
+   first, then offer the complete font for keycap sequences (e.g. 1️⃣). */
 @font-face {
-  font-family: "Bubble Emoji Metrics";
-  src: url("@fontsource/noto-color-emoji/files/noto-color-emoji-emoji-400-normal.woff2") format("woff2");
+  font-family: "Bubble Emoji";
+  src: url("@sableclient/twemoji-font/files/twemoji.woff2") format("woff2");
   font-display: swap;
-  size-adjust: 80.3%;
-  unicode-range: U+00A9, U+00AE, U+200D, U+203C, U+2049, U+20E3, U+2122, U+2139, U+2190-21FF, U+2300-23FF, U+24C2, U+25AA-27BF, U+2934-2935, U+2B00-2BFF, U+3030, U+303D, U+3297, U+3299, U+FE0E-FE0F, U+1F000-1FAFF, U+E0020-E007F;
+  unicode-range: U+200D, U+203C, U+2049, U+20E3, U+2139, U+2190-21FF, U+2300-23FF, U+25AA-27BF, U+2934-2935, U+2B00-2BFF, U+3030, U+303D, U+3297, U+3299, U+FE0E-FE0F, U+1F000-1FAFF, U+E0020-E007F;
 }
-.emoji-glyph { display: inline-block; width: 1em; height: 1em; vertical-align: -0.12em; background-size: 6100% 6100%; background-repeat: no-repeat; color: transparent; overflow: hidden; }
-.emoji-glyph::selection { color: transparent; }
-.emoji-glyph-cell { display: inline-flex; justify-content: center; vertical-align: -0.12em; }
-.emoji-glyph-cell .emoji-glyph { flex: none; vertical-align: baseline; }
-.chat-form__mirror { position: absolute; inset: 0; box-sizing: border-box; overflow: hidden; padding: 10px 14px; border: 1px solid transparent; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; line-height: normal; pointer-events: none; }
-.chat-form textarea.chat-form__text--mirrored { position: relative; background: transparent; color: transparent; caret-color: var(--aero-color-text); }
+/* Firefox requires a base cmap entry for these four variation-only glyphs.
+   Subset of @sableclient/twemoji-font 1.1.2 with the same artwork (CC BY 4.0). */
+@font-face {
+  font-family: "Bubble Emoji";
+  src: url("../assets/twemoji-symbols.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+00A9, U+00AE, U+2122, U+24C2;
+}
+@font-face {
+  font-family: "Bubble Keycaps";
+  src: url("@sableclient/twemoji-font/files/twemoji.woff2") format("woff2");
+  font-display: swap;
+  unicode-range: U+0023, U+002A, U+0030-0039, U+20E3, U+FE0F;
+}
 .chat-form__tools { position: absolute; right: 2px; bottom: 1px; display: flex; align-items: center; }
 .chat-form-row .chat-form__tool { display: grid; place-items: center; width: 40px; height: 42px; min-width: 40px; min-height: 42px; padding: 0; border: 0; background: transparent; box-shadow: none; color: var(--aero-color-text-muted); cursor: pointer; }
 .chat-form-row .chat-form__tool:hover:not(:disabled) { background: transparent; box-shadow: none; color: var(--aero-color-text); }
@@ -960,20 +968,19 @@ button.poll-card__option:disabled { cursor: default; opacity: 1; }
 .aero-home .chat-emoji input[type="search"] { box-sizing: border-box; min-width: 0; min-height: 32px; height: 32px; flex: 1; padding: 4px 8px; font-size: 13px; line-height: 1.2; }
 .chat-emoji header > button { min-width: 32px; min-height: 32px; padding: 0; }
 .chat-emoji__categories { display: flex; flex-direction: column; gap: 1px; min-height: 0; overflow-y: auto; }
-.chat-emoji__categories button { flex: none; display: grid; place-items: center; width: 34px; min-height: 34px; padding: 3px; }
+.chat-emoji__categories button { font-size: 18px; flex: none; display: grid; place-items: center; width: 34px; min-height: 34px; padding: 3px; }
 .chat-emoji__categories [aria-pressed="true"] { background: var(--aero-gradient-tab-active); }
 .chat-emoji__results { position: relative; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .chat-emoji__results h3 { margin: 4px 2px; font-size: 12px; color: var(--aero-color-text-muted); }
-.chat-emoji__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(30px, 1fr)); }
-.chat-emoji__grid button { display: grid; place-items: center; min-width: 0; min-height: 30px; padding: 0; font-size: 19px; line-height: 1; }
-.chat-emoji__grid button span { display: block; width: 20px; height: 20px; background-size: 6100% 6100%; background-repeat: no-repeat; }
+.chat-emoji__grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(max(30px, 11%), 1fr)); }
+.chat-emoji__grid button { display: grid; place-items: center; min-width: 0; min-height: 36px; padding: 0; font-size: 24px; line-height: 1; }
 .chat-emoji__results p { margin: 4px; }
 .chat-emoji__credit { font-size: 10px; color: var(--aero-color-text-muted); }
 .chat-emoji__loading-search { flex: 1; min-width: 0; }
 .chat-emoji__loading-category { display: grid; place-items: center; flex: none; width: 34px; min-height: 34px; }
 .chat-emoji--loading .chat-emoji__results { overflow: hidden; }
 .chat-emoji__loading-heading { margin: 4px 2px 6px; }
-.chat-emoji__loading-cell { display: grid; place-items: center; min-height: 30px; }
+.chat-emoji__loading-cell { display: grid; place-items: center; min-height: 36px; }
 :is(.post-actions .post-like, .comment-actions .comment-like) { touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 :is(.post-actions .post-like, .comment-actions .comment-like)[aria-pressed="true"] svg { color: var(--like); }
 @media (hover: none) {

@@ -15,7 +15,6 @@ import MusicAttachmentPicker from "../components/MusicAttachmentPicker";
 import MusicAttachments from "../components/MusicAttachments";
 import MessageImages from "../components/MessageImages";
 import RepostCard from "../components/RepostCard";
-import EmojiText from "../components/EmojiText";
 import MessageContextMenu from "../components/MessageContextMenu";
 import { EmojiIcon } from "../components/EmojiInputButton";
 import EmojiPickerLoading from "../components/EmojiPickerLoading";
@@ -50,10 +49,6 @@ import { sessionGeneration } from "../lib/browserSession";
 import { usesMobileKeyboard } from "../lib/mobileKeyboard";
 
 const EmojiPicker = lazy(() => import("../components/EmojiPicker"));
-
-function MessageText({ text }: { text: string }) {
-  return <LinkedText text={text} hashtags renderText={(value) => <EmojiText text={value} />} />;
-}
 
 function isInsideOpenDialog(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest("dialog[open]") !== null;
@@ -194,12 +189,9 @@ function Composer({
 }) {
   const { user } = useAuth();
   const [text, setText] = useState("");
-  const [inputFont, setInputFont] = useState("");
-  const [fontRevision, setFontRevision] = useState(0);
   const [emojiOpen, setEmojiOpen] = useState(false);
   const composer = useRef<HTMLFormElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const mirror = useRef<HTMLDivElement>(null);
   const emojiButton = useRef<HTMLButtonElement>(null);
   const emojiId = useId();
   const [poll, setPoll] = useState<PollInput>();
@@ -224,42 +216,6 @@ function Composer({
   useLayoutEffect(() => {
     field.current?.focus({ preventScroll: true });
   }, []);
-  useLayoutEffect(() => {
-    const input = field.current;
-    const overlay = mirror.current;
-    if (!input || !overlay) return;
-    const sync = () => {
-      const style = getComputedStyle(input);
-      const scrollbar = input.offsetWidth - input.clientWidth - parseFloat(style.borderLeftWidth) - parseFloat(style.borderRightWidth);
-      overlay.style.right = `${Math.max(0, scrollbar)}px`;
-      overlay.style.lineHeight = style.lineHeight;
-      overlay.style.letterSpacing = style.letterSpacing;
-      overlay.style.wordSpacing = style.wordSpacing;
-      overlay.scrollTop = input.scrollTop;
-      overlay.scrollLeft = input.scrollLeft;
-    };
-    sync();
-    const observer = new ResizeObserver(sync);
-    observer.observe(input);
-    return () => observer.disconnect();
-  }, [text, fontRevision]);
-  useLayoutEffect(() => {
-    const input = field.current;
-    if (!input) return;
-    const update = () => {
-      const style = getComputedStyle(input);
-      setInputFont(`${style.fontStyle} ${style.fontVariant} ${style.fontWeight} ${style.fontSize} ${style.fontFamily}`);
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(input);
-    const fontsLoaded = () => { update(); setFontRevision((revision) => revision + 1); };
-    document.fonts.addEventListener("loadingdone", fontsLoaded);
-    return () => {
-      observer.disconnect();
-      document.fonts.removeEventListener("loadingdone", fontsLoaded);
-    };
-  }, [user?.appearance?.font]);
   useEffect(() => {
     if (!attachmentsOpen) return;
     const closeOutside = (event: PointerEvent) => { if (!attachmentsRef.current?.contains(event.target as Node)) setAttachmentsOpen(false); };
@@ -286,7 +242,7 @@ function Composer({
     setText(next);
     onTyping?.();
     requestAnimationFrame(() => {
-      input.focus();
+      if (!mobileKeyboard) input.focus({ preventScroll: true });
       input.setSelectionRange(start + emoji.length, start + emoji.length);
     });
     return true;
@@ -409,7 +365,6 @@ function Composer({
         </div>}
         <div className="chat-form-row">
           <div className="image-drop-field">
-            {text && <div ref={mirror} className="chat-form__mirror" aria-hidden="true"><EmojiText key={fontRevision} text={text} measureFont={inputFont} />{"\n"}</div>}
             <textarea
               ref={field}
               data-route-focus=""
@@ -443,13 +398,6 @@ function Composer({
                 if (!event.clipboardData.getData("text/plain")) event.preventDefault();
                 images.add(files);
               }}
-              onScroll={(event) => {
-                if (mirror.current) {
-                  mirror.current.scrollTop = event.currentTarget.scrollTop;
-                  mirror.current.scrollLeft = event.currentTarget.scrollLeft;
-                }
-              }}
-              className={text ? "chat-form__text--mirrored" : undefined}
               placeholder="Сообщение…"
               rows={1}
               maxLength={MESSAGE_MAX_LENGTH}
@@ -490,7 +438,7 @@ function Composer({
           </span>
         )}
         {emojiOpen && user && <Suspense fallback={<EmojiPickerLoading id={emojiId} onClose={() => { setEmojiOpen(false); emojiButton.current?.focus(); }} />}>
-          <EmojiPicker id={emojiId} userId={user.id} onSelect={insertEmoji} onClose={() => { setEmojiOpen(false); emojiButton.current?.focus(); }} />
+          <EmojiPicker key={user.id} id={emojiId} userId={user.id} onSelect={insertEmoji} onClose={() => { setEmojiOpen(false); emojiButton.current?.focus(); }} />
         </Suspense>}
       </form>
       {pickerOpen && <MusicAttachmentPicker selected={tracks} onChange={setTracks} onClose={() => setPickerOpen(false)} />}
@@ -1133,7 +1081,7 @@ function Thread({ id }: { id: string }) {
                     <button className="btn" disabled={change.isPending || (!draft.text.trim() && !m.imageIds?.length && !m.musicAttachments?.length && !m.hasRepost && !m.poll)}>Сохранить</button>
                     <button className="btn btn-ghost chat-edit__cancel" type="button" disabled={change.isPending} onClick={() => { change.reset(); setEditing(undefined); }}>Отмена</button>
                   </div>
-                </form> : m.text && <><span><MessageText text={m.text} /></span><LinkPreview text={m.text} /></>}
+                </form> : m.text && <><span><LinkedText text={m.text} hashtags /></span><LinkPreview text={m.text} /></>}
                 {(m.imageIds?.length ?? 0) > 0 && <MessageImages ids={m.imageIds!} />}
                 {(m.musicAttachments?.length ?? 0) > 0 && <MusicAttachments attachments={m.musicAttachments!} source={`message:${m.senderId}:${m.clientMessageId ?? m.id}`} />}
                 {m.repost && <RepostCard preview={m.repost} source={`message-repost:${m.id}`} />}

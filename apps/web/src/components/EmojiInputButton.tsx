@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { RefObject } from "react";
 import { createPortal } from "react-dom";
+import { usesMobileKeyboard } from "../lib/mobileKeyboard";
 import { useAuth } from "../store/auth";
 import EmojiPickerLoading from "./EmojiPickerLoading";
 
@@ -59,7 +60,10 @@ export default function EmojiInputButton({ field, value, onChange, maxLength, di
     const next = value.slice(0, start) + emoji + value.slice(end);
     if (next.length > maxLength) return false;
     onChange(next);
-    requestAnimationFrame(() => { input.focus(); input.setSelectionRange(start + emoji.length, start + emoji.length); });
+    requestAnimationFrame(() => {
+      if (!usesMobileKeyboard()) input.focus({ preventScroll: true });
+      input.setSelectionRange(start + emoji.length, start + emoji.length);
+    });
     return true;
   };
   const root = button.current?.closest(".aero-home");
@@ -67,7 +71,7 @@ export default function EmojiInputButton({ field, value, onChange, maxLength, di
     <button ref={button} type="button" className="emoji-input-button" disabled={disabled} aria-label="Выбрать эмодзи" title="Выбрать эмодзи" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen((current) => !current)}><EmojiIcon /></button>
     {open && user && root && createPortal(<div ref={popover} className="emoji-input-popover" style={position}>
       <Suspense fallback={<EmojiPickerLoading id={id} onClose={() => { setOpen(false); button.current?.focus(); }} />}>
-        <EmojiPicker id={id} userId={user.id} onSelect={insert} onClose={() => { setOpen(false); button.current?.focus(); }} />
+        <EmojiPicker key={user.id} id={id} userId={user.id} onSelect={insert} onClose={() => { setOpen(false); button.current?.focus(); }} />
       </Suspense>
     </div>, root)}
   </>;

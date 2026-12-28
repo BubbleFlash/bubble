@@ -8,6 +8,7 @@ import { ContactMessage } from "../models/ContactMessage.js";
 import { Message } from "../models/Message.js";
 import { MusicTrack } from "../models/MusicTrack.js";
 import { User } from "../models/User.js";
+import { textPreview } from "../utils/textPreview.js";
 import { signAccessToken } from "../utils/tokens.js";
 
 const app = createApp();
@@ -23,6 +24,15 @@ const findOne = (user: unknown) =>
   vi
     .spyOn(User, "findOne")
     .mockImplementation((() => ({ collation: () => leanOf(user) })) as never);
+
+describe("message previews", () => {
+  it.each(["😀", "👩🏽‍🚀", "👨‍👩‍👧‍👦", "🇷🇺", "❤️", "1️⃣"])("keeps %s whole at the preview boundary", (emoji) => {
+    const prefix = "я".repeat(119);
+    expect(textPreview(prefix + emoji, 120)).toBe(prefix);
+    expect(textPreview(prefix + emoji + "!", prefix.length + emoji.length)).toBe(prefix + emoji);
+    expect(textPreview(prefix + emoji, 140)).toBe(prefix + emoji);
+  });
+});
 
 describe("schemas", () => {
   it("validates music-only, mixed, limits and case-insensitive duplicates", () => {

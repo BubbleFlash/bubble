@@ -112,6 +112,8 @@ function repostHeight(repost: RepostPreviewDTO | undefined, width: number, mobil
     (repost.kind === "post" ? repostHeight(repost.repost, previewWidth, mobile) : 0);
 }
 
+export const FEED_GAP = 12;
+
 function estimate(post: PostDTO, width: number, mobile: boolean, state?: FeedCardState) {
   const lines = (post.content ?? "")
     .split("\n")
@@ -122,7 +124,7 @@ function estimate(post: PostDTO, width: number, mobile: boolean, state?: FeedCar
   const pictures = post.imageUrls?.length ? post.imageUrls : post.imageUrl ? [post.imageUrl] : [];
   const imageWidth = Math.max(0, width - 26);
   return (
-    104 +
+    96 + FEED_GAP +
     Math.min(10, lines) * 20 +
     photoHeight(pictures, imageWidth, post.imageDimensions, mobile, undefined, state?.galleryRatios) +
     previewHeight(post.content, imageWidth) +

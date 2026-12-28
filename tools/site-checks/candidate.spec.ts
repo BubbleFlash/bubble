@@ -1193,7 +1193,7 @@ test("open hashtag search from posts, comments and messages", async ({ page }) =
   await page.locator('[data-post-id="fixture-0"]').getByRole("button", { name: /комментар/i }).click();
   await checkTag("#Комментарий");
   await page.goto(`${origin}/messages/thread`);
-  await expect(page.locator(".bubble .emoji-glyph")).toHaveText("😀");
+  await expect(page.locator(".bubble")).toContainText("😀 #Сообщение");
   await checkTag("#Сообщение");
 });
 
@@ -3036,14 +3036,210 @@ test("music picker scrollbar and active track follow the configured theme", asyn
   await expect(playing).not.toHaveCSS("background-image", rowBefore);
 });
 
-test("emoji picker loading uses its final layout until the sprite is ready", async ({ page }) => {
+test("294 frequent emoji keep their positions for repeated taps until reopening", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.goto(origin);
+  const input = page.getByRole("textbox", { name: "Написать запись" });
+  await expect(input).toBeVisible();
+  await page.evaluate(() => localStorage.setItem("bubble.emoji-usage.viewer", JSON.stringify({ "😀": 3, "🫧": 2 })));
+  const toggle = page.locator(".composer .emoji-input-button");
+  const panel = page.getByRole("region", { name: "Панель эмодзи" });
+  const frequent = panel.locator(".chat-emoji__results section:first-child button");
+  await toggle.click();
+  await expect(frequent).toHaveText(["😀", "🫧"]);
+  const target = frequent.nth(1);
+  const box = await target.boundingBox();
+  for (let count = 1; count <= 3; count++) {
+    await target.click();
+    await expect(input).toHaveValue("🫧".repeat(count));
+    await expect(frequent).toHaveText(["😀", "🫧"]);
+    expect(await target.boundingBox()).toEqual(box);
+  }
+  await panel.locator(".chat-emoji__results section:nth-child(2) button").nth(1).click();
+  await expect(frequent).toHaveText(["😀", "🫧"]);
+  await panel.getByRole("button", { name: "Закрыть эмодзи" }).click();
+  await toggle.click();
+  await expect(frequent).toHaveText(["🫧", "😀", "😃"]);
+});
+
+test("294 attaching a comment photo preserves the draft and position on a stale paginated feed", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  let reads = 0;
+  await page.route("**/api/posts?*", route => {
+    reads++;
+    const next = new URL(route.request().url()).searchParams.has("cursor");
+    const items = posts.slice(next ? 12 : 0, next ? 24 : 12).map(post => ({
+      ...post, content: "Запись " + post.id, musicAttachments: [],
+    }));
+    return route.fulfill({ json: { items, nextCursor: next ? null : "more" } });
+  });
+  const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
+  const url = `/uploads/${"b".repeat(32)}.gif`;
+  const upload = Promise.withResolvers<void>();
+  await page.route(url => url.pathname === "/api/uploads", async route => {
+    await upload.promise;
+    await route.fulfill({ status: 201, json: { url } });
+  });
+  await page.route(`**${url}*`, route => route.fulfill({ contentType: "image/gif", body: gif }));
+  const comments: CommentDTO[] = [];
+  await page.route("**/api/posts/fixture-15/comments", route => {
+    if (route.request().method() === "GET") return route.fulfill({ json: comments });
+    const input: CreateCommentInput = route.request().postDataJSON();
+    const comment = { id: "new", postId: "fixture-15", author: viewer, createdAt, content: input.content,
+      imageUrls: input.imageUrls, parentId: null, likeCount: 0, likedByMe: false, replyCount: 0 };
+    comments.push(comment);
+    return route.fulfill({ status: 201, json: { ...comment, postCommentCount: 1 } });
+  });
+  const connected = () => page.waitForEvent("websocket", socket => socket.url().includes("transport=websocket"))
+    .then(socket => socket.waitForEvent("framereceived", frame => String(frame.payload).startsWith("40{")));
+  await Promise.all([connected(), page.goto(origin)]);
+  await expect(page.locator(".feed-post").first()).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await expect.poll(() => reads).toBe(2);
+  const card = page.locator('[data-post-id="fixture-15"]');
+  await card.scrollIntoViewIfNeeded();
+  await card.getByRole("button", { name: "0 комментариев" }).click();
+  const draft = card.locator(".comment-input-field textarea");
+  await draft.fill("Фото 🫧");
+  await card.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  await page.waitForTimeout(300);
+  const y = async () => (await card.boundingBox())!.y;
+  const before = await y();
+  await card.locator(".comment-attachment-toggle").click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.locator(".comment-attachment-menu").getByRole("button", { name: "Фото" }).click();
+  const file = await chooser;
+  // Exceed both the 30s feed freshness window and the 45s socket heartbeat.
+  // Wait for the resync during upload, even on a very fast machine.
+  const reconnected = connected();
+  await page.clock.setFixedTime(new Date(Date.now() + 60_000));
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  try {
+    await file.setFiles({ name: "test.gif", mimeType: "image/gif", buffer: gif });
+    await expect(card.locator(".image-preview")).toBeVisible();
+    await reconnected;
+    await expect(draft).toHaveValue("Фото 🫧");
+    expect(Math.abs(await y() - before)).toBeLessThan(2);
+    expect(reads).toBe(2);
+  } finally { upload.resolve(); }
+  const submit = card.getByRole("button", { name: "Отправить", exact: true });
+  await expect(submit).toBeEnabled();
+  await expect(draft).toHaveValue("Фото 🫧");
+  expect(Math.abs(await y() - before)).toBeLessThan(2);
+  await submit.click();
+  await expect(card.locator(".inline-comment p")).toHaveText("Фото 🫧");
+  await expect(card.getByRole("button", { name: "1 комментарий" })).toBeVisible();
+  expect(comments[0]?.imageUrls).toEqual([url]);
+  await expect.poll(async () => Math.abs(await y() - before)).toBeLessThan(2);
+  expect(reads).toBe(2);
+});
+
+
+test("294 emoji order, native text editing and shared rendering across surfaces", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const sample = "123 #* 👩🏽‍🚀❤️🇷🇺1️⃣🙂‍↔️👨‍👩‍👧‍👦🫨";
+  const post = { ...posts[0]!, content: sample, commentCount: 1 };
+  const lastMessage = { text: sample, senderId: post.author.id, createdAt };
+  const conversation = { id: "thread", other: post.author, lastMessage, lastMessageAt: createdAt, unread: 0 };
+  await page.route(/\/api\/posts(?:\?.*)?$/, route => route.fulfill({ json: { items: [post], nextCursor: null } }));
+  await page.route("**/api/posts/fixture-0/comments", route => route.fulfill({ json: [{
+    id: "comment", postId: post.id, author: viewer, createdAt, content: sample, likeCount: 0, likedByMe: false,
+  }] }));
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  await page.route(/\/api\/messages\/thread(?:\?.*)?$/, route => route.fulfill({ json: {
+    conversation, items: [{ id: "message", conversationId: "thread", ...lastMessage }], nextCursor: null,
+  } }));
+  await page.route("**/api/notifications?**", route => route.fulfill({ json: {
+    items: [{ id: "like", type: "like", actor: { ...post.author, displayName: "Автор 🫨" }, createdAt, read: true, postId: post.id }],
+    nextCursor: null,
+  } }));
+  await page.goto(origin);
+  const entry = page.getByRole("textbox", { name: "Написать запись" });
+  await entry.fill("до после");
+  await entry.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(2, 3));
+  await page.getByRole("button", { name: "Выбрать эмодзи" }).first().click();
+  const panel = page.getByRole("region", { name: "Панель эмодзи" });
+  const buttons = panel.locator(".chat-emoji__grid button");
+  await expect(buttons).toHaveCount(1932);
+  await expect(panel.locator("h3")).toHaveText([
+    "Часто используемые", "Люди", "Природа", "Еда и напитки", "Виды деятельности",
+    "Путешествия", "Объекты", "Символы", "Флаги",
+  ]);
+  const values = await buttons.allTextContents();
+  expect(new Set(values).size).toBe(values.length);
+  expect(values.slice(0, 9).join("")).toBe("😀😃😄😁😆🥹😅😂🤣");
+  expect(await panel.locator(".chat-emoji__grid").evaluateAll(grids =>
+    grids.map(grid => grid.firstElementChild?.textContent))).toEqual(["😀", "🐶", "🍏", "⚽", "🚗", "⌚", "🩷", "🏳️"]);
+  const font = await buttons.first().evaluate(button => getComputedStyle(button).fontFamily);
+  expect(font).toMatch(/^"?Bubble Emoji/);
+  const checkFont = async (target: Locator) => {
+    await expect(target).toHaveCSS("font-family", font);
+    await expect(target).not.toHaveCSS("color", "rgba(0, 0, 0, 0)");
+  };
+  await checkFont(entry);
+  // A fallback font can display tofu or break a sequence into separate glyphs
+  // even when getComputedStyle lists the correct family.
+  const failed = await buttons.evaluateAll(async nodes => {
+    await document.fonts.ready;
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 48;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+    ctx.font = "32px " + getComputedStyle(nodes[0]!).fontFamily;
+    return nodes.map(node => node.textContent!).filter(value => {
+      if (Math.abs(ctx.measureText(value).width - 32) > 0.1) return true;
+      ctx.clearRect(0, 0, 48, 48);
+      ctx.fillText(value, 4, 36);
+      // A black fallback box has no non-black RGB pixels.
+      return !ctx.getImageData(0, 0, 48, 48).data.some((channel, i) => i % 4 !== 3 && channel > 0);
+    });
+  });
+  expect(failed).toEqual([]);
+  await panel.getByRole("searchbox").fill("пузыри");
+  await buttons.filter({ hasText: "🫧" }).first().click();
+  await expect(entry).toHaveValue("до🫧после");
+  await panel.getByRole("button", { name: "Закрыть эмодзи" }).click();
+  const body = page.locator(".post-body").first();
+  await checkFont(body);
+  await expect(body).toHaveText(sample);
+  expect(await body.evaluate(element => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return selection.toString();
+  })).toBe(sample);
+  await page.locator('[data-post-id="fixture-0"]').getByRole("button", { name: /комментар/i }).click();
+  await checkFont(page.locator(".inline-comment p").first());
+  await checkFont(page.locator(".comment-input-field textarea").first());
+  await checkFont(page.locator(".comment-input-sizer").first());
+  await page.goto(origin + "/messages");
+  await checkFont(page.locator(".convo-last").first());
+  await expect(page.locator(".convo-last").first()).toHaveText(sample);
+  await page.goto(origin + "/messages/thread");
+  await checkFont(page.locator(".bubble").first());
+  await expect(page.locator(".bubble").first()).toContainText(sample);
+  const message = page.locator(".chat-form textarea");
+  await message.fill(sample);
+  await checkFont(message);
+  await expect(message).toHaveValue(sample);
+  await page.goto(origin + "/notifications");
+  await checkFont(page.locator(".notification-actor").first());
+  await expect(page.locator(".notification-actor").first()).toContainText("Автор 🫨");
+});
+
+
+test("emoji picker loading uses its final layout until the font is ready", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
   const allowModule = Promise.withResolvers<void>();
-  const allowSprite = Promise.withResolvers<void>();
-  const spriteRequested = Promise.withResolvers<void>();
+  const allowFont = Promise.withResolvers<void>();
+  const fontRequested = Promise.withResolvers<void>();
   await page.route(/\/assets\/EmojiPicker-[^/]+\.js$/, async route => { await allowModule.promise; await route.continue(); });
-  await page.route(/\/assets\/20-[^/]+\.png$/, async route => { spriteRequested.resolve(); await allowSprite.promise; await route.continue(); });
+  await page.route(/\/assets\/twemoji-[^/]+\.woff2$/, async route => { fontRequested.resolve(); await allowFont.promise; await route.continue(); });
   await page.goto(origin);
   const entry = page.getByRole("textbox", { name: "Написать запись" });
   await entry.fill("Текст");
@@ -3055,17 +3251,17 @@ test("emoji picker loading uses its final layout until the sprite is ready", asy
     await expect(panel.locator(".chat-emoji__loading-cell")).toHaveCount(120);
     const loadingBounds = await panel.boundingBox();
     allowModule.resolve();
-    await spriteRequested.promise;
+    await fontRequested.promise;
     await expect(panel).toHaveAttribute("aria-busy", "true");
     expect(await panel.boundingBox()).toEqual(loadingBounds);
     await expect(panel.getByRole("button", { name: "Закрыть эмодзи" })).toBeVisible();
-    allowSprite.resolve();
+    allowFont.resolve();
     await expect(panel.getByRole("searchbox", { name: "Поиск эмодзи" })).toBeVisible();
     await expect(panel).not.toHaveAttribute("aria-busy", "true");
     expect(await panel.boundingBox()).toEqual(loadingBounds);
     await panel.locator(".chat-emoji__grid button").first().click();
-    await expect(entry).not.toHaveValue("Текст");
-  } finally { allowModule.resolve(); allowSprite.resolve(); }
+    await expect(entry).toHaveValue("Текст😀");
+  } finally { allowModule.resolve(); allowFont.resolve(); }
 });
 
 test("profile distinguishes personal blocks from site bans by role and icon", async ({ page }) => {
@@ -4612,6 +4808,9 @@ for (const tab of ["Подписки", "Все записи"]) {
     await expect(cards.first()).toBeVisible();
     const feedWindow = page.locator(".feed-window");
     const windowed = await feedWindow.count() > 0;
+    await expect.poll(async () => cards.evaluateAll(rows =>
+      Math.round(rows[1]!.getBoundingClientRect().top - rows[0]!.getBoundingClientRect().bottom),
+    )).toBe(12);
     const expectBothPages = async () => {
       if (windowed) {
         await expect(feedWindow).toHaveAttribute("data-feed-count", "24");

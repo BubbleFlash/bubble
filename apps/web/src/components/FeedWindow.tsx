@@ -1,8 +1,9 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { PostDTO } from "@commune/shared";
 import PostCard from "./PostCard";
 import {
+  FEED_GAP,
   FeedGeometry,
   feedContentKey,
   feedHeightKey,
@@ -15,7 +16,6 @@ import { getPageScroller } from "../lib/scrollToTop";
 import { FEED_SCROLL_RESET } from "../lib/feedNavigation";
 
 const focusable = 'a[href], button, input, textarea, select, [tabindex]:not([tabindex="-1"])';
-const gutter = 8;
 const overscanOverride = import.meta.env.VITE_FEED_OVERSCAN;
 
 type DisclosureAnchor = {
@@ -397,8 +397,8 @@ export default function FeedWindow({
           const id = row.dataset.feedRow!;
           const index = geometry.indices.get(id);
           if (index === undefined || rows.current.get(id) !== row) continue;
-          const height = entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height + gutter;
-          if (height <= gutter) continue;
+          const height = entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height + FEED_GAP;
+          if (height <= FEED_GAP) continue;
           const state = session.cards.get(id);
           const key = feedHeightKey(currentPosts.current[index]!, state);
           const cached = measurement.heights.get(id);
@@ -449,6 +449,16 @@ export default function FeedWindow({
         }
         activeDisclosure.height = height;
         activeDisclosure.offset = offset;
+      }
+      // Keep the same post anchored as the preview grows, the form clears
+      // and the saved comment arrives. The draft is already gone by then.
+      if (disclosureIndex === undefined && start > 0) {
+        disclosureIndex = changed.find(({ row }) => {
+          const discussion = row.querySelector(".comments-disclosure.is-open");
+          if (!discussion) return false;
+          const rect = discussion.getBoundingClientRect();
+          return rect.bottom > viewport.paneTop && rect.top < viewport.paneTop + viewport.size;
+        })?.index;
       }
       const anchor = disclosureIndex ?? readAnchor(geometry, viewport, moving, index => changing.has(index));
       const scrollTop = scroller!.scrollTop;
@@ -525,7 +535,7 @@ export default function FeedWindow({
   const visibleIndices = view.filter((index) => index < posts.length);
   let cursor = 0;
   return (
-    <div className="feed-window" ref={root} data-feed-count={posts.length}>
+    <div className="feed-window" style={{ "--feed-gap": `${FEED_GAP}px` } as CSSProperties} ref={root} data-feed-count={posts.length}>
       {visibleIndices.flatMap((index) => {
         const post = posts[index]!;
         const space = geometry.offset(index) - geometry.offset(cursor);

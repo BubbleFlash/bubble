@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { COMMENTS_PAGE_SIZE } from "@commune/shared";
 import { createApp } from "../app.js";
 import { Comment } from "../models/Comment.js";
 import { CommentLike } from "../models/CommentLike.js";
@@ -794,6 +795,40 @@ integration("reposts on isolated MongoDB", () => {
       expect.objectContaining({ postId: post, commentId: toBoris.body.id }),
     );
     await User.updateOne({ _id: ids.get("vera") }, { $set: { avatarUrl: null } });
+  });
+
+  it("resolves verified comment mentions after rename across pages and in quotes", async () => {
+    const post = await newPost("alice", "Смена имени");
+    const path = `/posts/${post}/comments`;
+    const add = (user: Person, body: object) => api.post("/api" + path).set(auth(user)).send(body).expect(201);
+    const parent = await add("alice", { content: "Вопрос" });
+    const text = "alice, привет, alice, 👩🏽‍🚀";
+    const reply = await add("boris", { content: text, parentId: parent.body.id, mention: "alice" });
+    expect(reply.body.postCommentCount).toBe(2);
+    const plain = await add("boris", { content: text, parentId: parent.body.id });
+    const renamed = "Алиса 🫧";
+    const expected = renamed + text.slice("alice".length);
+    await User.updateOne({ _id: ids.get("alice") }, { displayName: renamed });
+    try {
+      const current = { content: expected, mention: { name: renamed, username: "alice" } };
+      const list = await get("vera", path).expect(200);
+      expect(list.body[1]).toMatchObject(current);
+      expect(list.body[2].id).toBe(plain.body.id);
+      expect(list.body[2].content).toBe(text);
+      expect(list.body[2].mention).toBeUndefined();
+      await Comment.insertMany(Array.from({ length: COMMENTS_PAGE_SIZE }, () => ({ post, author: ids.get("alice"), content: "Позже" })));
+      const focus = await get("vera", path + "?comment=" + reply.body.id).expect(200);
+      expect(focus.body.some((c: { id: string }) => c.id === parent.body.id)).toBe(false);
+      expect(focus.body.find((c: { id: string }) => c.id === reply.body.id)).toMatchObject(current);
+      const quote = await repost("vera", post, {}, reply.body.id).expect(201);
+      expect(quote.body.repost.content).toBe(expected);
+      expect((await Comment.findById(reply.body.id).lean())?.content).toBe(text);
+      await Comment.deleteOne({ _id: parent.body.id });
+      const deleted = await get("vera", path + "?comment=" + reply.body.id).expect(200);
+      expect(deleted.body.find((c: { id: string }) => c.id === reply.body.id).content).toBe(text);
+    } finally {
+      await User.updateOne({ _id: ids.get("alice") }, { $unset: { displayName: 1 } });
+    }
   });
 
   it("keeps comment photo and music attachments in public and private reposts", async () => {

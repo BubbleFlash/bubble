@@ -8,6 +8,12 @@ const feedTypes = ["following", "all"] as const;
 type FeedPages = InfiniteData<Page<PostDTO>, string | undefined>;
 export const FEED_SCROLL_RESET = "bubble:feed-scroll-reset";
 
+// Returning from the OS file chooser can focus the tab and reconnect
+// Socket.IO before the input's change event. Preserve any open draft.
+export function canRefreshFeed() {
+  return !document.querySelector(".feed-post [data-comment-draft]");
+}
+
 export function refreshFeed(client: QueryClient, feed: FeedType) {
   const queryKey = ["feed", feed];
   const filter = { queryKey, exact: true };

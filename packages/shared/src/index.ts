@@ -852,6 +852,10 @@ export interface CommentDTO {
   createdAt: string;
 }
 
+export interface CreatedCommentDTO extends CommentDTO {
+  postCommentCount?: number;
+}
+
 export type CommentReactionDTO = Pick<CommentDTO, "likeCount" | "likedByMe">;
 
 export interface AuthResponse {

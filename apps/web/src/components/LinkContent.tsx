@@ -1,5 +1,4 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
-import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { SEARCH_QUERY_MAX_LENGTH } from "@commune/shared";
@@ -35,16 +34,15 @@ export function splitTextLinks(text: string): LinkPart[] {
   return parts;
 }
 
-export function LinkedText({ text, hashtags = false, renderText }: {
+export function LinkedText({ text, hashtags = false }: {
   text: string;
   hashtags?: boolean;
-  renderText?: (text: string) => ReactNode;
 }) {
   const parts = useMemo<LinkPart[]>(() => hashtags ? splitTextLinks(text) : splitLinks(text), [hashtags, text]);
   return <>{parts.map((part, index) => {
     if (part.href) return <a key={index} href={part.href} target="_blank" rel="noopener noreferrer ugc nofollow">{part.value}</a>;
     if (part.hashtag) return <Link key={index} to={`/search?q=${encodeURIComponent(part.value)}&type=posts`}>{part.value}</Link>;
-    return <Fragment key={index}>{renderText ? renderText(part.value) : part.value}</Fragment>;
+    return <Fragment key={index}>{part.value}</Fragment>;
   })}</>;
 }
 
