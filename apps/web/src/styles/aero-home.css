@@ -381,11 +381,17 @@ html:has(.feed-window),
 .emoji-input-popover { position: fixed; z-index: 1005; }
 .emoji-input-popover .chat-emoji.aero-panel { position: relative; inset: auto; box-sizing: border-box; width: 100%; height: 100%; }
 .aero-home :is(.composer textarea, .community-post-editor textarea, .post-body,
+  .user-link, .community-post-author, .repost-comment-meta a, .comment-reply-draft,
+  .nav-profile-name, .profile-name-row input, .person strong, .friend-preview > span,
   .inline-comment p, .comment-input-field,
-  .chat-form textarea, .chat-edit textarea, .bubble, .chat-reply-preview__text, .chat-reply-bar__text, .convo-last,
+  .chat-head strong, .chat-messages > .muted.center, .convo-main strong, .convo-last,
+  .chat-form textarea, .chat-edit textarea, .bubble, .chat-reply-preview, .chat-reply-bar__content,
   .notification-actor, .chat-emoji input, .chat-emoji__grid button, .chat-emoji__categories button),
 .notification-toast strong {
   font-family: "Bubble Emoji", var(--aero-font-body), "Bubble Keycaps";
+}
+.aero-home .profile-name {
+  font-family: "Bubble Emoji", var(--font-display), "Bubble Keycaps";
 }
 .inline-comment--reply { margin-inline-start: min(16px, 4vw); border-inline-start: 2px solid var(--aero-color-border); padding-inline-start: 6px; }
 .comment-actions, .comment-reply-draft { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }

@@ -222,6 +222,14 @@ function Composer({
     document.addEventListener("pointerdown", closeOutside);
     return () => document.removeEventListener("pointerdown", closeOutside);
   }, [attachmentsOpen]);
+  useLayoutEffect(() => {
+    const input = field.current;
+    if (!emojiOpen || !input) return;
+    // The picker sits above the form. Keep it under the pointer when the
+    // draft wraps, then let field-sizing grow the textarea again on close.
+    input.style.height = getComputedStyle(input).height;
+    return () => { input.style.removeProperty("height"); };
+  }, [emojiOpen]);
   useEffect(() => {
     if (!emojiOpen) return;
     const closeOutside = (event: PointerEvent) => {
@@ -244,6 +252,7 @@ function Composer({
     requestAnimationFrame(() => {
       if (!mobileKeyboard) input.focus({ preventScroll: true });
       input.setSelectionRange(start + emoji.length, start + emoji.length);
+      if (end === text.length) input.scrollTop = input.scrollHeight;
     });
     return true;
   };

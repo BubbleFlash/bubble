@@ -3063,6 +3063,47 @@ test("294 frequent emoji keep their positions for repeated taps until reopening"
   await expect(frequent).toHaveText(["🫧", "😀", "😃"]);
 });
 
+test("294 repeated taps in chat stay on the same emoji across a line wrap", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const other = { ...posts[0]!.author, displayName: "Автор 👩🏽‍🚀" };
+  const conversation = { id: "thread", other, lastMessage: null, lastMessageAt: createdAt, unread: 0 };
+  await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
+  await page.route(/\/api\/messages\/thread(?:\?.*)?$/, route => route.fulfill({ json: {
+    conversation, items: [], nextCursor: null,
+  } }));
+  const touch = page.viewportSize()!.width < 600;
+  if (touch) await page.setViewportSize({ width: 324, height: 601 });
+  await page.goto(origin + "/messages/thread");
+  const input = page.locator(".chat-form textarea");
+  await expect(input).toBeVisible();
+  await page.evaluate(() => localStorage.setItem("bubble.emoji-usage.viewer", JSON.stringify({ "❤️": 3 })));
+  const toggle = page.locator(".chat-emoji-toggle");
+  await toggle.click();
+  const panel = page.locator(".chat-emoji");
+  const heart = panel.locator(".chat-emoji__results section:first-child button").first();
+  await expect(heart).toHaveText("❤️");
+  const bounds = (await heart.boundingBox())!;
+  const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
+  const height = (await input.boundingBox())!.height;
+  const count = touch ? 10 : await input.evaluate(field =>
+    Math.ceil(field.clientWidth / parseFloat(getComputedStyle(field).fontSize)) + 2);
+  // Locator clicks would follow the moving button and hide the regression.
+  for (let i = 0; i < count; i++) {
+    if (touch) await page.touchscreen.tap(x, y);
+    else await page.mouse.click(x, y);
+  }
+  await expect(input).toHaveValue("❤️".repeat(count));
+  expect(await heart.boundingBox()).toEqual(bounds);
+  expect(await input.evaluate(field => field.scrollHeight > field.clientHeight)).toBe(true);
+  await panel.getByRole("button", { name: "Закрыть эмодзи" }).click();
+  if (await page.evaluate(() => CSS.supports("field-sizing", "content"))) {
+    await expect.poll(async () => (await input.boundingBox())!.height).toBeGreaterThan(height);
+  }
+  await input.fill("");
+  await expect.poll(async () => (await input.boundingBox())!.height).toBeCloseTo(height, 0);
+});
+
 test("294 attaching a comment photo preserves the draft and position on a stale paginated feed", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -3141,12 +3182,15 @@ test("294 emoji order, native text editing and shared rendering across surfaces"
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
   const sample = "123 #* 👩🏽‍🚀❤️🇷🇺1️⃣🙂‍↔️👨‍👩‍👧‍👦🫨";
-  const post = { ...posts[0]!, content: sample, commentCount: 1 };
+  const author = { ...posts[0]!.author, displayName: "Автор 👩🏽‍🚀" };
+  const post = { ...posts[0]!, author, content: sample, commentCount: 1 };
+  await page.route("**/api/users/author", route => route.fulfill({ json: { ...author, createdAt, bio: "" } }));
+  await page.route("**/api/users/author/posts*", route => route.fulfill({ json: { items: [], nextCursor: null } }));
   const lastMessage = { text: sample, senderId: post.author.id, createdAt };
   const conversation = { id: "thread", other: post.author, lastMessage, lastMessageAt: createdAt, unread: 0 };
   await page.route(/\/api\/posts(?:\?.*)?$/, route => route.fulfill({ json: { items: [post], nextCursor: null } }));
   await page.route("**/api/posts/fixture-0/comments", route => route.fulfill({ json: [{
-    id: "comment", postId: post.id, author: viewer, createdAt, content: sample, likeCount: 0, likedByMe: false,
+    id: "comment", postId: post.id, author, createdAt, content: sample, likeCount: 0, likedByMe: false,
   }] }));
   await page.route("**/api/messages", route => route.fulfill({ json: [conversation] }));
   await page.route(/\/api\/messages\/thread(?:\?.*)?$/, route => route.fulfill({ json: {
@@ -3203,6 +3247,7 @@ test("294 emoji order, native text editing and shared rendering across surfaces"
   await panel.getByRole("button", { name: "Закрыть эмодзи" }).click();
   const body = page.locator(".post-body").first();
   await checkFont(body);
+  await checkFont(page.locator(".feed-post .user-link").first());
   await expect(body).toHaveText(sample);
   expect(await body.evaluate(element => {
     const range = document.createRange();
@@ -3214,12 +3259,27 @@ test("294 emoji order, native text editing and shared rendering across surfaces"
   })).toBe(sample);
   await page.locator('[data-post-id="fixture-0"]').getByRole("button", { name: /комментар/i }).click();
   await checkFont(page.locator(".inline-comment p").first());
+  await checkFont(page.locator(".repost-comment-meta a").first());
   await checkFont(page.locator(".comment-input-field textarea").first());
   await checkFont(page.locator(".comment-input-sizer").first());
+  await page.locator(".repost-comment-meta a").first().click();
+  const name = page.locator(".profile-name");
+  await expect(name).toContainText(author.displayName);
+  await expect(name).toHaveCSS("font-family", /^"?Bubble Emoji/);
+  // Opening a recipient who already has a thread redirects to that thread.
+  await page.route("**/api/users/newcontact", route => route.fulfill({ json: {
+    ...author, id: "newcontact", username: "newcontact", createdAt, bio: "",
+  } }));
+  await page.goto(origin + "/messages?to=newcontact");
+  await expect(page.locator(".chat-head > strong")).toContainText(author.displayName);
+  await checkFont(page.locator(".chat-head > strong"));
+  await checkFont(page.locator(".chat-messages > .muted.center"));
   await page.goto(origin + "/messages");
+  await checkFont(page.locator(".convo-main strong").first());
   await checkFont(page.locator(".convo-last").first());
   await expect(page.locator(".convo-last").first()).toHaveText(sample);
   await page.goto(origin + "/messages/thread");
+  await checkFont(page.locator(".chat-head .person-text strong"));
   await checkFont(page.locator(".bubble").first());
   await expect(page.locator(".bubble").first()).toContainText(sample);
   const message = page.locator(".chat-form textarea");
