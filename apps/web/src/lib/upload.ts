@@ -1,4 +1,4 @@
-import type { ImagePreviewKind, UploadResponse } from "@commune/shared";
+import type { ImagePreviewKind, ProfileCrop, UploadResponse } from "@commune/shared";
 import { api } from "./api";
 
 /** A signed storage URL is used without API credentials or cookies. */
@@ -33,9 +33,12 @@ export async function uploadImage(
   file: File,
   onProgress?: (percent: number) => void,
   preview?: ImagePreviewKind,
+  animationCrop?: ProfileCrop,
 ): Promise<UploadResponse> {
   const form = new FormData();
   form.append("file", file);
+  // Keep the existing multipart field for older GIF clients and servers.
+  if (animationCrop) form.append("gifCrop", JSON.stringify(animationCrop));
 
   onProgress?.(0);
 

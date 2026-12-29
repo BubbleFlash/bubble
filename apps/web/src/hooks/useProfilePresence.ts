@@ -25,12 +25,12 @@ function flushPresence() {
   }
 }
 
-export function useProfilePresence(username: string, enabled: boolean) {
+export function useProfilePresence(username: string) {
   const key = username.toLowerCase();
   return useQuery({
     queryKey: ["profile-presence", key],
     queryFn: () => fetchPresence(key),
-    enabled: enabled && /^[a-z0-9_]{3,24}$/.test(key),
+    enabled: /^[a-z0-9_]{3,24}$/.test(key),
     staleTime: 30_000,
     refetchInterval: 30_000,
     retry: false,

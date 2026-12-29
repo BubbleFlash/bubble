@@ -1,4 +1,4 @@
-import { ALLOWED_IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_SOURCE_IMAGE_BYTES } from "@commune/shared";
+import { ALLOWED_IMAGE_TYPES, isAnimatedWebP, profileCropRect, type ProfileCrop, MAX_IMAGE_BYTES, MAX_SOURCE_IMAGE_BYTES } from "@commune/shared";
 
 const mb = (bytes: number) => Math.round(bytes / (1024 * 1024));
 
@@ -30,7 +30,22 @@ export function validateImage(file: File): string | null {
   return null;
 }
 
+export const centerCrop: ProfileCrop = { x: .5, y: .5, zoom: 1 };
+
+async function isAnimation(file: File) {
+  const type = typeOf(file);
+  if (type === "image/gif") return true;
+  if (type !== "image/webp" && !/\.webp$/i.test(file.name)) return false;
+  return isAnimatedWebP(new Uint8Array(await file.slice(0, 21).arrayBuffer()));
+}
+
+export function isCentered(crop: ProfileCrop) {
+  return crop.zoom === 1 && crop.x === .5 && crop.y === .5;
+}
+
 export interface PrepareOptions {
+  crop?: ProfileCrop;
+  aspect?: number;
   /** Longest side in pixels after shrinking. */
   maxSide: number;
   /** Crop to a centred square (profile photos). */
@@ -81,29 +96,28 @@ const toBlob = (canvas: HTMLCanvasElement, type: string, quality: number) =>
 /**
  * Shrinks a photo before upload: phone photos are often 5 to 12 MB, which is slow on mobile data
  * and larger than the server accepts. Output is WebP (JPEG where the browser cannot write WebP),
- * at most `maxSide` pixels, and normally a few hundred KB. GIFs are sent as they are, so they
- * keep their animation.
+ * at most `maxSide` pixels, and normally a few hundred KB. GIF and animated WebP bypass canvas and are cropped by the API.
  */
 export async function prepareImage(file: File, options: PrepareOptions): Promise<File> {
   const problem = validateImage(file);
   if (problem) throw new Error(problem);
-  if (typeOf(file) === "image/gif") return file;
+  if (await isAnimation(file)) {
+    if (file.size > MAX_IMAGE_BYTES) throw new Error(`Размер анимированного WebP не должен превышать ${mb(MAX_IMAGE_BYTES)} МБ.`);
+    return file;
+  }
 
   const decoded = await decode(file);
   try {
     const { width, height } = decoded;
-    const side = options.square ? Math.min(width, height) : Math.max(width, height);
-    const scale = Math.min(1, options.maxSide / side);
+    const aspect = options.square ? 1 : options.aspect;
+    const { width: sw, height: sh, left: sx, top: sy } = aspect
+      ? profileCropRect(width, height, options.crop ?? centerCrop, aspect)
+      : { width, height, left: 0, top: 0 };
+    const scale = Math.min(1, options.maxSide / Math.max(sw, sh));
     const target = Math.min(options.targetBytes ?? TARGET_BYTES, TARGET_BYTES);
 
     // Already small and the right shape: nothing to gain, keep the original bytes.
-    if (scale === 1 && !options.square && file.size <= Math.min(KEEP_BELOW_BYTES, target)) return file;
-
-    // Crop region in the source image.
-    const sw = options.square ? Math.min(width, height) : width;
-    const sh = options.square ? Math.min(width, height) : height;
-    const sx = options.square ? (width - sw) / 2 : 0;
-    const sy = options.square ? (height - sh) / 2 : 0;
+    if (scale === 1 && !aspect && file.size <= Math.min(KEEP_BELOW_BYTES, target)) return file;
 
     let outW = Math.max(1, Math.round(sw * scale));
     let outH = Math.max(1, Math.round(sh * scale));
@@ -131,7 +145,7 @@ export async function prepareImage(file: File, options: PrepareOptions): Promise
       }
       if (blob && (blob.size <= target || (attempt === 3 && blob.size <= TARGET_BYTES))) {
         // Re-encoding a small efficient original can increase its transfer size.
-        if (scale === 1 && !options.square && file.size <= target && file.size <= blob.size) return file;
+        if (scale === 1 && !aspect && file.size <= target && file.size <= blob.size) return file;
         return new File([blob], `photo.${ext}`, { type: blob.type });
       }
       // Try a modest quality change at full resolution before shrinking again.

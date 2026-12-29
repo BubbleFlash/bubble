@@ -149,7 +149,7 @@ export class FeedGeometry {
       this.indices.set(post.id, index);
       const cached = measurement.heights.get(post.id);
       const state = cards.get(post.id);
-      this.heights[index] = cached?.key === feedHeightKey(post, state)
+      this.heights[index] = cached && cached.key === feedHeightKey(post, state)
         ? cached.height : estimate(post, measurement.width || 500, mobile, state);
       const node = index + 1;
       this.sums[node] = this.sums[node]! + this.heights[index]!;

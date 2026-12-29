@@ -108,7 +108,7 @@
 }
 
 @media (max-width: 650px) {
-  .user-profile .profile-top { flex-wrap: wrap; gap: 8px; }
+  .user-profile .profile-top { flex-wrap: wrap; gap: inherit; }
   .user-profile .profile-id,
   .user-profile .profile-id:has(.profile-badges) {
     display: grid;

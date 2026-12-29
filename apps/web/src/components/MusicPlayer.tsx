@@ -6,6 +6,7 @@ import { useMusicPlayer, useMusicTime } from "../store/music";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../lib/api";
 import { useAuth } from "../store/auth";
+import ScrollingTrackTitle from "./ScrollingTrackTitle";
 import MusicPlayerQueue from "./MusicPlayerQueue";
 
 function formatTime(seconds: number): string {
@@ -95,44 +96,6 @@ export default function MusicPlayer() {
     observer.observe(player);
     return () => { observer.disconnect(); host.style.removeProperty("--aero-player-height"); };
   }, [playerRef, hasTrack]);
-  const titleRef = useRef<HTMLDivElement>(null);
-  const titleTextRef = useRef<HTMLSpanElement>(null);
-  const mobileTitleRef = useRef<HTMLDivElement>(null);
-  const mobileTitleTextRef = useRef<HTMLSpanElement>(null);
-  useLayoutEffect(() => {
-    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    const titles = [
-      { container: titleRef.current, text: titleTextRef.current },
-      { container: mobileTitleRef.current, text: mobileTitleTextRef.current },
-    ].filter((item): item is { container: HTMLDivElement; text: HTMLSpanElement } => Boolean(item.container && item.text));
-    const animations = new Map<HTMLSpanElement, Animation>();
-    const update = () => {
-      for (const { container, text } of titles) {
-        animations.get(text)?.cancel();
-        animations.delete(text);
-        const distance = Math.max(0, text.scrollWidth - container.clientWidth);
-        if (!container.clientWidth || !distance || motion.matches) continue;
-        const travel = distance / 30 * 1000;
-        const duration = 2000 + travel * 2 + 1500;
-        animations.set(text, text.animate([
-          { transform: "translateX(0)", offset: 0 },
-          { transform: "translateX(0)", offset: 2000 / duration },
-          { transform: `translateX(-${distance}px)`, offset: (2000 + travel) / duration },
-          { transform: `translateX(-${distance}px)`, offset: (3500 + travel) / duration },
-          { transform: "translateX(0)", offset: 1 },
-        ], { duration, iterations: Infinity, easing: "linear" }));
-      }
-    };
-    const observer = new ResizeObserver(update);
-    for (const { container, text } of titles) {
-      observer.observe(container);
-      observer.observe(text);
-    }
-    motion.addEventListener("change", update);
-    update();
-    return () => { observer.disconnect(); motion.removeEventListener("change", update); animations.forEach((animation) => animation.cancel()); };
-  }, [track?.id, track?.artist, track?.title, compact]);
-
   if (!track) return null;
 
   const swipeHandlers = {
@@ -170,7 +133,7 @@ export default function MusicPlayer() {
     >
       {compact && <div className="music-player__mobile-compact">
         <div className="music-player__mobile-row">
-          <div ref={mobileTitleRef} {...swipeHandlers} className="music-player__mobile-title" title={`${track.artist} — ${track.title}`}><span ref={mobileTitleTextRef}>{track.artist} — {track.title}</span></div>
+          <div {...swipeHandlers} className="music-player__mobile-title" title={`${track.artist} — ${track.title}`}><ScrollingTrackTitle name={track.artist + " — " + track.title} /></div>
           <div className="music-player__mobile-actions">
             <button type="button" className="music-player__mobile-library" disabled={!membership.data || membership.isFetching || libraryBusy} onClick={() => membership.data && library.mutate({ id: track.id, added: membership.data.added })} aria-label={!membership.data ? "Проверка библиотеки" : membership.data.added ? "Убрать из библиотеки" : "Добавить в библиотеку"}>
               {membership.data && <svg viewBox="0 0 24 24" aria-hidden="true"><path transform={membership.data.added ? "translate(2.4 2.4) scale(.8)" : undefined} d={membership.data.added ? "M4 7h16M9.5 7V4.5h5V7M6.5 7l1 13h9l1-13" : "M12 5v14M5 12h14"} /></svg>}
@@ -294,8 +257,8 @@ export default function MusicPlayer() {
       </div>
 
       <div className="music-player__extras" {...handleEvents}>
-        <div ref={titleRef} {...swipeHandlers} className="music-player__title" title={`${track.artist} — ${track.title}`}>
-          <span ref={titleTextRef}>{track.artist} — {track.title}</span>
+        <div {...swipeHandlers} className="music-player__title" title={`${track.artist} — ${track.title}`}>
+          <ScrollingTrackTitle name={track.artist + " — " + track.title} />
         </div>
         <span className="aero-window-controls music-player__window-controls">
         <span className="aero-window-control"><button type="button" className="music-player__window-button" onClick={() => { prepareModeSwitch(); setCompact(!compact); setShowQueue(false); }} aria-label={compact ? "Развернуть плеер" : "Свернуть плеер"} title={compact ? "Развернуть" : "Свернуть"}><i className={compact ? "aero-control-maximize" : "aero-control-minimize"} aria-hidden="true" /></button></span>

@@ -9,6 +9,7 @@ import {
   createPostSchema,
   fontUploadUrlSchema,
   imageDimensions,
+  isAnimatedWebP,
   updateAppearanceSchema,
   updateProfileSchema,
   uploadUrlSchema,
@@ -16,6 +17,7 @@ import {
 
 const storage = vi.hoisted(() => ({
   uploadObject: vi.fn(),
+  getObjectMetadata: vi.fn(),
   getObject: vi.fn(),
   deleteObject: vi.fn(),
   createDownloadUrl: vi.fn(),
@@ -31,6 +33,8 @@ import { Comment } from "../models/Comment.js";
 import { GameCatalog } from "../models/GameCatalog.js";
 import { StoredImageDimensions } from "../models/StoredImageDimensions.js";
 import { createApp } from "../app.js";
+import { animatedPreview } from "../services/animatedPreview.js";
+import { captureAnimatedPreview } from "../services/animatedPreviewQueue.js";
 import { deleteUploadIfUnused } from "../services/uploadService.js";
 import { env } from "../config/env.js";
 import { detectImageType } from "../utils/images.js";
@@ -77,6 +81,174 @@ afterEach(() => {
   env.S3_DIRECT_IMAGES = originalDelivery.direct;
   env.S3_PUBLIC_ENDPOINT = originalDelivery.endpoint;
   vi.clearAllMocks();
+});
+
+async function motionGif(delay: number[]) {
+  const width = 400, pageHeight = 240, height = pageHeight * delay.length;
+  const pixels = Buffer.alloc(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    const frame = Math.floor(y / pageHeight);
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      if (x < 100) continue;
+      pixels[i + (frame % 3)] = 150 + (x + y) % 100;
+      pixels[i + 3] = 255;
+    }
+  }
+  return sharp(pixels, { raw: { width, height, pageHeight, channels: 4 } }).gif({ delay, loop: 3 }).toBuffer();
+}
+
+describe("animated WebP uploads", () => {
+  it("keeps the original and its geometry, and does not normalize millisecond delays as GIF delays", async () => {
+    const image = await sharp(await motionGif([20, 20, 20, 120, 80]), { animated: true })
+      .webp({ quality: 100, delay: [16, 16, 16, 120, 80], loop: 3 }).toBuffer();
+    expect(isAnimatedWebP(image.subarray(0, 21))).toBe(true);
+    const res = await request(app).post("/api/uploads?preview=post").set(auth)
+      .attach("file", image, "animation.webp").expect(201);
+    const url = res.body.url;
+    expect(url).toMatch(/-p0-400-240-anim\.webp$/);
+    expect(uploadUrlSchema.safeParse(url).success).toBe(true);
+    expect(createPostSchema.safeParse({ content: "", imageUrls: [url] }).success).toBe(true);
+    expect(imageDimensions(url)).toEqual({ width: 400, height: 240 });
+    expect(storage.uploadObject.mock.calls[0]).toEqual([url.slice(1), image, "image/webp"]);
+    if (image.length >= 8192) await vi.waitFor(() => expect(storage.getObjectMetadata).toHaveBeenCalled(), { timeout: 5000 });
+    const preview = await animatedPreview(image, 96);
+    expect(preview).toBeDefined();
+    expect(await sharp(preview, { animated: true }).metadata()).toMatchObject({
+      width: 96, pageHeight: 96, delay: [48, 120, 80], loop: 3, hasAlpha: true,
+    });
+  });
+
+  it.each([["avatar", 10, 10], ["post", 18, 5]] as const)(
+    "crops an animated WebP for %s with transparency, timing and loop intact", async (kind, width, height) => {
+      const pixels = Buffer.alloc(36 * 20 * 2 * 4);
+      for (let y = 0; y < 40; y++) for (let x = 18; x < 36; x++) {
+        const offset = (y * 36 + x) * 4;
+        pixels[offset + (y < 20 ? 0 : 1)] = 255;
+        pixels[offset + 3] = 128;
+      }
+      const image = await sharp(pixels, { raw: { width: 36, height: 40, pageHeight: 20, channels: 4 } })
+        .webp({ lossless: true, delay: [117, 83], loop: 3 }).toBuffer();
+      const res = await request(app).post("/api/uploads?preview=" + kind).set(auth)
+        .field("gifCrop", JSON.stringify({ x: 1, y: 0, zoom: 2 })).attach("file", image, "animation.webp").expect(201);
+      expect(res.body.url).toMatch(/-anim\.webp$/);
+      expect(updateProfileSchema.safeParse({ avatarUrl: res.body.url }).success).toBe(true);
+      const [, bytes, type] = storage.uploadObject.mock.calls[0]!;
+      expect(type).toBe("image/webp");
+      const cropped = sharp(bytes, { animated: true });
+      expect(await cropped.metadata()).toMatchObject({ width, pageHeight: height, pages: 2, delay: [117, 83], loop: 3 });
+      const rgba = await cropped.raw().toBuffer();
+      expect(rgba[0]).toBeGreaterThan(240);
+      expect(rgba[3]).toBe(128);
+      expect(rgba[width * height * 4 + 1]).toBeGreaterThan(240);
+    },
+  );
+
+  it("keeps still WebP on the static path and rejects animation crops for it", async () => {
+    const image = await sharp({ create: { width: 50, height: 20, channels: 4, background: "#ffffff66" } }).webp().toBuffer();
+    expect(isAnimatedWebP(image)).toBe(false);
+    await request(app).post("/api/uploads?preview=avatar").set(auth)
+      .field("gifCrop", JSON.stringify({ x: 1, y: 0, zoom: 2 })).attach("file", image, "still.webp").expect(400);
+    const res = await request(app).post("/api/uploads?preview=post").set(auth).attach("file", image, "still.webp").expect(201);
+    expect(res.body.url).toMatch(/-p0-50-20\.webp$/);
+  });
+});
+
+describe("animated GIF derivatives", () => {
+  it("keeps the original and prepares distinct centre-cropped animated avatars in the background", async () => {
+    const image = await motionGif([20, 20, 20, 20, 120, 80]);
+    const res = await request(app).post("/api/uploads?preview=avatar").set(auth)
+      .attach("file", image, "animation.gif").expect(201);
+    const file = res.body.url.slice(9);
+    expect(storage.uploadObject.mock.calls[0]).toEqual([`uploads/${file}`, image, "image/gif"]);
+    await vi.waitFor(() => expect(storage.getObjectMetadata).toHaveBeenCalledWith("uploads/" + file), { timeout: 5000 });
+    for (const [index, width] of [96, 192, 320].entries()) {
+      const [key, bytes, type] = storage.uploadObject.mock.calls[index + 1]!;
+      expect([key, type]).toEqual([`uploads/previews/${file}-${width}.webp`, "image/webp"]);
+      expect(bytes.length).toBeLessThan(image.length);
+      const decoded = sharp(bytes, { animated: true });
+      const side = Math.min(240, width);
+      expect(await decoded.metadata()).toMatchObject({
+        width: side, pageHeight: side, pages: 4, delay: [40, 40, 120, 80], loop: 3, hasAlpha: true,
+      });
+      const raw = await decoded.ensureAlpha().raw().toBuffer();
+      expect(raw[3]).toBe(0);
+      // The centre square starts at x=80. The transparent strip is 20 px, not 100.
+      expect(raw[Math.floor(side / 6) * 4 + 3]).toBe(255);
+      expect(raw[Math.floor(side / 2) * 4]).toBeGreaterThan(120);
+      expect(raw[(side * side + Math.floor(side / 2)) * 4 + 2]).toBeGreaterThan(120);
+    }
+  });
+
+  it("serves legacy GIFs immediately, reuses the same stream and revalidates the generated variant", async () => {
+    const image = await motionGif([120, 80, 60]);
+    const file = "2".repeat(32) + "-p0-400-240.gif";
+    const url = "/uploads/" + file;
+    const key = `uploads/previews/${file}-640.webp`;
+    vi.spyOn(Post, "exists").mockResolvedValue(null);
+    vi.spyOn(Wallpaper, "exists").mockResolvedValue(null);
+    storage.getObject.mockRejectedValueOnce(Object.assign(new Error(), { name: "NoSuchKey" }))
+      .mockResolvedValueOnce({ ContentLength: image.length, ContentType: "image/gif",
+        Body: { transformToWebStream: () => Readable.toWeb(Readable.from([image.subarray(0, 512), image.subarray(512)])) } });
+    const first = await request(app).get(url + "?w=640").expect(200);
+    expect(first.body).toEqual(image);
+    await vi.waitFor(() => expect(storage.getObjectMetadata).toHaveBeenCalledWith("uploads/" + file), { timeout: 5000 });
+    expect(storage.getObject.mock.calls).toEqual([[key], ["uploads/" + file]]);
+    const [stored, bytes] = storage.uploadObject.mock.calls[0]!;
+    expect(stored).toBe(key);
+    expect(await sharp(bytes, { animated: true }).metadata()).toMatchObject({
+      width: 400, pageHeight: 240, pages: 3, loop: 3, delay: [120, 80, 60],
+    });
+    storage.getObject.mockResolvedValueOnce({ ContentLength: bytes.length, ContentType: "image/webp",
+      Body: { transformToWebStream: () => Readable.toWeb(Readable.from([bytes])) } });
+    const next = await request(app).get(url + "?w=640").set("If-None-Match", '"original"').expect(200);
+    expect(storage.getObject).toHaveBeenLastCalledWith(key, '"original"');
+    expect(next.body).toEqual(bytes);
+    expect(storage.uploadObject).toHaveBeenCalledTimes(1);
+  });
+
+  it("never flattens a two-frame loop or accepts arbitrary target sizes", async () => {
+    const bytes = await motionGif([20, 20]);
+    expect(await animatedPreview(bytes, 420)).toBeUndefined();
+    const result = await animatedPreview(bytes, 96);
+    expect(await sharp(result, { animated: true }).metadata()).toMatchObject({ pages: 2, delay: [20, 20] });
+  });
+
+  it("shares one input across concurrent legacy sizes and releases an aborted stream", async () => {
+    const bytes = await motionGif([100, 100, 100]);
+    const file = "3".repeat(32) + ".gif";
+    const aborted = captureAnimatedPreview(file, 96, bytes.length)!;
+    for await (const chunk of aborted(Readable.from([bytes.subarray(0, 512)]))) expect(chunk.length).toBe(512);
+    const capture = captureAnimatedPreview(file, 96, bytes.length)!;
+    expect(captureAnimatedPreview(file, 192, bytes.length)).toBeUndefined();
+    expect(captureAnimatedPreview(file, 96, bytes.length)).toBeUndefined();
+    for await (const chunk of capture(Readable.from([bytes]))) expect(chunk).toBe(bytes);
+    await vi.waitFor(() => expect(storage.getObjectMetadata).toHaveBeenCalledWith("uploads/" + file), { timeout: 5000 });
+    expect(storage.uploadObject.mock.calls.map(([key]) => key)).toEqual(
+      [96, 192].map(width => `uploads/previews/${file}-${width}.webp`),
+    );
+  });
+
+  it("discards derivatives if the original disappeared while encoding", async () => {
+    const image = await motionGif([100, 100, 100]);
+    storage.getObjectMetadata.mockRejectedValueOnce(Object.assign(new Error(), { name: "NotFound" }));
+    const res = await request(app).post("/api/uploads?preview=post").set(auth)
+      .attach("file", image, "animation.gif").expect(201);
+    const file = res.body.url.slice(9);
+    await vi.waitFor(() => expect(storage.deleteObject.mock.calls).toEqual(
+      [640, 1280].map(width => [`uploads/previews/${file}-${width}.webp`]),
+    ), { timeout: 5000 });
+  });
+
+  it("deletes all possible GIF variants, including old paths without a manifest", async () => {
+    for (const model of [Post, User, Community, Wallpaper, Comment, GameCatalog]) vi.spyOn(model, "exists").mockResolvedValue(null);
+    vi.spyOn(StoredImageDimensions, "deleteOne").mockResolvedValue({ acknowledged: true, deletedCount: 1 });
+    const file = "9".repeat(32) + ".gif";
+    await deleteUploadIfUnused("/uploads/" + file, true);
+    expect(storage.deleteObject.mock.calls).toEqual([
+      ["uploads/" + file], ...[96, 192, 320, 640, 1280].map(width => [`uploads/previews/${file}-${width}.webp`]),
+    ]);
+  });
 });
 
 describe("detectImageType", () => {
@@ -143,6 +315,37 @@ describe("POST /api/uploads", () => {
     const res = await request(app).post("/api/uploads?preview=post").set(auth).attach("file", image, "post.gif").expect(201);
     expect(imageDimensions(res.body.url)).toEqual({ width: 73, height: 219 });
     expect(storage.uploadObject.mock.calls).toEqual([[res.body.url.slice(1), image, "image/gif"]]);
+  });
+
+  it.each([["avatar", 10, 10], ["post", 18, 5]] as const)(
+    "crops an animated %s GIF without losing frames, timing or the selected region",
+    async (kind, width, height) => {
+      const pixels = Buffer.alloc(36 * 20 * 2 * 3);
+      for (let y = 0; y < 40; y++) {
+        for (let x = 18; x < 36; x++) pixels[(y * 36 + x) * 3 + (y < 20 ? 0 : 1)] = 255;
+      }
+      const image = await sharp(pixels, { raw: { width: 36, height: 40, pageHeight: 20, channels: 3 } })
+        .gif({ delay: [120, 80], loop: 3 }).toBuffer();
+      const res = await request(app).post("/api/uploads?preview=" + kind).set(auth)
+        .field("gifCrop", JSON.stringify({ x: 1, y: 0, zoom: 2 })).attach("file", image, "animation.gif").expect(201);
+      expect(res.body.url).toMatch(/\.gif$/);
+      expect(storage.uploadObject).toHaveBeenCalledTimes(1);
+      const [, bytes, type] = storage.uploadObject.mock.calls[0]!;
+      expect(type).toBe("image/gif");
+      const result = sharp(bytes, { animated: true });
+      expect(await result.metadata()).toMatchObject({ width, pageHeight: height, pages: 2, delay: [120, 80], loop: 3 });
+      const rgb = await result.removeAlpha().raw().toBuffer();
+      expect([...rgb.subarray(0, 3)]).toEqual([255, 0, 0]);
+      expect([...rgb.subarray(-3)]).toEqual([0, 255, 0]);
+    },
+  );
+
+  it("rejects invalid animation crops without storing the original", async () => {
+    for (const crop of ["invalid", '{"x":0,"y":1,"zoom":0}', '{"x":2,"y":1,"zoom":1}', '{"x":0,"y":1,"zoom":2}']) {
+      await request(app).post("/api/uploads?preview=avatar").set(auth)
+        .field("gifCrop", crop).attach("file", gif, "bad.gif").expect(400);
+    }
+    expect(storage.uploadObject).not.toHaveBeenCalled();
   });
 
   it("rejects files over 10 MB", async () => {
@@ -346,7 +549,7 @@ describe("POST /api/uploads", () => {
     expect(storage.getObject.mock.calls).toEqual([[key, '"image-v1"'], [key]]);
   });
 
-  it.each([".png?direct=1", "-p1-1600.webp?w=640"])("does not fetch a moderated image at %s", async suffix => {
+  it.each([".png?direct=1", "-p1-1600.webp?w=640", ".gif?w=96", "-p0-400-240.gif?w=640", "-anim.webp?w=192"])("does not fetch a moderated image at %s", async suffix => {
     env.S3_DIRECT_IMAGES = true;
     env.S3_PUBLIC_ENDPOINT = "https://storage.example.test";
     vi.spyOn(Post, "exists").mockResolvedValueOnce({ _id: new Types.ObjectId() }).mockResolvedValueOnce(null);

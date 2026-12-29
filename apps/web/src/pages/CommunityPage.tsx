@@ -1,26 +1,28 @@
-import BadgeIcon from "../components/BadgeIcon";
+import "../styles/profile.css";
+import AssetImage from "../components/AssetImage";
+import { EditableProfileImage, ViewableAvatar } from "../components/ProfileImageCropper";
+import { AboutSection } from "../components/ProfileDetails";
+import CommunityEditor from "../components/CommunityEditor";
+import { useAuth } from "../store/auth";
 import { pluralRu } from "../lib/plural";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { CardsSkeleton } from "../components/Skeleton";
 import Composer from "../components/Composer";
 import PostList from "../components/PostList";
-import { refreshCommunity, useCommunity, useCommunityMembers, useCommunityPosts, useMembership } from "../hooks/useCommunities";
-import { useLayoutEffect, useRef, useState } from "react";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { api } from "../lib/api";
-import { useUploadImage } from "../hooks/useUpload";
-import { validateImage } from "../lib/images";
+import { useUpdateCommunity, useCommunity, useCommunityMembers, useCommunityPosts, useMembership } from "../hooks/useCommunities";
+import { useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import Avatar from "../components/Avatar";
 import ProfileAction from "../components/ProfileAction";
 import CommunityManagement from "../components/CommunityManagement";
 import { COMMUNITY_ROLES } from "../lib/communityRoles";
-import type { CommunityDTO } from "@commune/shared";
+import { BANNER_ASPECT } from "@commune/shared";
 import FeedMuteButton from "../components/FeedMuteButton";
 import { getPageScroller } from "../lib/scrollToTop";
 
 export default function CommunityPage() {
   const { slug = "" } = useParams();
-  return <CommunityView key={slug} slug={slug} />;
+  const { user } = useAuth();
+  return <CommunityView key={`${user?.id}:${slug}`} slug={slug} />;
 }
 
 function CommunityView({ slug }: { slug: string }) {
@@ -44,23 +46,9 @@ function CommunityView({ slug }: { slug: string }) {
     });
   }, [scroll, community.data, posts.data]);
   const { join, leave } = useMembership(slug);
-  const qc = useQueryClient();
-  const upload = useUploadImage("avatar");
+  const update = useUpdateCommunity(slug);
   const [editing, setEditing] = useState(false);
   const [managing, setManaging] = useState(false);
-  const [name, setName] = useState("");
-  const [description, setDescription] = useState("");
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
-  const [photoError, setPhotoError] = useState("");
-  const fileRef = useRef<HTMLInputElement>(null);
-  const update = useMutation({
-    mutationFn: () => api<CommunityDTO>(`/communities/${slug}`, { method: "PATCH", body: { name, description, avatarUrl } }),
-    onSuccess: (updated) => {
-      qc.setQueryData(["community", slug], updated);
-      setEditing(false);
-      void refreshCommunity(qc, slug);
-    },
-  });
 
   if (community.isLoading) return <CardsSkeleton count={2} />;
   if (community.isError || !community.data) {
@@ -74,32 +62,28 @@ function CommunityView({ slug }: { slug: string }) {
 
   const c = community.data;
   const busy = join.isPending || leave.isPending;
-  const showEdit = editing && c.actions.editAppearance;
+  const editable = c.actions.editAppearance;
+  const avatar = <Avatar username={c.slug} displayName={c.name} url={c.avatarUrl} size={144} loading="eager" sizes="(max-width: 650px) 88px, 144px" preview />;
+  const managers = team.data?.pages.flatMap(page => page.items) ?? [];
   const canOpenManagement = c.actions.manageMembers || c.actions.manageBans;
 
-  function editAppearance(community: CommunityDTO) {
+  function editAppearance() {
     setManaging(false);
-    setName(community.name);
-    setDescription(community.description);
-    setAvatarUrl(community.avatarUrl ?? null);
-    setPhotoError("");
-    update.reset();
     setEditing(true);
   }
 
   return (
     <>
-      <Link to="/communities" className="muted">
-
-        ← Все группы
-      </Link>
-      <section className="card profile community-head">
-        <FeedMuteButton kind="communities" name={c.slug} />
-        <div className="profile-top">
+      <Link to="/communities" className="muted">← Все группы</Link>
+      <section className="card profile user-profile community-head">
+        <div className="profile-top" style={{ "--banner-aspect": BANNER_ASPECT } as CSSProperties}>
+          {editable && c.bannerUrl && <EditableProfileImage banner groupUpdate={update} />}
+          {c.bannerUrl && <AssetImage className="profile-banner" src={c.bannerUrl} preview="post" sizes="(max-width: 650px) 100vw, 680px" alt="" />}
           <div className="profile-id">
-            <Avatar username={c.slug} displayName={c.name} url={showEdit ? avatarUrl : c.avatarUrl} size={72} preview />
-            <div>
-              {showEdit ? <input aria-label="Название группы" form="community-edit" value={name} required minLength={3} maxLength={48} onChange={(event) => setName(event.target.value)} /> : <h1 className={`profile-name community-head__name${c.name.length > 24 ? " community-head__name--long" : ""}`}>{c.name}</h1>}
+            {editable ? <EditableProfileImage groupUpdate={update}>{avatar}</EditableProfileImage> :
+              <ViewableAvatar src={c.avatarUrl} alt={`Фото группы ${c.name}`}>{avatar}</ViewableAvatar>}
+            <div className="profile-identity">
+              <h1 className={`profile-name community-head__name${c.name.length > 24 ? " community-head__name--long" : ""}`}>{c.name}</h1>
               <p className="muted community-head__meta">
                 c/{c.slug} · {c.memberCount} {pluralRu(c.memberCount, "участник", "участника", "участников")}
                 {c.myRole && <> · <span className="community-head__role">{COMMUNITY_ROLES[c.myRole]}</span></>}
@@ -107,7 +91,8 @@ function CommunityView({ slug }: { slug: string }) {
             </div>
           </div>
           <div className="row community-head__actions">
-            {c.actions.editAppearance && !showEdit && <ProfileAction icon="edit" label="Редактировать группу" onClick={() => editAppearance(c)} />}
+            {editable && !c.bannerUrl && <EditableProfileImage banner empty groupUpdate={update} />}
+            {editable && <ProfileAction icon="edit" label="Редактировать группу" onClick={editAppearance} />}
             {canOpenManagement && <ProfileAction icon="settings" label="Управление группой" onClick={() => setManaging(true)} />}
             {c.myRole !== "owner" &&
               (c.joinedByMe ? (
@@ -117,46 +102,31 @@ function CommunityView({ slug }: { slug: string }) {
               ))}
           </div>
         </div>
-        {showEdit && <div className="row">
-          <input ref={fileRef} type="file" hidden accept="image/png,image/jpeg,image/gif,image/webp" onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = "";
-            if (!file) return;
-            const error = validateImage(file);
-            if (error) { setPhotoError(error); return; }
-            setPhotoError("");
-            upload.mutate(file, { onSuccess: ({ url }) => setAvatarUrl(url), onError: (error) => setPhotoError(error.message) });
-          }} />
-          <ProfileAction icon="photo_camera" label="Изменить фото" onClick={() => fileRef.current?.click()} disabled={upload.isPending || update.isPending} />
-          {avatarUrl && <ProfileAction icon="delete" label="Удалить фото" className="btn btn-ghost" onClick={() => setAvatarUrl(null)} disabled={upload.isPending || update.isPending} />}
-          {upload.isPending && <span role="status">Загрузка…</span>}
-        </div>}
-        {showEdit ? <form id="community-edit" className="profile-edit" onSubmit={(event) => { event.preventDefault(); update.mutate(); }}>
-          <textarea aria-label="Описание группы" placeholder="Расскажите о группе" rows={3} value={description} maxLength={280} onChange={(event) => setDescription(event.target.value)} />
-          {photoError && <p className="error" role="alert">{photoError}</p>}
-          {update.error && <p className="error" role="alert">{update.error.message}</p>}
-          <div className="composer-footer"><span className="muted">{description.length}/280</span><span className="row">
-            <ProfileAction icon="close" label="Закрыть редактирование" className="btn btn-ghost" onClick={() => setEditing(false)} />
-            <ProfileAction icon="check" label="Сохранить группу" className="btn" type="submit" disabled={update.isPending || upload.isPending || name.trim().length < 3} />
-          </span></div>
-        </form> : Boolean(c.description?.trim()) && <p className="profile-bio">{c.description}</p>}
-        <section className="profile-friends-preview" aria-label="Управляющие группы">
+        <AboutSection title="О группе" summary={c.description}>
+          {c.description.trim() && <p className="profile-bio">{c.description}</p>}
+          <dl><div><dt>Дата создания</dt><dd>{new Date(c.createdAt).toLocaleDateString("ru-RU")}</dd></div></dl>
+        </AboutSection>
+        <FeedMuteButton kind="communities" name={c.slug} />
+        {(join.isError || leave.isError) && <p className="error">{(join.error ?? leave.error)?.message}</p>}
+      </section>
+      {editing && editable && <CommunityEditor community={c} onClose={() => setEditing(false)} />}
+      <div className="profile-panels">
+        <section className="card community-team-panel" aria-label="Управляющие группы">
           <strong className="profile-friends-heading">Управляющие</strong>
           {team.isLoading && <p className="muted">Загрузка…</p>}
           {team.isError && <p className="error">Не удалось загрузить управляющих. <button className="btn btn-ghost" onClick={() => void team.refetch()}>Повторить</button></p>}
+          {team.isSuccess && !managers.length && <p className="muted">Управляющие не указаны.</p>}
           <div className="community-team">
-            {team.data?.pages.flatMap((page) => page.items).map((person) => <Link className="community-team__person" key={person.id} to={`/u/${person.username}`}>
+            {managers.map(person => <Link className="friend-preview community-team__person" key={person.id} to={`/u/${person.username}`}>
               <Avatar username={person.username} displayName={person.displayName ?? undefined} url={person.avatarUrl} size={48} trackOnline />
-              <span><strong>{person.displayName || person.username}<BadgeIcon badge={person.nicknameBadge} /></strong><small className="muted">{person.note || COMMUNITY_ROLES[person.role]}</small></span>
+              <strong>{person.displayName || person.username}</strong>
+              <small className="muted">{person.note || COMMUNITY_ROLES[person.role]}</small>
             </Link>)}
           </div>
-          {team.hasNextPage && <button className="btn btn-ghost" onClick={() => void team.fetchNextPage()}>Показать ещё</button>}
+          {team.hasNextPage && <button className="btn btn-ghost" disabled={team.isFetchingNextPage} onClick={() => void team.fetchNextPage()}>Показать ещё</button>}
         </section>
-        {(join.isError || leave.isError) && (
-          <p className="error">{(join.error ?? leave.error)?.message}</p>
-        )}
-      </section>
-      {managing && canOpenManagement && <CommunityManagement community={c} onClose={() => setManaging(false)} onEditAppearance={() => editAppearance(c)} />}
+      </div>
+      {managing && canOpenManagement && <CommunityManagement community={c} onClose={() => setManaging(false)} onEditAppearance={editAppearance} />}
 
       {c.actions.publish ? (
         <Composer communitySlug={c.slug} />

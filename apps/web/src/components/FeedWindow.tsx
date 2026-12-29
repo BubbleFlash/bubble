@@ -110,12 +110,9 @@ export default function FeedWindow({
     currentPosts.current = posts;
     previousMeasurement.current = layoutMeasurement;
   }, [posts, layoutMeasurement]);
-  const [view, setView] = useState<number[]>(() => {
-    const first = restore
-      ? Math.max(0, (geometry.indices.get(restore.id) ?? restore.index) - 3)
-      : 0;
-    return Array.from({ length: Math.min(12, posts.length - first) }, (_, i) => first + i);
-  });
+  // The spacer reserves the full scroll height. The layout effect below mounts
+  // the actual viewport and its buffer before paint, including on history restore.
+  const [view, setView] = useState<number[]>([]);
   const viewRef = useRef(view);
   const range = useRef<{ first: number; last: number }>();
   const onDisclosureToggle = useCallback((region: HTMLElement, trigger?: HTMLElement) => {
@@ -207,10 +204,6 @@ export default function FeedWindow({
     const findPins = () => {
       const selection = window.getSelection();
       const active = document.activeElement;
-      // The cross-origin player keeps running when focus moves back to Bubble.
-      if (active instanceof HTMLIFrameElement && list.contains(active))
-        activeEmbed.current = active;
-      if (!activeEmbed.current?.isConnected) activeEmbed.current = undefined;
       const endpoints = selection?.isCollapsed ? [] : [selection?.anchorNode, selection?.focusNode];
       const pinned: number[] = [];
       for (const [id, row] of rows.current) {
@@ -274,22 +267,31 @@ export default function FeedWindow({
       const startIndex = buffered ? previous.first : first;
       const endIndex = buffered ? previous.last : last;
       range.current = { first: startIndex, last: endIndex };
-      const indices = new Set(
-        Array.from({ length: endIndex - startIndex + 1 }, (_, i) => startIndex + i),
-      );
-      findPins().forEach((index) => indices.add(index));
-      if (extraIndex !== undefined) indices.add(extraIndex);
-      const next = [...indices].sort((a, b) => a - b);
-      const rangeChanged =
-        next.length !== current.length || next.some((index, i) => index !== current[i]);
-      // Rows and spacers occupy the same geometry when they trade places.
-      if (rangeChanged) {
-        const scrollTop = scroller!.scrollTop;
-        if (!saved && start > 0 && scroller!.scrollHeight - size - scrollTop < 2)
-          bottomBeforeMount = scrollTop;
-        viewRef.current = next;
-        if (sync) flushSync(() => setView(next));
-        else setView(next);
+      // Focus can leave a playing iframe before the buffered range changes.
+      const active = document.activeElement;
+      if (active instanceof HTMLIFrameElement && list.contains(active))
+        activeEmbed.current = active;
+      if (!activeEmbed.current?.isConnected) activeEmbed.current = undefined;
+      // Only scan for pinned controls when rows could actually be evicted.
+      // Extra rows (selection, focus, dialog or media) must still be released.
+      if (!buffered || extraIndex !== undefined || current.length !== endIndex - startIndex + 1) {
+        const indices = new Set(
+          Array.from({ length: endIndex - startIndex + 1 }, (_, i) => startIndex + i),
+        );
+        findPins().forEach((index) => indices.add(index));
+        if (extraIndex !== undefined) indices.add(extraIndex);
+        const next = [...indices].sort((a, b) => a - b);
+        const rangeChanged =
+          next.length !== current.length || next.some((index, i) => index !== current[i]);
+        // Rows and spacers occupy the same geometry when they trade places.
+        if (rangeChanged) {
+          const scrollTop = scroller!.scrollTop;
+          if (!saved && start > 0 && scroller!.scrollHeight - size - scrollTop < 2)
+            bottomBeforeMount = scrollTop;
+          viewRef.current = next;
+          if (sync) flushSync(() => setView(next));
+          else setView(next);
+        }
       }
       if (Math.abs(adjustment) >= 0.5) {
         scroller!.scrollBy({ top: adjustment, behavior: "instant" });
@@ -501,6 +503,9 @@ export default function FeedWindow({
     list.addEventListener("click", schedule);
     document.addEventListener("selectionchange", selectionChanged);
     const fontChange = () => {
+      // Resetting estimates can shorten the spacer and clamp scrollTop before
+      // the next layout effect. Keep the anchor from the measured layout.
+      pendingRestore.current ??= lastAnchor.current;
       measurement.heights.clear();
       refreshLayoutMeasurement({ ...measurement });
     };

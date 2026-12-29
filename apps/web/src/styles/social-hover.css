@@ -1,0 +1,99 @@
+.social-hover {
+  position: fixed;
+  z-index: 1004;
+  width: 326px;
+  box-sizing: border-box;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  padding: 0 14px 14px;
+  border: 1px solid var(--aero-color-border-strong);
+  border-radius: 12px;
+  color: var(--aero-color-text);
+  background: var(--aero-gradient-card), var(--aero-color-surface-solid);
+  box-shadow: inset 0 1px white, 0 5px 16px #042c5240;
+  font-size: .875rem;
+  line-height: 1.4;
+}
+.social-hover[data-closing] { opacity: 0; transform: translateY(2px); pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .social-hover { transition: opacity 80ms ease-out, transform 80ms ease-out; }
+  @starting-style {
+    .social-hover:not([data-closing]) { opacity: 0; transform: translateY(2px); }
+  }
+}
+.social-hover-banner {
+  position: relative;
+  margin: 0 -14px;
+  aspect-ratio: 3.6;
+  border-bottom: 1px solid var(--aero-color-border);
+  background: linear-gradient(140deg, var(--aero-color-border), var(--aero-color-primary));
+}
+.social-hover-banner > img { width: 100%; height: 100%; position: absolute; object-fit: cover; }
+.social-hover-actions {
+  position: absolute;
+  z-index: 1;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  flex-wrap: wrap;
+  max-width: calc(100% - 20px);
+}
+.social-hover-actions > span:not(.profile-action-wrap), .social-hover-actions .error {
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: .8125rem;
+  background: var(--aero-color-surface-solid);
+}
+.social-hover-actions .profile-action {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  background-color: var(--aero-color-surface-solid);
+}
+.social-hover-actions .profile-action svg { width: 19px; height: 19px; }
+.social-hover-head, .social-hover-friends { display: flex; align-items: center; gap: 12px; }
+.social-hover-head {
+  position: relative;
+  align-items: flex-start;
+  margin-top: -42px;
+  gap: 20px;
+  --avatar-glow-scale: 1.4;
+}
+.social-hover-head > a { display: flex; flex: none; }
+.social-hover-head .avatar { border-radius: 17%; outline: 2px solid var(--aero-color-surface-solid); }
+.social-hover-head .online-status { width: 17px; height: 17px; }
+.social-hover .social-hover-head .profile-status {
+  min-width: 0;
+  margin: 36px 0 0;
+  padding: 7px 12px;
+  font-size: .8125rem;
+  border-radius: 15px;
+}
+.social-hover-identity { display: flex; align-items: center; margin-top: 9px; }
+.social-hover-name { min-width: 0; font-size: 1.0625rem; color: var(--aero-color-text); }
+.social-hover-handle, .social-hover-friends { color: var(--aero-color-text-muted); font-size: .8125rem; }
+.social-hover-badges {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  width: fit-content;
+  margin-top: 6px;
+  padding: 4px 7px;
+  border-radius: 8px;
+  background: var(--aero-gradient-card);
+  border: 1px solid var(--aero-color-border);
+}
+.social-hover-badges .badge-icon { width: 21px; height: 21px; margin: 0; }
+.social-hover-badges button { color: inherit; background: none; border: 0; padding: 0 3px; cursor: pointer; }
+.social-hover .profile-playing { margin-top: 9px; width: 100%; }
+.social-hover p { white-space: pre-wrap; margin: 10px 0 0; }
+.social-hover-friends { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--aero-color-border); }
+.social-hover-friends > div { display: flex; flex: none; }
+.social-hover-friends .avatar { outline: 2px solid var(--aero-color-surface-solid); }
+.social-hover-friends .avatar + .avatar { margin-left: -6px; }

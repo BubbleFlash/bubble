@@ -11,12 +11,13 @@ export function EmojiIcon() {
   return <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Zm0 18a8 8 0 1 1 0-16 8 8 0 0 1 0 16Zm3.5-9a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3Zm-7 0a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3ZM12 17.5c2.33 0 4.31-1.46 5.11-3.5H6.89c.8 2.04 2.78 3.5 5.11 3.5Z" /></svg>;
 }
 
-export default function EmojiInputButton({ field, value, onChange, maxLength, disabled }: {
+export default function EmojiInputButton({ field, value, onChange, maxLength, disabled, inDialog }: {
   field: RefObject<HTMLInputElement | HTMLTextAreaElement | null>;
   value: string;
   onChange: (value: string) => void;
   maxLength: number;
   disabled?: boolean;
+  inDialog?: boolean;
 }) {
   const { user } = useAuth();
   const [open, setOpen] = useState(false);
@@ -66,7 +67,7 @@ export default function EmojiInputButton({ field, value, onChange, maxLength, di
     });
     return true;
   };
-  const root = button.current?.closest(".aero-home");
+  const root = button.current?.closest(inDialog ? "dialog" : ".aero-home");
   return <>
     <button ref={button} type="button" className="emoji-input-button" disabled={disabled} aria-label="Выбрать эмодзи" title="Выбрать эмодзи" aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen((current) => !current)}><EmojiIcon /></button>
     {open && user && root && createPortal(<div ref={popover} className="emoji-input-popover" style={position}>

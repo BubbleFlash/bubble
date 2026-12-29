@@ -1,4 +1,7 @@
+import { isAnimatedUpload } from "@commune/shared";
 import type { ReactNode } from "react";
+import AssetImage from "./AssetImage";
+import { assetUrl } from "../lib/api";
 
 export default function WallpaperTile({
   src,
@@ -23,7 +26,9 @@ export default function WallpaperTile({
         aria-pressed={selected}
         onClick={onSelect}
       >
-        <img src={src} alt="" loading="lazy" />
+        {src && isAnimatedUpload(src)
+          ? <AssetImage src={src} preview="post" sizes="240px" alt="" loading="lazy" />
+          : <img src={src?.startsWith("/uploads/") ? assetUrl(src) : src} alt="" loading="lazy" />}
         <span className="wallpaper-tile-label" title={label}>
           {label}
         </span>

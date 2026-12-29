@@ -159,7 +159,7 @@ export default function MusicAttachmentPicker({
           </button>
         )}
         </div>
-        <button type="button" className="aero-button" onClick={closePicker}>
+        <button type="button" className="aero-button btn-primary" onClick={closePicker}>
           Готово
         </button>
       </div>

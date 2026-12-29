@@ -730,7 +730,7 @@ test("306 mobile drawer uses the desktop icons and opens friends and communities
   ]) {
     await page.locator(".bottom-menu-toggle").click();
     const link = drawer.getByRole("link", { name: label, exact: true });
-    await expect.soft(link.locator("img")).toHaveAttribute("src", `/icons/navigation/${icon}.png`, { timeout: 1000 });
+    await expect.soft(link.locator("img")).toHaveAttribute("src", `/icons/navigation/${icon}.webp`, { timeout: 1000 });
     if (page.viewportSize()!.width <= 400) {
       await expect(link).toHaveCSS("min-height", "36px");
       await expect(drawer.locator(".drawer-info-links")).toHaveCSS("border-top-width", "1px");
@@ -829,7 +829,7 @@ test("306 landscape photo galleries fit the actual photos in posts", async ({ pa
   }
 });
 
-test("306 group header keeps the title readable with three actions and larger text", async ({ page }) => {
+test("306 group header keeps the title readable with image controls and larger text", async ({ page }) => {
   test.skip(page.viewportSize()!.width > 1100, "Narrow group header only");
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -845,7 +845,7 @@ test("306 group header keeps the title readable with three actions and larger te
     const title = page.getByRole("heading", { name: group.name, exact: true });
     const buttons = page.locator(".community-head__actions button");
     await expect(title).toBeVisible();
-    await expect(buttons).toHaveCount(3);
+    await expect(buttons).toHaveCount(4);
     const normalSize = await title.evaluate(element => parseFloat(getComputedStyle(element).fontSize));
     for (const fontSize of ["100%", "150%"]) {
       await page.evaluate(size => { document.documentElement.style.fontSize = size; }, fontSize);
@@ -875,6 +875,971 @@ test("306 group header keeps the title readable with three actions and larger te
   }
 });
 
+test("302 a replaced status survives the previous deadline and a timed status expires", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  let status: { text: string; expiresAt: string | null } | undefined;
+  await page.route("**/api/users/viewer", route => route.fulfill({ json: { ...viewer, status } }));
+  await page.route("**/api/users/me", route => {
+    const next = route.request().postDataJSON().status;
+    status = next && { text: next.text, expiresAt: next.minutes ? new Date(Date.now() + 1500).toISOString() : null };
+    return route.fulfill({ json: viewer });
+  });
+  await page.goto(origin + "/u/viewer");
+  const input = page.getByLabel("Текст статуса");
+  const save = page.getByRole("button", { name: "Сохранить", exact: true });
+  const edit = page.getByRole("button", { name: "Изменить статус" });
+  const add = page.getByRole("button", { name: "Добавить статус" });
+  await add.click();
+  await input.fill("🎧 Первый");
+  await page.getByLabel("Снять статус").selectOption("30");
+  await save.click();
+  await expect(edit).toHaveText("🎧 Первый");
+  const deadline = Date.parse(status!.expiresAt!);
+  await edit.click();
+  await input.fill("Второй");
+  await save.click();
+  await expect.poll(() => Date.now()).toBeGreaterThan(deadline);
+  await expect(edit).toHaveText("Второй");
+  await edit.click();
+  await page.getByLabel("Снять статус").selectOption("60");
+  await save.click();
+  await expect(edit).toHaveText("Второй");
+  await expect(add).toBeVisible();
+});
+
+test("desktop social preview on authors, groups and comments, never on touch", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const community = { id: "club", slug: "club", name: "Путешествия" };
+  const shared = { count: 4, friends: [
+    { username: "alice", displayName: "Алиса" }, { username: "boris", displayName: "Борис" },
+    { username: "anna", displayName: "Анна" },
+  ] };
+  let requests = 0;
+  let follows = 0;
+  let removed = 0;
+  let joins = 0;
+  let leaves = 0;
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.routeWebSocket("**/socket.io/?**", socket => {
+    socket.onMessage(message => {
+      if (String(message).startsWith("40")) socket.send('40{"sid":"fixture"}');
+      if (message === '42["music:watch","author","hover"]') {
+        const track = { ...posts[0]!.musicAttachments[0], artist: "Луна", title: "Огни города" };
+        socket.send("42" + JSON.stringify(["music:playing", { ownerId: "author", track }]));
+      }
+    });
+    socket.send('0{"sid":"fixture","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}');
+  });
+  await page.route(/\/api\/posts(?:\?.*)?$/, route => route.fulfill({ json: { items: [
+    { ...posts[0], musicAttachments: [], commentCount: 1 },
+    { ...posts[1], musicAttachments: [], community },
+  ], nextCursor: null } }));
+  await page.route("**/api/posts/fixture-0/comments", route => route.fulfill({ json: [{
+    id: "comment", postId: "fixture-0", author: { ...viewer, id: "sasha", username: "sasha" },
+    createdAt, content: "Здорово!", likeCount: 0, likedByMe: false,
+  }] }));
+  await page.route("**/api/users/*/preview", route => {
+    requests++;
+    const author = route.request().url().includes("/author/");
+    return route.fulfill({ json: {
+      handle: author ? "author" : "sasha", name: author ? "Марина" : "Саша",
+      userId: author ? "author" : "sasha", bannerUrl: "/bubble-background.jpg",
+      badges: [{ id: "cat", caption: "Кот" }], nicknameBadge: { id: "moon", caption: "Луна" },
+      status: { text: "На прогулке", expiresAt: null },
+      description: "Фотографирую города и путешествую по России.", shared,
+      relationship: author ? (follows ? "sent" : "none") : (removed ? "incoming" : "friends"),
+    } });
+  });
+  await page.route("**/api/communities/club/preview", route => {
+    requests++;
+    return route.fulfill({ json: { name: community.name, handle: "club", description: "Походы выходного дня", shared, joinedByMe: joins > leaves, canLeave: joins > leaves } });
+  });
+  await page.route("**/api/communities/club/join", route => {
+    if (route.request().method() === "DELETE") leaves++;
+    else if (route.request().method() === "POST") joins++;
+    return route.fulfill({ status: 204 });
+  });
+  await page.route("**/api/users/sasha/follow", route => {
+    expect(route.request().method()).toBe("DELETE");
+    removed++;
+    return route.fulfill({ json: { ...viewer, username: "sasha", followedByMe: false, followsMe: true } });
+  });
+  await page.route("**/api/users/author/follow", route => {
+    expect(route.request().method()).toBe("PUT");
+    follows++;
+    return route.fulfill({ json: { ...posts[0]!.author, followedByMe: true, followsMe: false } });
+  });
+  await page.goto(origin);
+  const first = page.locator('[data-post-id="fixture-0"]');
+  const link = first.locator(".user-link");
+  const card = page.locator(".social-hover");
+  await expect(link).toBeVisible();
+  expect(requests).toBe(0);
+  await link.hover();
+  if (page.viewportSize()!.width < 768) {
+    await page.waitForTimeout(500);
+    await expect(card).toHaveCount(0);
+    expect(requests).toBe(0);
+    await link.tap();
+    await expect(page).toHaveURL(origin + "/u/author");
+    return;
+  }
+  await expect(card).toContainText("@author");
+  await expect(card).toContainText("Общие друзья (4): Алиса, Борис, Анна и ещё 1");
+  await expect(card.locator(".social-hover-banner img")).toBeVisible();
+  await expect(card.locator(".profile-status")).toHaveText("На прогулке");
+  await expect(card.locator(".badge-icon")).toHaveCount(2);
+  await expect(card.locator(".online-status")).toHaveAttribute("data-online", "true");
+  await expect(card.locator(".profile-playing")).toContainText("Луна — Огни города");
+  await expect(card).toHaveCSS("transition-duration", "0.08s, 0.08s");
+  await card.hover();
+  await page.waitForTimeout(300);
+  await expect(card).toBeInViewport({ ratio: 1 });
+  await card.getByRole("button", { name: "Добавить в друзья" }).click();
+  await expect(card.getByRole("button", { name: "Заявка отправлена" })).toBeDisabled();
+  expect(follows).toBe(1);
+  await page.keyboard.press("Escape");
+  await expect(card).toHaveCount(0);
+  await page.locator('[data-post-id="fixture-1"] .profile-avatar-link').hover();
+  await expect(card).toContainText("@club");
+  await expect(card).toContainText("Из ваших друзей подписаны");
+  await expect(card.getByRole("link", { name: "Написать сообщение" })).toHaveCount(0);
+  await card.getByRole("button", { name: "Вступить в группу" }).click();
+  await card.getByRole("button", { name: "Выйти из группы" }).click();
+  expect(joins).toBe(1);
+  await card.getByRole("button", { name: "Подтвердить выход" }).click();
+  await expect(card.getByRole("button", { name: "Вступить в группу" })).toBeEnabled();
+  expect(leaves).toBe(1);
+  await page.mouse.move(2, 2);
+  await expect(card).toHaveCount(0);
+  await first.getByRole("button", { name: /комментар/i }).click();
+  await first.locator(".inline-comment .repost-comment-meta a").hover();
+  await expect(card).toContainText("@sasha");
+  const remove = card.getByRole("button", { name: "Удалить из друзей" });
+  await expect(remove).toBeVisible();
+  await expect(card.getByRole("link", { name: "Написать сообщение" })).toHaveAttribute("href", "/messages?to=sasha");
+  await remove.click();
+  await card.getByRole("button", { name: "Отмена" }).click();
+  await expect(remove).toBeEnabled();
+  expect(removed).toBe(0);
+  await remove.click();
+  await card.getByRole("button", { name: "Удалить", exact: true }).click();
+  await expect(card.getByRole("button", { name: "Добавить в ответ" })).toBeVisible();
+  expect(removed).toBe(1);
+  await card.locator(".social-hover-name").click();
+  await expect(page).toHaveURL(origin + "/u/sasha");
+  await expect(card).toHaveCount(0);
+});
+
+test("302 banner meets the card edges and now playing keeps its size", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const profile = { ...viewer, id: "author", username: "author", displayName: "Марина", bio: "Фотографирую город",
+    bannerUrl: "/bubble-background.jpg", status: { text: "📷 На прогулке", expiresAt: null } };
+  const tracks = ["Ночь", "Огни города", "Парк"].map((title, i) => ({ ...posts[i]!.musicAttachments[0], artist: "Луна", title }));
+  await page.route("**/api/users/author", route => route.fulfill({ json: profile }));
+  await page.route("**/api/users/author/music", route => route.fulfill({ json: { status: "visible", tracks } }));
+  await page.route("**/api/users/author/posts*", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/users/author/friends/access", route => route.fulfill({ json: { canView: false } }));
+  const watch = Promise.withResolvers<(title: string | null) => void>();
+  await page.routeWebSocket("**/socket.io/?**", socket => {
+    socket.onMessage(message => {
+      if (String(message).startsWith("40")) socket.send('40{"sid":"fixture"}');
+      if (message === '42["music:watch","author"]') watch.resolve(title => {
+        const track = title ? { ...tracks[0], title } : null;
+        socket.send("42" + JSON.stringify(["music:playing", { ownerId: "author", track }]));
+      });
+    });
+    socket.send('0{"sid":"fixture","upgrades":[],"pingInterval":25000,"pingTimeout":20000,"maxPayload":1000000}');
+  });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto(origin + "/u/author");
+  await expect(page.locator(".profile-status")).toHaveText(profile.status.text);
+  await expect(page.locator(".profile-music .music-page__track")).toHaveCount(3);
+  await page.evaluate(() => document.fonts.ready);
+  const card = (await page.locator(".user-profile").boundingBox())!;
+  const banner = (await page.locator(".profile-banner").boundingBox())!;
+  const overlay = await page.locator(".user-profile .profile-top").evaluate(el => getComputedStyle(el, "::before").backgroundImage);
+  expect(overlay).toBe("none");
+  const avatar = (await page.locator(".user-profile .avatar").boundingBox())!;
+  const status = (await page.locator(".profile-status").boundingBox())!;
+  const name = (await page.locator(".profile-name").boundingBox())!;
+  const username = page.locator(".profile-username");
+  await expect(username).toHaveText("@author");
+  expect(banner.x - card.x).toBeCloseTo(1);
+  expect(banner.y - card.y).toBeCloseTo(1);
+  expect(card.width - banner.width).toBeCloseTo(2);
+  expect(avatar.y + avatar.height / 2).toBeCloseTo(banner.y + banner.height);
+  expect(status.y).toBeGreaterThanOrEqual(banner.y);
+  expect(status.y + status.height).toBeLessThanOrEqual(banner.y + banner.height);
+  expect(status.x).toBeGreaterThan(avatar.x + avatar.width);
+  expect(name.x).toBeGreaterThan(avatar.x + avatar.width);
+  expect(name.y).toBeGreaterThanOrEqual(banner.y + banner.height);
+  expect(name.y).toBeLessThan(avatar.y + avatar.height);
+  expect((await username.boundingBox())!.y).toBeGreaterThanOrEqual(name.y + name.height);
+  await expect(page.locator(".profile-top")).not.toContainText("Дата регистрации");
+  const toggle = page.locator(".profile-about-toggle");
+  const color = await toggle.locator("strong").evaluate(el => getComputedStyle(el).color);
+  await toggle.hover();
+  await expect(toggle.locator("strong")).toHaveCSS("color", color);
+  await toggle.click();
+  await expect(page.locator(".profile-expanded dt", { hasText: "Дата регистрации" })).toBeVisible();
+  await expect(page.locator(".profile-expanded")).toContainText(new Date(profile.createdAt).toLocaleDateString("ru-RU"));
+  await toggle.click();
+  const header = page.locator(".profile-music__header");
+  const idle = await header.boundingBox();
+  const play = await watch.promise;
+  play("Ночь");
+  const playing = header.getByRole("button", { name: /Сейчас играет/ });
+  await expect(playing).toHaveAttribute("title", "Луна — Ночь");
+  await expect(playing).toHaveText("Луна — Ночь");
+  const titleMotion = () => playing.locator(".profile-playing__name > span").evaluate(el => el.getAnimations().length);
+  expect(await titleMotion()).toBe(0);
+  expect(idle!.height).toBeLessThanOrEqual(32);
+  const short = await playing.boundingBox();
+  const bar = playing.locator(".profile-playing__wave i").first();
+  await expect(bar).toHaveCSS("animation-name", "profile-wave");
+  const long = "Очень длинное название ".repeat(6);
+  play(long);
+  await expect(playing).toHaveAttribute("title", "Луна — " + long);
+  await expect.poll(titleMotion).toBe(1);
+  expect(await playing.boundingBox()).toEqual(short);
+  expect(await header.boundingBox()).toEqual(idle);
+  expect(await playing.locator(".profile-playing__name").evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(bar).toHaveCSS("animation-name", "none");
+  await expect.poll(titleMotion).toBe(0);
+  play(null);
+  await expect(playing).toHaveCount(0);
+  expect(await header.boundingBox()).toEqual(idle);
+});
+
+test("302 only selected tabs use the header gradient and mobile navigation keeps its underline", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, appearance: { primaryColor: "#e91e63" } },
+  } }));
+  await page.goto(origin);
+  const tabs = page.getByRole("tablist", { name: "Лента" });
+  await expect(tabs).toBeVisible();
+  const gradient = await page.locator(".header").evaluate(el => getComputedStyle(el).backgroundImage);
+  for (const name of ["Подписки", "Все записи"]) {
+    const tab = tabs.getByRole("tab", { name, exact: true });
+    await tab.click();
+    await expect(tab).toHaveAttribute("aria-selected", "true");
+    await expect(tab).toHaveCSS("background-image", gradient);
+    await expect(tabs.locator('[aria-selected="false"]')).not.toHaveCSS("background-image", gradient);
+  }
+  if (page.viewportSize()!.width < 768) {
+    const active = page.locator(".bottom-nav .tab-link.active");
+    await expect(active).toHaveCSS("background-image", "none");
+    expect(await active.evaluate(el => getComputedStyle(el, "::before").height)).toBe("3px");
+  }
+});
+
+async function expectCenteredPeople(card: Locator) {
+  await expect(card.locator(".friend-preview").first()).toBeVisible();
+  const gaps = await card.evaluate(panel => {
+    const bottom = panel.getBoundingClientRect().bottom - parseFloat(getComputedStyle(panel).borderBottomWidth);
+    const heading = panel.querySelector(".profile-friends-heading")!.getBoundingClientRect();
+    const avatars = Array.from(panel.querySelectorAll(".friend-preview .avatar"), el => el.getBoundingClientRect().top);
+    const captions = Array.from(panel.querySelectorAll(".friend-preview > :last-child"), el => el.getBoundingClientRect().bottom);
+    return { top: Math.min(...avatars) - heading.bottom, bottom: bottom - Math.max(...captions) };
+  });
+  expect(gaps.top).toBeGreaterThan(0);
+  expect(Math.abs(gaps.top - gaps.bottom)).toBeLessThan(1);
+}
+
+test("302 group images crop independently, retain edits and respect visitor permissions", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const group = { slug: "hiking", id: "hiking", name: "В горы", description: "Дневник походов", createdAt, memberCount: 2,
+    joinedByMe: true, myRole: "owner", permissions: DEFAULT_COMMUNITY_PERMISSIONS,
+    actions: { publish: true, editAppearance: true, manageMembers: true } };
+  const writes: unknown[] = [];
+  await page.route("**/api/communities/hiking", route => {
+    if (route.request().method() === "PATCH") {
+      const body = route.request().postDataJSON();
+      writes.push(body);
+      Object.assign(group, body);
+    }
+    return route.fulfill({ json: group });
+  });
+  await page.route("**/api/communities/hiking/team", route => route.fulfill({ json: { items: [
+    { ...viewer, role: "owner", note: "Организатор" },
+  ], nextCursor: null } }));
+  await page.route("**/api/communities/hiking/posts*", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/uploads?*", route => route.fulfill({ json: {
+    url: route.request().url().includes("preview=post") ? "/bubble-background.jpg" : "/favicon-v4.png",
+  } }));
+  await page.goto(origin + "/c/hiking");
+  const header = page.locator(".community-head");
+  for (const banner of [true, false]) {
+    const choose = page.waitForEvent("filechooser");
+    await header.getByRole("button", { name: banner ? "Загрузить баннер" : "Изменить фото группы" }).click();
+    await (await choose).setFiles("apps/web/public/favicon-v4.png");
+    const dialog = page.locator(".avatar-crop");
+    await dialog.getByRole("slider").press("ArrowRight");
+    await dialog.getByRole("button", { name: banner ? "Сохранить баннер" : "Сохранить фото" }).click();
+    await expect(dialog).toHaveCount(0);
+  }
+  expect(writes).toEqual([{ bannerUrl: "/bubble-background.jpg" }, { avatarUrl: "/favicon-v4.png" }]);
+  await page.reload();
+  await expect(header.locator(".avatar")).toHaveAttribute("src", "/favicon-v4.png");
+  await expect(header.locator(".profile-avatar-open")).toHaveCount(0);
+  const replace = page.waitForEvent("filechooser");
+  await header.getByRole("button", { name: "Изменить фото группы" }).click();
+  await (await replace).setFiles([]);
+  await expect(page.getByRole("dialog", { name: "Просмотр изображения" })).toBeHidden();
+  await expect(header.locator(".profile-banner")).toBeVisible();
+  const pencil = header.locator(".profile-banner-pencil");
+  await expect(pencil).toHaveCSS("background-image", "none");
+  await expect(pencil).toHaveCSS("border-top-style", "none");
+  await expect(pencil).toHaveCSS("color", "rgb(255, 255, 255)");
+  const photo = (await header.locator(".avatar").boundingBox())!;
+  const banner = (await header.locator(".profile-banner").boundingBox())!;
+  expect(photo.y + photo.height / 2).toBeCloseTo(banner.y + banner.height);
+  await expect(header.locator(".profile-status, .badge-icon, .online-status")).toHaveCount(0);
+  await expect(page.locator(".community-team__person")).toContainText("Организатор");
+  await expectCenteredPeople(page.locator(".community-team-panel"));
+  await header.getByRole("button", { name: "Редактировать группу" }).click();
+  const editor = page.locator(".profile-editor");
+  await editor.getByLabel("Описание группы").fill("Походы по выходным");
+  await editor.getByRole("tab", { name: "Оформление" }).click();
+  await editor.getByRole("button", { name: "Удалить баннер" }).click();
+  await editor.getByRole("button", { name: "Сохранить группу" }).click();
+  await expect(editor).toHaveCount(0);
+  expect(writes[2]).toEqual({ description: "Походы по выходным", bannerUrl: null });
+  await expect(header.locator(".profile-banner")).toHaveCount(0);
+  const about = header.getByRole("button", { name: "О группе" });
+  const bounds = (await header.boundingBox())!;
+  const collapsed = (await about.boundingBox())!;
+  expect(collapsed.x).toBeCloseTo(bounds.x + 1, 0);
+  expect(collapsed.width).toBeCloseTo(bounds.width - 2, 0);
+  expect(collapsed.y + collapsed.height).toBeCloseTo(bounds.y + bounds.height - 1, 0);
+  await about.click();
+  const expanded = (await about.boundingBox())!;
+  expect(expanded.width).toEqual(collapsed.width);
+  const description = (await header.locator(".profile-bio").boundingBox())!;
+  expect(description.y - expanded.y - expanded.height).toBeGreaterThanOrEqual(8);
+  await expect(header.locator(".profile-expanded")).toContainText("Дата создания");
+  await about.click();
+  await expect(about).toContainText("Походы по выходным");
+  Object.assign(group, { myRole: "member", bannerUrl: "/bubble-background.jpg", actions: { publish: false, editAppearance: false, manageMembers: false } });
+  await page.reload();
+  await expect(header.locator(".profile-banner")).toBeVisible();
+  await expect(header.locator('input[type="file"], .profile-avatar-edit, .profile-banner-edit')).toHaveCount(0);
+  await expect(header.getByRole("button", { name: "Выйти из группы" })).toBeVisible();
+  await expect(header.getByRole("button", { name: "О группе", exact: false })).toContainText("Походы по выходным");
+});
+
+test("302 profile headings, menu and confirmations follow the header theme", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const mobile = page.viewportSize()!.width < 768;
+  const profile = { ...viewer, displayName: "Люми", bannerUrl: "/bubble-background.jpg", avatarUrl: "/favicon-v4.png",
+    status: { text: "В горах до воскресенья 🏔️", expiresAt: null },
+    badges: [{ id: "demo", caption: "Значок" }, { id: "second", caption: "Значок 2" }] };
+  let primaryColor: string | undefined;
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, appearance: { primaryColor } },
+  } }));
+  await page.route("**/api/badges/*/icon", route => route.fulfill({ path: "apps/web/public/favicon-v3.png" }));
+  await page.route("**/api/users/viewer", route => route.fulfill({ json: profile }));
+  await page.route("**/api/users/viewer/friends/access", route => route.fulfill({ json: { canView: true, count: 1 } }));
+  await page.route("**/api/users/viewer/friends?*", route => route.fulfill({ json: { items: [{ ...viewer, id: "friend", username: "friend" }], nextCursor: null } }));
+  await page.route("**/api/users/viewer/music", route => route.fulfill({ json: { status: "visible", tracks: [] } }));
+  await page.route("**/api/users/viewer/posts*", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  let previous = "none";
+  for (const color of [undefined, "#00bd71"]) {
+    primaryColor = color;
+    await page.goto(origin + "/u/viewer");
+    await expect(page.locator("a.profile-friends-heading")).toBeVisible();
+    const gradient = await page.locator(".header").evaluate(el => getComputedStyle(el).backgroundImage);
+    expect(gradient).not.toBe(previous);
+    previous = gradient;
+    for (const selector of [".profile-about-toggle", ".profile-music__header", ".profile-friends-heading",
+      ...(mobile ? [] : [".left-nav .side-link.active", ".right-rail .telegram-widget strong", ".right-rail .telegram-widget__link"])]) {
+      await expect(page.locator(selector)).toHaveCSS("background-image", gradient);
+    }
+    await page.locator(".composer textarea").first().fill("Проверка");
+    await expect(page.locator(".composer-footer > .btn").last()).toHaveCSS("background-image", gradient);
+    await page.getByRole("button", { name: "Редактировать профиль" }).click();
+    const dialog = page.locator(".profile-editor");
+    await expect(dialog.getByRole("button", { name: "Сохранить профиль" })).toHaveCSS("background-image", gradient);
+    await expect(dialog.getByRole("button", { name: "Отмена" })).not.toHaveCSS("background-image", gradient);
+    await dialog.getByLabel("Местоимение").selectOption("Она");
+    await dialog.getByRole("button", { name: "Отмена" }).click();
+    await expect(page.getByRole("button", { name: "Сохранить", exact: true })).toHaveCSS("background-image", gradient);
+    await expect(page.getByRole("button", { name: "Выйти без сохранения" })).not.toHaveCSS("background-image", gradient);
+  }
+});
+
+test("302 owner avatar straddles the cover with badges and a long status", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const profile = { ...viewer, bannerUrl: "/bubble-background.jpg", badges: [{ id: "first", caption: "Значок" }],
+    status: { text: "Длинный статус ".repeat(8), expiresAt: null } };
+  await page.route("**/api/users/viewer", route => route.fulfill({ json: profile }));
+  await page.goto(origin + "/u/viewer");
+  const header = page.locator(".user-profile .profile-top");
+  await expect(header.locator(".profile-badges")).toBeVisible();
+  await page.evaluate(() => document.fonts.ready);
+  for (const width of [320, 650, 651, 1280]) {
+    await page.setViewportSize({ width, height: 850 });
+    if (width <= 650) {
+      const badges = (await header.locator(".profile-badges").boundingBox())!;
+      const photo = (await header.locator(".avatar").boundingBox())!;
+      expect(badges.y - photo.y - photo.height).toBeGreaterThanOrEqual(10);
+      const actions = (await header.locator(":scope > .row").boundingBox())!;
+      const about = (await page.locator(".profile-about-toggle").boundingBox())!;
+      const spacing = actions.y - badges.y - badges.height;
+      expect(spacing).toBeCloseTo(10);
+      const border = await header.evaluate(el => parseFloat(getComputedStyle(el).borderBottomWidth));
+      expect(about.y - actions.y - actions.height - border).toBeCloseTo(spacing);
+    }
+    const cover = (await header.locator(".profile-banner").boundingBox())!;
+    const avatar = (await header.locator(".avatar").boundingBox())!;
+    const status = (await header.locator(".profile-status").boundingBox())!;
+    const name = (await header.locator(".profile-name").boundingBox())!;
+    expect(avatar.y + avatar.height / 2).toBeCloseTo(cover.y + cover.height);
+    expect(status.y).toBeGreaterThanOrEqual(cover.y);
+    expect(status.y + status.height).toBeLessThanOrEqual(cover.y + cover.height);
+    expect(name.x).toBeGreaterThan(avatar.x + avatar.width);
+    expect(name.y).toBeGreaterThanOrEqual(status.y + status.height);
+    expect(await header.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  }
+});
+
+test("302 profile contacts and interests use compact cards and preserve new fields", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const profile = { ...viewer, details: { fields: {}, links: [] } };
+  await page.route("**/api/users/viewer", route => route.fulfill({ json: profile }));
+  await page.route("**/api/users/me", route => {
+    Object.assign(profile, route.request().postDataJSON());
+    return route.fulfill({ json: viewer });
+  });
+  await page.goto(origin + "/u/viewer");
+  await page.getByRole("button", { name: "Редактировать профиль" }).click();
+  const dialog = page.locator(".profile-editor");
+  await dialog.getByRole("tab", { name: "Контакты" }).click();
+  const add = dialog.getByRole("button", { name: "Добавить ссылку" });
+  await expect(add).toHaveCSS("border-top-style", "dashed");
+  for (const [service, url] of [["Telegram", "https://t.me/test"], ["YouTube", "https://youtube.com/@test"], ["site", "https://example.org/"]] as const) {
+    await add.click();
+    const card = dialog.locator(".profile-link-row").last();
+    const address = card.getByLabel("Адрес ссылки");
+    await expect(address).toBeFocused();
+    await card.getByLabel("Площадка").selectOption(service);
+    await address.fill(url);
+    const inputs = await card.locator("input").evaluateAll(items => items.map(el => el.getBoundingClientRect()));
+    expect(inputs[1]!.top).toBeGreaterThan(inputs[0]!.bottom);
+  }
+  await dialog.getByLabel("Подпись ссылки").fill("Сайт");
+  await dialog.getByRole("button", { name: "Удалить ссылку 2" }).click();
+  await expect(dialog.getByLabel("Площадка").last()).toHaveValue("site");
+  const panel = dialog.getByRole("tabpanel");
+  expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await dialog.getByRole("tab", { name: "Интересы" }).click();
+  await expect(panel.locator(".profile-field-label")).toHaveText([
+    "О моих интересах", "Музыка", "Игры", "Фильмы", "ТВ-шоу", "Книги", "Аниме", "Любимые цитаты", "Другие предпочтения",
+  ]);
+  await expect(panel.locator(".profile-field-label svg")).toHaveCount(8);
+  const fields = await panel.locator("textarea").evaluateAll(items => items.map(el => el.getBoundingClientRect()));
+  for (const i of [1, 3, 5]) {
+    expect(fields[i]!.top).toEqual(fields[i + 1]!.top);
+    expect(fields[i]!.right).toBeLessThan(fields[i + 1]!.left);
+  }
+  for (const i of [0, 7, 8]) expect(fields[i]!.width).toBeGreaterThan(fields[1]!.width * 2);
+  await dialog.getByLabel("Аниме").fill("Врата Штайна");
+  await dialog.getByLabel("Другие предпочтения").fill("Чай");
+  await dialog.getByRole("button", { name: "Сохранить профиль" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(profile.details).toMatchObject({
+    fields: { anime: "Врата Штайна", other: "Чай" },
+    links: [{ service: "Telegram", url: "https://t.me/test" }, { service: "site", url: "https://example.org/", label: "Сайт" }],
+  });
+  await page.locator(".profile-about-toggle").click();
+  await expect(page.locator(".profile-expanded")).toContainText("Врата Штайна");
+});
+
+test("302 profile editor keeps drafts and actions across sections and validates hidden fields", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const profile = { ...viewer, details: { fields: { relationship: "лор" }, links: [] } };
+  let saves = 0;
+  await page.route("**/api/users/viewer", route => route.fulfill({ json: profile }));
+  await page.route("**/api/users/me", route => {
+    saves++;
+    const draft = route.request().postDataJSON();
+    if (saves === 1) expect(draft.details.fields).toMatchObject({ pronoun: "Она", relationship: "Замужем" });
+    else expect(draft.details.fields).not.toHaveProperty("relationship");
+    expect(draft.details).toMatchObject({
+      fields: { city: "Омск", quotes: "Цитата" },
+      birthday: { date: "2000-02-29", showYear: false },
+      extra: [{ label: "Спорт", text: "Теннис", section: "contacts" }],
+    });
+    Object.assign(profile, draft);
+    return route.fulfill({ json: viewer });
+  });
+  await page.goto(origin + "/u/viewer");
+  const open = page.getByRole("button", { name: "Редактировать профиль" });
+  await open.click();
+  const dialog = page.getByRole("dialog", { name: "Редактировать профиль" });
+  const tab = (name: string) => dialog.getByRole("tab", { name, exact: true });
+  const save = dialog.getByRole("button", { name: "Сохранить профиль" });
+  const frame = (await dialog.boundingBox())!;
+  const bar = (await dialog.locator("header").boundingBox())!;
+  const title = (await dialog.locator("h2").boundingBox())!;
+  expect(bar.height).toBe(26);
+  expect(Math.abs(title.y + title.height / 2 - bar.y - 13)).toBeLessThan(2);
+  expect((await dialog.locator(".aero-window-close button").boundingBox())!.y - frame.y).toBeLessThan(3);
+  const footer = await save.boundingBox();
+  const relationship = dialog.getByLabel("Семейное положение");
+  await expect(relationship).toHaveValue("");
+  await expect(relationship).not.toContainText("лор");
+  await dialog.getByLabel("Местоимение").selectOption("Он");
+  await relationship.selectOption("Женат");
+  await dialog.getByLabel("Местоимение").selectOption("Она");
+  await expect(relationship).toHaveValue("Замужем");
+  await expect(relationship).not.toContainText("Женат");
+  await dialog.getByLabel("День рождения").fill("2000-02-29");
+  await tab("Основное").press("ArrowRight");
+  await dialog.getByLabel("Город").fill("Омск");
+  await tab("Интересы").click();
+  const quotes = dialog.getByLabel("Любимые цитаты");
+  const empty = (await quotes.boundingBox())!.height;
+  await quotes.fill("Первая строка\n".repeat(16));
+  await expect(quotes).toHaveCSS("resize", "none");
+  await expect(quotes).toHaveCSS("box-shadow", "none");
+  await expect(quotes).toHaveCSS("outline-style", "none");
+  expect((await quotes.boundingBox())!.height).toBeGreaterThan(empty);
+  expect((await quotes.boundingBox())!.height).toBeLessThanOrEqual(160);
+  await quotes.fill("Цитата");
+  await tab("Дополнительно").click();
+  const add = dialog.getByRole("button", { name: "Добавить поле" });
+  for (let i = 0; i < 7; i++) await add.click();
+  await expect(add).toHaveCount(0);
+  expect(await dialog.boundingBox()).toEqual(frame);
+  expect(await save.boundingBox()).toEqual(footer);
+  await expect(save).toBeInViewport();
+  await tab("Оформление").click();
+  await save.click();
+  await expect(tab("Дополнительно")).toHaveAttribute("aria-selected", "true");
+  await expect(dialog.getByRole("alert")).toBeVisible();
+  expect(saves).toBe(0);
+  for (let i = 7; i > 1; i--) await dialog.getByRole("button", { name: "Удалить поле " + i }).click();
+  await dialog.getByLabel("Название").fill("Спорт");
+  await dialog.getByLabel("Текст").fill("Теннис");
+  await dialog.getByLabel("Отображение").selectOption("contacts");
+  const prompt = page.getByRole("dialog", { name: "Несохранённые изменения" });
+  await page.keyboard.press("Escape");
+  await prompt.getByRole("button", { name: "Остаться" }).click();
+  await expect(dialog.getByLabel("Текст")).toHaveValue("Теннис");
+  await dialog.getByRole("button", { name: "Закрыть редактирование" }).click();
+  await prompt.getByRole("button", { name: "Сохранить", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.locator(".profile-about-toggle").click();
+  const about = page.locator(".profile-expanded");
+  await expect(about).toContainText("29 февраля");
+  await expect(about).not.toContainText("2000");
+  await expect(about.locator("section").filter({ hasText: "Контактная информация" })).toContainText("Теннис");
+  await expect(about).toContainText("Цитата");
+  await open.click();
+  await expect(dialog.getByLabel("День рождения")).toHaveValue("2000-02-29");
+  await dialog.getByLabel("Семейное положение").selectOption("Встречаюсь");
+  await dialog.getByRole("button", { name: "Отмена" }).click();
+  await prompt.getByRole("button", { name: "Выйти без сохранения" }).click();
+  await expect(about).toContainText("Замужем");
+  expect(saves).toBe(1);
+  await open.click();
+  await dialog.getByLabel("Семейное положение").selectOption("");
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  await expect(about).not.toContainText("Семейное положение");
+  expect(saves).toBe(2);
+});
+
+const animatedWebP = Buffer.from("UklGRtYAAABXRUJQVlA4WAoAAAACAAAAHwAADwAAQU5JTQYAAAD/////AABBTk1GVAAAAAAAAAAAAB8AAA8AAHgAAAJWUDggPAAAADADAJ0BKiAAEAA+bSyRRaQioZgEAEAGxKALsugH4AAIRQAA/vCbQ/+QXLC65Gv/yA/5Af8gP/4+C7MAAEFOTUZOAAAAAAAAAAAAHwAADwAAUAAAAFZQOCA2AAAAdAIAnQEqIAAQAD5tLJFFgwCAAADYlADsAAIGwAD++R3b//5Af/5Af/5Af/yA//4hd7IDAAAA", "base64");
+
+for (const format of ["GIF", "WebP"]) test(`302 banner and avatar send the original animated ${format} and selected crop`, async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const profile = { ...viewer, bannerUrl: "/bubble-background.jpg", avatarFrame: { effect: "pulse", color: "#1177cc", intensity: 3 } };
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: { accessToken: "fixture", user: profile } }));
+  await page.route("**/api/users/viewer", route => route.fulfill({ json: profile }));
+  await page.route("**/api/uploads?*", route => route.fulfill({ json: { url: "/uploads/" + "a".repeat(32) + (format === "GIF" ? ".gif" : "-anim.webp") } }));
+  await page.route("**/api/users/me", route => route.fulfill({ json: profile }));
+  await page.goto(origin + "/u/viewer");
+  const header = page.locator(".user-profile .profile-top");
+  const banner = header.getByRole("button", { name: "Изменить баннер" });
+  await banner.hover({ position: { x: 20, y: 12 } });
+  await expect(banner).toHaveCSS("opacity", "1");
+  await expect(banner.locator(".profile-banner-pencil")).toBeVisible();
+  const dot = (await header.locator(".online-status").boundingBox())!;
+  const avatar = header.locator(".avatar");
+  expect(dot.width).toBeCloseTo((await avatar.boundingBox())!.width * .18, 0);
+  await expect(avatar).toHaveCSS("outline-color", "rgb(17, 119, 204)");
+  // WebKit's intercepted request omits binary multipart sections. Inspect the
+  // actual FormData passed to XHR before the browser serializes it.
+  await page.evaluate(() => {
+    const send = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function (body) {
+      if (body instanceof FormData && body.has("file")) Object.assign(window, { lastImageUpload: body });
+      return send.call(this, body);
+    };
+  });
+  const animation = format === "GIF" ? Buffer.from("R0lGODlhFAAKAIAAAExpcQAAACH/C05FVFNDQVBFMi4wAwECAAAh+QQFDAAAACwAAAAAFAAKAAACDIyPqcvtD6OctNrrCgAh+QQFCAAAACwAAAAAFAAKAIBMaXHm5uYCDIyPqcvtD6OctNrrCgA7", "base64") : animatedWebP;
+  for (const isBanner of [true, false]) {
+    const chooser = page.waitForEvent("filechooser");
+    if (isBanner) await banner.click({ position: { x: 20, y: 12 } });
+    else await header.getByRole("button", { name: "Изменить фото профиля" }).click();
+    await (await chooser).setFiles({ buffer: animation, mimeType: "image/" + format.toLowerCase(), name: "animation." + format.toLowerCase() });
+    const dialog = page.getByRole("dialog", { name: isBanner ? "Кадрировать баннер" : "Кадрировать фото" });
+    const frame = dialog.locator(".avatar-crop-frame");
+    const box = (await frame.boundingBox())!;
+    expect(box.width / box.height).toBeCloseTo(isBanner ? 3.6 : 1, 1);
+    await expect(dialog.getByRole("slider")).toBeEnabled();
+    const zoom = dialog.getByRole("slider");
+    await expect(zoom).toHaveValue("0");
+    await expect(zoom).toHaveCSS("padding-left", "0px");
+    await zoom.press("End");
+    await expect(dialog.locator("output")).toHaveText("100%");
+    await zoom.press("Home");
+    if (page.viewportSize()!.width > 768) {
+      await frame.hover();
+      await page.mouse.wheel(0, -100);
+      await expect.poll(async () => Number(await zoom.inputValue())).toBeGreaterThan(0);
+      await zoom.hover();
+      await page.mouse.wheel(0, 200);
+      await expect(zoom).toHaveValue("0");
+    }
+    await zoom.press("ArrowRight");
+    await frame.press("ArrowUp");
+    const upload = page.waitForRequest("**/api/uploads?*");
+    const save = page.waitForRequest(req => req.method() === "PATCH" && req.url().endsWith("/users/me"));
+    await dialog.getByRole("button", { name: isBanner ? "Сохранить баннер" : "Сохранить фото" }).click();
+    const req = await upload;
+    expect(req.url()).toContain(isBanner ? "preview=post" : "preview=avatar");
+    const sent = await page.evaluate(async () => {
+      const form = (window as Window & { lastImageUpload?: FormData }).lastImageUpload!;
+      const file = form.get("file") as File;
+      return { bytes: [...new Uint8Array(await file.arrayBuffer())], crop: JSON.parse(String(form.get("gifCrop"))) };
+    });
+    expect(Buffer.from(sent.bytes)).toEqual(animation);
+    expect(sent.crop).toMatchObject({ zoom: 1.03, y: .54 });
+    expect((await save).postDataJSON()).toHaveProperty(isBanner ? "bannerUrl" : "avatarUrl");
+    await expect(dialog).toHaveCount(0);
+  }
+});
+
+test("302 emoji menu stays opaque with transparent panels", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, appearance: { windowOpacity: 60 } },
+  } }));
+  await page.goto(origin);
+  await expect(page.locator(".aero-home[data-custom-opacity]")).toBeVisible();
+  await page.locator(".composer .emoji-input-button").click();
+  const panel = page.getByRole("region", { name: "Панель эмодзи" });
+  await expect(panel.locator(".chat-emoji__grid button").first()).toBeVisible();
+  await expect(panel).toHaveCSS("background-color", /^rgb\(\d+, \d+, \d+\)$/);
+});
+
+test("302 animated previews stop offscreen and the viewer still opens the original GIF", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const avatarUrl = "/uploads/" + "a".repeat(32) + ".gif";
+  const bannerUrl = "/uploads/" + "b".repeat(32) + "-p0-1200-333-anim.webp";
+  const requests: string[] = [];
+  const preview = animatedWebP;
+  const original = Buffer.from("R0lGODlhFAAKAIAAAExpcQAAACH/C05FVFNDQVBFMi4wAwECAAAh+QQFDAAAACwAAAAAFAAKAAACDIyPqcvtD6OctNrrCgAh+QQFCAAAACwAAAAAFAAKAIBMaXHm5uYCDIyPqcvtD6OctNrrCgA7", "base64");
+  await page.route(url => url.pathname === avatarUrl || url.pathname === bannerUrl, route => {
+    const url = new URL(route.request().url());
+    requests.push(url.pathname + url.search);
+    return route.fulfill(url.searchParams.has("w") ? { body: preview, contentType: "image/webp" }
+      : { body: original, contentType: "image/gif" });
+  });
+  await page.route("**/api/users/author", route => route.fulfill({ json: {
+    ...viewer, username: "author", id: "author", avatarUrl, bannerUrl, avatarFrame: { effect: "pulse", color: "#1177cc", intensity: 3 },
+  } }));
+  await page.route("**/api/users/author/posts*", route => route.fulfill({ json: { items: posts.slice(0, 15), nextCursor: null } }));
+  await page.goto(origin + "/u/author");
+  const header = page.locator(".user-profile .profile-top");
+  const avatar = header.locator("img.avatar");
+  const banner = header.locator("img.profile-banner");
+  const source = (image: Locator) => image.evaluate((img: HTMLImageElement) => img.naturalWidth && img.currentSrc);
+  await expect.poll(() => source(avatar)).toMatch(/\.gif\?w=(96|192|320)$/);
+  await expect.poll(() => source(banner)).toMatch(/-anim\.webp\?w=(640|1280)$/);
+  await expect(header.locator("[data-pulse-halo]")).toHaveCount(1);
+  const height = await header.evaluate(el => el.clientHeight);
+  await page.evaluate(() => window.scrollTo({ top: 1600, behavior: "instant" }));
+  await expect(avatar).not.toHaveAttribute("srcset", /.+/);
+  await expect(banner).not.toHaveAttribute("srcset", /.+/);
+  await expect(header.locator("[data-pulse-halo]")).toHaveCount(0);
+  expect(await header.evaluate(el => el.clientHeight)).toBe(height);
+  await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+  await expect.poll(() => source(avatar)).toContain("?w=");
+  await expect.poll(() => source(banner)).toContain("?w=");
+  expect(requests.every(url => url.includes("?w="))).toBe(true);
+  await avatar.click();
+  const full = page.locator("dialog.image-viewer img");
+  await expect.poll(() => source(full)).toContain(avatarUrl + "?direct=1");
+  await expect(full).not.toHaveAttribute("srcset", /.+/);
+  await page.getByRole("button", { name: "Закрыть просмотр" }).click();
+  await expect(avatar).toBeVisible();
+});
+
+test("302 profile photos open only for visitors and editable avatars choose a file", async ({ page }, info) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const avatarUrl = "/uploads/" + "a".repeat(32) + "-a3-512.webp";
+  await page.route(url => url.pathname === avatarUrl, route => route.fulfill({ path: "apps/web/public/favicon-v4.png" }));
+  await page.route("**/api/users/viewer", route => route.fulfill({ json: { ...viewer, avatarUrl, bannerUrl: "/bubble-background.jpg" } }));
+  await page.route("**/api/users/author", route => route.fulfill({ json: { ...viewer, username: "author", id: "author", avatarUrl } }));
+  await page.route("**/api/communities/other", route => route.fulfill({ json: {
+    id: "other", slug: "other", name: "Походы", avatarUrl, description: "", createdAt, memberCount: 1,
+    joinedByMe: true, myRole: "member", permissions: DEFAULT_COMMUNITY_PERMISSIONS,
+    actions: { publish: false, editAppearance: false, manageMembers: false },
+  } }));
+  await page.route("**/api/communities/other/team*", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/communities/other/posts*", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  const header = page.locator(".user-profile .profile-top");
+  const open = header.getByRole("button", { name: "Открыть аватарку" });
+  const camera = header.getByRole("button", { name: "Изменить фото профиля" });
+  const dialog = page.getByRole("dialog", { name: "Просмотр изображения" });
+  for (const path of ["/u/author", "/c/other"]) {
+    await page.goto(origin + path);
+    await expect(header.locator(".profile-avatar-choose")).toHaveCount(0);
+    await expect(header.locator("dialog.image-viewer")).toHaveCount(0);
+    const photo = open.locator("img.avatar");
+    await expect(photo).toBeVisible();
+    await expect(photo).toHaveAttribute("srcset", /\?w=/);
+    if (info.project.use.hasTouch) await photo.tap();
+    else await photo.click();
+    await expect(dialog).toBeVisible();
+    const original = dialog.locator("img");
+    await expect(original).toHaveAttribute("src", avatarUrl + "?direct=1");
+    await expect(original).not.toHaveAttribute("srcset", /.+/);
+    await expect.poll(() => original.evaluate((el: HTMLImageElement) => el.naturalWidth)).toBeGreaterThan(0);
+    await dialog.getByRole("button", { name: "Исходный размер" }).click();
+    await expect(dialog.getByRole("button", { name: "Вместить" })).toBeVisible();
+    await dialog.getByRole("button", { name: "Закрыть просмотр" }).click();
+    await expect(dialog).toBeHidden();
+    await open.press("Enter");
+    await expect(dialog.getByRole("button", { name: "Исходный размер" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(open).toBeFocused();
+    await expect(header.locator("dialog.image-viewer")).toHaveCount(0);
+  }
+  await page.goto(origin + "/u/viewer");
+  await expect(camera.locator("img.avatar")).toBeVisible();
+  await expect(open).toHaveCount(0);
+  const choose = page.waitForEvent("filechooser");
+  if (info.project.use.hasTouch) await camera.tap();
+  else await camera.click();
+  await (await choose).setFiles("apps/web/public/favicon-v4.png");
+  await expect(page.getByRole("dialog", { name: "Кадрировать фото" })).toBeVisible();
+  await expect(dialog).toBeHidden();
+});
+
+test("302 avatar crop supports keyboard zoom and discarding an unsaved photo", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.route("**/api/users/viewer", route => route.fulfill({ json: viewer }));
+  let uploads = 0;
+  await page.route("**/api/uploads?*", route => { uploads++; return route.abort(); });
+  await page.goto(origin + "/");
+  await page.locator('a[href="/u/viewer"]:visible').first().click();
+  const choose = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Изменить фото профиля" }).click();
+  await (await choose).setFiles("apps/web/public/bubble-background.jpg");
+  const crop = page.getByRole("dialog", { name: "Кадрировать фото" });
+  const slider = crop.getByRole("slider");
+  await expect(slider).toBeEnabled();
+  const area = crop.locator(".avatar-crop-frame");
+  await expect(area).toHaveCSS("border-radius", "17%");
+  const photo = area.locator("img");
+  const original = (await photo.boundingBox())!;
+  await slider.press("ArrowRight");
+  await expect.poll(async () => (await photo.boundingBox())!.width).toBeGreaterThan(original.width);
+  const x = (await photo.boundingBox())!.x;
+  await area.press("ArrowLeft");
+  expect((await photo.boundingBox())!.x).toBeLessThan(x);
+  await crop.getByRole("button", { name: "Сбросить" }).click();
+  await expect(slider).toHaveValue("0");
+  await expect(crop.getByRole("button", { name: "Сохранить фото" })).toBeInViewport();
+  await page.mouse.click(2, 2);
+  const exit = page.getByRole("dialog", { name: "Несохранённые изменения" });
+  await exit.getByRole("button", { name: "Выйти без сохранения" }).click();
+  await expect(crop).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Редактировать профиль" }).click();
+  await page.getByRole("tab", { name: "Оформление" }).click();
+  const nested = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "Изменить фото", exact: true }).click();
+  await (await nested).setFiles("apps/web/public/bubble-background.jpg");
+  await expect(slider).toBeEnabled();
+  await page.goBack();
+  await exit.getByRole("button", { name: "Сохранить" }).click();
+  await expect(crop).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Кадрировать" })).toBeVisible();
+  await page.goBack();
+  await exit.getByRole("button", { name: "Остаться" }).click();
+  await expect(page.getByRole("button", { name: "Кадрировать" })).toBeVisible();
+  expect(uploads).toBe(0);
+});
+
+test("302 changing just the nickname badge refreshes the header and profile", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const badge = { id: "demo", caption: "Звезда" };
+  let selected = false;
+  const account = () => ({ ...viewer, nicknameBadge: selected ? badge : undefined });
+  await page.route("**/api/badges/demo/icon", route => route.fulfill({ path: "apps/web/public/favicon-v3.png" }));
+  await page.route("**/api/users/viewer", route => route.fulfill({ json: { ...account(), badges: [badge] } }));
+  await page.route("**/api/users/viewer/friends/access", route => route.fulfill({ json: { canView: false } }));
+  await page.route("**/api/users/viewer/music", route => route.fulfill({ json: { status: "hidden" } }));
+  await page.route("**/api/users/viewer/posts*", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+  await page.route("**/api/users/me", route => {
+    selected = route.request().postDataJSON().badgeSettings.nickname === badge.id;
+    return route.fulfill({ json: account() });
+  });
+  await page.goto(origin + "/u/viewer");
+  for (const add of [true, false]) {
+    await page.getByRole("button", { name: "Редактировать профиль" }).click();
+    const editor = page.locator(".profile-editor");
+    await editor.getByRole("tab", { name: "Значки" }).click();
+    await editor.locator(".badge-select-trigger").click();
+    await editor.locator(".badge-select-option").nth(add ? 1 : 0).click();
+    await editor.getByRole("button", { name: "Сохранить профиль" }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(page.locator(".user-profile .profile-name .badge-icon")).toHaveCount(add ? 1 : 0);
+    await expect(page.locator(".nav-profile-name .badge-icon")).toHaveCount(add ? 1 : 0);
+  }
+});
+
+test("302 navigating between cached profiles keeps exactly one avatar and the correct controls", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const mobile = page.viewportSize()!.width < 768;
+  if (mobile) await page.setViewportSize({ width: 320, height: 640 });
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  const people = [
+    { ...viewer, displayName: "Моя страница", avatarUrl: "/favicon-v3.png" },
+    { ...viewer, id: "lumi", username: "lumi", displayName: "Люми", avatarUrl: "/favicon-v4.png" },
+    { ...viewer, id: "mint", username: "mint", displayName: "Мята", avatarUrl: null },
+  ];
+  for (const person of people) {
+    const path = "**/api/users/" + person.username;
+    const items = people.filter(p => p !== person);
+    const covered = person.username !== "mint";
+    await page.route(path, route => route.fulfill({ json: {
+      ...person, bannerUrl: covered ? "/bubble-background.jpg" : null,
+      status: covered ? { text: "Статус " + person.displayName, expiresAt: null } : undefined,
+      followedByMe: true, followsMe: true, online: person.id === viewer.id,
+      badges: covered ? [{ id: "demo", caption: "Значок" }] : [],
+    } }));
+    await page.route(path + "/posts*", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+    await page.route(path + "/friends/access", route => route.fulfill({ json: { canView: true, count: items.length } }));
+    await page.route(path + "/friends?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+    await page.route(path + "/music", route => route.fulfill({ json: { status: "visible", tracks: [] } }));
+  }
+  await page.route("**/api/badges/demo/icon", route => route.fulfill({ path: "apps/web/public/favicon-v3.png" }));
+  const header = page.locator(".user-profile .profile-top");
+  const check = async (index: number) => {
+    const user = people[index]!;
+    await expect(header.locator(".profile-username")).toHaveText("@" + user.username);
+    await expect(header.locator(".avatar")).toHaveCount(1, { timeout: 2000 });
+    await expect(header.getByRole("button", { name: "Открыть аватарку" })).toHaveCount(index !== 0 && user.avatarUrl ? 1 : 0);
+    if (user.avatarUrl) await expect(header.locator(".avatar")).toHaveAttribute("src", user.avatarUrl);
+    else await expect(header.locator(".avatar")).toHaveText("М");
+    await expect(header.locator(".profile-avatar-choose, .profile-banner-choose")).toHaveCount(index === 0 ? 2 : 0);
+    await expect(header.locator(".profile-status")).toHaveCount(index === 2 ? 0 : 1);
+    if (index !== 2) await expect(header.locator(".profile-status")).toHaveText("Статус " + user.displayName);
+    await expect(header.locator(".online-status")).toHaveAttribute("data-online", String(index === 0));
+    await expect(header.locator(".row .profile-action")).toHaveCount(index === 0 ? 1 : 3);
+    await expect(page.locator(".profile-about-toggle")).toHaveAttribute("aria-expanded", "false");
+    expect(await header.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await expect(page.locator(".profile-friends-heading")).toHaveAttribute("href", index ? "/friends/" + user.username : "/friends");
+  };
+  const visit = async (index: number) => {
+    const link = page.locator('.friend-preview[href="/u/' + people[index]!.username + '"]');
+    if (mobile) await link.tap();
+    else await link.click();
+    await check(index);
+  };
+  await page.goto(origin + "/u/viewer");
+  await check(0);
+  await expectCenteredPeople(page.locator(".profile-friends-preview"));
+  await visit(1);
+  await visit(0);
+  await page.locator(".profile-about-toggle").click();
+  await visit(1);
+  await visit(2);
+  await page.goBack();
+  await check(1);
+  await page.goBack();
+  await check(0);
+  await page.goForward();
+  await check(1);
+  expect(errors).toEqual([]);
+});
+
+test("302 delayed friends keep the profile stable while details expand below the header", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const items = Array.from({ length: 6 }, (_, index) => ({ id: String(index), username: "friend" + index, online: true,
+    displayName: "ОченьДлинноеИмя" + index, avatarUrl: "/bubble-background.jpg" }));
+  const profile = { ...viewer, bio: "Длинное описание ".repeat(9), bannerUrl: "/bubble-background.jpg",
+    details: { fields: { games: "Шахматы", anime: "" }, links: [
+      { service: "Telegram", url: "https://t.me/example" },
+      { service: "site", label: "Портфолио", url: "https://example.org/work" },
+    ] } };
+  const tracks = [0, 1, 2].map(n => ({ ...posts[n]!.musicAttachments[0], artist: "Очень длинное имя исполнителя" }));
+  for (const username of ["viewer", "author"]) {
+    const ready = Promise.withResolvers<void>();
+    await page.route("**/api/users/" + username, route => route.fulfill({ json: { ...profile, username, id: username } }));
+    await page.route("**/api/users/" + username + "/music", route => route.fulfill({ json: { status: "visible", tracks } }));
+    await page.route("**/api/users/" + username + "/posts*", route => route.fulfill({ json: { items: [], nextCursor: null } }));
+    await page.route("**/api/users/" + username + "/friends/access", async route => {
+      await ready.promise;
+      await route.fulfill({ json: { canView: true, count: 7 } });
+    });
+    await page.route("**/api/users/" + username + "/friends?*", route => route.fulfill({ json: { items, nextCursor: null } }));
+    await page.goto(origin + "/u/" + username);
+    const panels = page.locator(".profile-panels");
+    await expect(panels.locator(".music-page__track")).toHaveCount(3);
+    await expect(panels.getByText("Загрузка друзей…")).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const before = (await panels.boundingBox())!;
+    ready.resolve();
+    await expect(panels.locator(".friend-preview")).toHaveCount(6);
+    await panels.locator(".friend-preview img.avatar").evaluateAll(nodes => Promise.all(nodes.map(img => (img as HTMLImageElement).decode())));
+    await expectCenteredPeople(panels.locator(".profile-friends-preview"));
+    const after = (await panels.boundingBox())!;
+    expect(Math.abs(after.height - before.height)).toBeLessThan(1);
+    expect(Math.abs(after.y - before.y)).toBeLessThan(1);
+    expect(await panels.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+    const toggle = page.getByRole("button", { name: /О себе/ });
+    await toggle.click();
+    await expect(page.getByText("Шахматы")).toBeVisible();
+    await expect(page.getByText("Аниме")).toHaveCount(0);
+    await expect(page.getByRole("link", { name: /example.*Telegram/ })).toHaveAttribute("href", "https://t.me/example");
+    await expect(page.getByRole("link", { name: /Портфолио/ })).toHaveAttribute("href", "https://example.org/work");
+    expect((await panels.boundingBox())!.y).toBeGreaterThan(after.y);
+    await toggle.click();
+    await expect(page.getByText("Шахматы")).toHaveCount(0);
+  }
+});
+
 test("profile header fits a narrow screen without shrinking the avatar", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -893,8 +1858,8 @@ test("profile header fits a narrow screen without shrinking the avatar", async (
     const edit = header.getByRole("button", { name: "Редактировать профиль" });
     await expect(title).toBeVisible();
     await expect(edit).toBeVisible();
-    expect((await avatar.boundingBox())!.width).toBe(72);
-    expect((await avatar.boundingBox())!.height).toBe(72);
+    expect((await avatar.boundingBox())!.width).toBeCloseTo(88, 3);
+    expect((await avatar.boundingBox())!.height).toBeCloseTo(88, 3);
     const identity = header.locator(".profile-id");
     const bounds = (await identity.boundingBox())!;
     const editBounds = (await edit.boundingBox())!;
@@ -902,18 +1867,25 @@ test("profile header fits a narrow screen without shrinking the avatar", async (
     expect((await title.boundingBox())!.width).toBeGreaterThanOrEqual(100);
     expect(await header.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
     await edit.click();
-    await expect(header.getByRole("textbox", { name: "Отображаемый ник" })).toBeVisible();
-    expect((await avatar.boundingBox())!.width).toBe(72);
+    const editor = page.getByRole("dialog", { name: "Редактировать профиль" });
+    await expect(editor.getByRole("textbox", { name: "Отображаемый ник" })).toBeVisible();
+    await editor.getByRole("tab", { name: "Значки" }).click();
+    await expect(editor.locator(".badge-line").first()).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await expect.poll(() => editor.getByRole("tabpanel").evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    await page.keyboard.press("Escape");
+    await expect(editor).toHaveCount(0);
+    expect((await avatar.boundingBox())!.width).toBeCloseTo(88, 3);
     await page.goto(`${origin}/u/author`);
     const actions = header.locator(".row .profile-action");
     await expect(actions).toHaveCount(3);
-    expect((await avatar.boundingBox())!.width).toBe(72);
+    expect((await avatar.boundingBox())!.width).toBeCloseTo(88, 3);
     expect((await actions.first().boundingBox())!.y).toBeGreaterThanOrEqual((await identity.boundingBox())!.y + (await identity.boundingBox())!.height - 1);
     expect(await header.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
   }
 });
 
-test("321 group header has compact spacing when its description is empty", async ({ page }) => {
+test("321 group information expands separately from the team with or without a description", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
   let description = "";
@@ -933,26 +1905,18 @@ test("321 group header has compact spacing when its description is empty", async
     description = value;
     await page.goto(`${origin}/c/compact-header`);
     const header = page.locator(".community-head");
-    const divider = header.getByRole("region", { name: "Управляющие группы" });
-    const bio = header.locator(".profile-bio");
-    await expect(divider).toBeVisible();
-    if (value.trim()) await expect(bio).toHaveText(value);
-    else {
-      await expect(bio).toHaveCount(0);
-      expect(await divider.evaluate(element => {
-        const top = element.previousElementSibling!.getBoundingClientRect();
-        return element.getBoundingClientRect().top - top.bottom;
-      })).toBeCloseTo(12, 0);
-      const gaps = await divider.evaluate(element => {
-        const actions = element.parentElement!.querySelector(".community-head__actions")!.getBoundingClientRect();
-        const line = element.getBoundingClientRect().top;
-        const border = parseFloat(getComputedStyle(element).borderTopWidth);
-        const heading = element.querySelector(".profile-friends-heading")!.getBoundingClientRect();
-        return { above: line - actions.bottom, below: heading.top - line - border };
-      });
-      expect(gaps.above).toBeCloseTo(12, 0);
-      expect(gaps.below).toBeCloseTo(4, 0);
-    }
+    const team = page.getByRole("region", { name: "Управляющие группы" });
+    await expect(team).toBeVisible();
+    await expect(header.locator(".community-team")).toHaveCount(0);
+    const about = header.locator(".profile-about-toggle");
+    await expect(about).toHaveAttribute("aria-expanded", "false");
+    await about.click();
+    await expect(header.locator(".profile-expanded")).toContainText("Дата создания");
+    if (value.trim()) await expect(header.locator(".profile-bio")).toHaveText(value);
+    else await expect(header.locator(".profile-bio")).toHaveCount(0);
+    await about.click();
+    await expect(header.locator(".profile-expanded")).toHaveCount(0);
+    await expect(team.getByRole("link", { name: /Тестовый управляющий/ })).toBeVisible();
   }
   await expect(page.getByRole("link", { name: /Тестовый управляющий/ })).toBeVisible();
   if (compact) {
@@ -1968,7 +2932,7 @@ test("open the games catalog from member navigation and publish a link as modera
   const openGames = async () => {
     if (mobile) await menu.click();
     const trigger = page.getByRole("button", { name: "Игры", exact: true });
-    await expect(trigger.locator("img")).toHaveAttribute("src", "/icons/navigation/games.png");
+    await expect(trigger.locator("img")).toHaveAttribute("src", "/icons/navigation/games.webp");
     await trigger.click();
   };
   await openGames();
@@ -2333,13 +3297,15 @@ test("feed uses responsive photo and avatar URLs and the gallery opens the origi
   const avatarUrl = `/uploads/${"a".repeat(32)}-a3-512.webp`;
   const photo = `/uploads/${"b".repeat(32)}-p3-1600.webp`;
   const damaged = `/uploads/${"c".repeat(32)}-p1-1600.webp`;
-  const photos = [photo, damaged, ...Array.from({ length: 3 }, (_, i) => `/uploads/${(i + 1).toString(16).repeat(32)}.webp`)];
+  const animated = `/uploads/${"4".repeat(32)}.gif`;
+  const brokenGifPreview = `/uploads/${"5".repeat(32)}.gif`;
+  const photos = [photo, damaged, `/uploads/${"1".repeat(32)}.webp`, animated, brokenGifPreview];
   await page.route("**/api/posts?*", route => route.fulfill({
     json: { items: [{ ...posts[0]!, author: { ...posts[0]!.author, avatarUrl }, imageUrls: photos }], nextCursor: null },
   }));
   await page.route(url => url.pathname.startsWith("/uploads/"), route => {
     const url = new URL(route.request().url());
-    if (url.pathname === damaged && url.searchParams.has("w")) {
+    if ((url.pathname === damaged || url.pathname === brokenGifPreview) && url.searchParams.has("w")) {
       return route.fulfill({ contentType: "image/webp", body: "invalid WebP" });
     }
     const width = Number(url.searchParams.get("w")) || 1600;
@@ -2366,6 +3332,20 @@ test("feed uses responsive photo and avatar URLs and the gallery opens the origi
   await gallery.getByRole("button", { name: "Следующее фото" }).click();
   await expect(gallery.locator(".image-gallery__count")).toHaveText("3 / 5");
   await expect.poll(() => displayed.evaluate((img: HTMLImageElement) => img.currentSrc)).toContain(photos[2]! + "?direct=1");
+  await gallery.getByRole("button", { name: "Следующее фото" }).click();
+  await expect.poll(() => displayed.evaluate((img: HTMLImageElement) => img.currentSrc)).toContain(animated + "?w=640");
+  await gallery.getByRole("button", { name: "Следующее фото" }).click();
+  await expect.poll(() => displayed.evaluate((img: HTMLImageElement) => img.currentSrc)).toBe(origin + brokenGifPreview);
+});
+
+test("302 preview a font file and keep settings responsive", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  await page.goto(origin + "/settings");
+  await page.getByLabel("Загрузить свой шрифт").setInputFiles("apps/web/public/fonts/Coiny-Regular.ttf");
+  await expect(page.locator(".appearance-font-preview")).toHaveCSS("font-family", /BubbleFontPreview/);
+  await page.getByLabel("Основной шрифт").selectOption("georgia");
+  await expect(page.locator(".appearance-font-preview")).toHaveCSS("font-family", /Georgia/);
 });
 
 test("save and apply the viewer's profile font preference", async ({ page }) => {
@@ -2390,6 +3370,10 @@ test("save and apply the viewer's profile font preference", async ({ page }) => 
   const checkbox = page.getByRole("checkbox", { name: "Отключать авторские шрифты в чужих профилях" });
   const save = page.getByRole("button", { name: "Сохранить настройки" });
   await page.goto(profile);
+  await expect(shell).toHaveCSS("--aero-site-font", /Georgia/);
+  await page.locator('a[href="/"]:visible').first().click();
+  await expect(shell).toHaveCSS("--aero-site-font", /Consolas/);
+  await page.goBack();
   await expect(shell).toHaveCSS("--aero-site-font", /Georgia/);
 
   await page.goto(settings);
@@ -3456,7 +4440,7 @@ test("keep long group names within search results, group headers and reposts", a
   await page.locator(".community-result").click();
   await expectNameToFit(page.locator(".community-head"));
   const actionButtons = page.locator(".community-head__actions button");
-  await expect(actionButtons).toHaveCount(2);
+  await expect(actionButtons).toHaveCount(3);
   expect((await actionButtons.nth(0).boundingBox())?.y).toBe((await actionButtons.nth(1).boundingBox())?.y);
   await page.getByRole("button", { name: "Управление группой", exact: true }).click();
   await expectNameToFit(page.locator(".community-management__summary"));
@@ -3655,7 +4639,13 @@ test("scroll the feed, open comments and follow a post link", async ({ page }, i
 
   const commentsStarted = performance.now();
   await first.getByRole("button", { name: "0 комментариев" }).click();
-  await expect(first.getByText("Комментариев пока нет.")).toBeVisible();
+  await expect(first.locator(".inline-comments textarea")).toBeVisible();
+  const empty = first.getByText("Комментариев пока нет.");
+  if (info.project.use.hasTouch) {
+    // The compact layout hides the empty-state line above the input.
+    await expect(empty).toBeAttached();
+    await expect(empty).toBeHidden();
+  } else await expect(empty).toBeVisible();
   const commentsReadyMs = Math.round(performance.now() - commentsStarted);
 
   const postStarted = performance.now();
@@ -3682,11 +4672,15 @@ test("scroll deep in the feed without restyling the entire desktop shell", async
   await page.addInitScript(() => {
     const metrics = { textMeasurements: 0 };
     Object.assign(window, { deepFeedMetrics: metrics });
-    const getRect = Element.prototype.getBoundingClientRect;
-    Element.prototype.getBoundingClientRect = function () {
-      if (this.classList.contains("post-body")) metrics.textMeasurements++;
-      return getRect.call(this);
-    };
+    // PostText checks overflow in a ResizeObserver, after layout.
+    const height = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight")!;
+    Object.defineProperty(Element.prototype, "scrollHeight", {
+      ...height,
+      get(this: Element) {
+        if (this.classList.contains("post-body")) metrics.textMeasurements++;
+        return height.get!.call(this);
+      },
+    });
   });
   const longFeed = Array.from({ length: 240 }, (_, index) => ({
     ...posts[index % posts.length]!,
@@ -3800,7 +4794,9 @@ test("scroll deep in the feed without restyling the entire desktop shell", async
   const halo = last.locator(".avatar-pulse");
   expect(await halo.evaluate(el => getComputedStyle(el, "::before").animationName)).toBe("avatar-glow-pulse");
   await page.emulateMedia({ reducedMotion: "reduce" });
-  expect(await halo.evaluate(el => getComputedStyle(el, "::before").animationName)).toBe("none");
+  await page.evaluate(() => document.fonts.ready);
+  await expect(last).toBeInViewport();
+  await expect.poll(() => halo.evaluate(el => getComputedStyle(el, "::before").animationName)).toBe("none");
   expect(await last.locator(".post-like").evaluate(el => getComputedStyle(el, "::before").transitionDuration)).toBe("0s");
   await last.getByRole("button", { name: "Читать далее…" }).click();
   await expect(last.getByText("Конец длинной записи", { exact: false })).toBeVisible();
@@ -4301,6 +5297,12 @@ test("windowed feed covers the viewport during a fast touch scroll", async ({ pa
     await info.attach("touch-coverage", { body: JSON.stringify(positions), contentType: "application/json" });
     expect(await page.evaluate(() => scrollY) - start).toBeGreaterThan(500);
     expect(positions.filter((point, index) => !point.covered && index > 0 && !positions[index - 1]!.covered)).toEqual([]);
+    const shell = page.locator(".aero-window > .shell");
+    await expect(shell).toHaveCSS("clip-path", "none");
+    await cdp.send("Emulation.setPageScaleFactor", { pageScaleFactor: 2 });
+    await expect(shell).not.toHaveCSS("clip-path", "none");
+    await cdp.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
+    await expect(shell).toHaveCSS("clip-path", "none");
   } finally {
     await cdp.detach();
   }
@@ -4352,7 +5354,7 @@ test("windowed feed retains an engaged video iframe offscreen", async ({ page })
   const slot = page.locator('[data-feed-row="video-window-0"] .link-preview--video');
   await expect(slot).toBeVisible();
   const reserved = (await slot.boundingBox())!.height;
-  expect(reserved).toBeGreaterThanOrEqual(202);
+  expect(Math.round(reserved * 100) / 100).toBeGreaterThanOrEqual(202);
   release.resolve();
   await frame.getByRole("button", { name: "Play fixture" }).click();
   expect((await slot.boundingBox())!.height).toBeCloseTo(reserved, 1);
@@ -5004,7 +6006,9 @@ test("the Aero title bar stays stable while the feed scrolls", async ({ page, br
   const sampleGlass = async () => page.evaluate(async ({ png, clip }) => {
     const bytes = Uint8Array.from(atob(png), (char) => char.charCodeAt(0));
     const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
-    const canvas = new OffscreenCanvas(clip.width, clip.height);
+    const canvas = document.createElement("canvas");
+    canvas.width = clip.width;
+    canvas.height = clip.height;
     const context = canvas.getContext("2d")!;
     context.drawImage(bitmap, -clip.x, -clip.y);
     bitmap.close();

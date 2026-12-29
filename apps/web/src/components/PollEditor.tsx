@@ -247,7 +247,7 @@ function DeadlineDialog({ initial, now, onSave, onClose }: {
         <button className="btn btn-ghost" type="button" onClick={() => save(undefined)}>Без срока</button>
         <div>
           <button className="btn btn-ghost" type="button" onClick={close}>Отмена</button>
-          <button className="btn" type="button" disabled={!valid} onClick={() => save(draft)}>Сохранить</button>
+          <button className="btn btn-primary" type="button" disabled={!valid} onClick={() => save(draft)}>Сохранить</button>
         </div>
       </div>
     </div>

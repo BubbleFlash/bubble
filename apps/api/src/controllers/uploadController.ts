@@ -1,21 +1,31 @@
 import type { Request, Response } from "express";
-import type { ImagePreviewKind, UploadResponse } from "@commune/shared";
+import { isAnimatedWebP, profileCropSchema, type ImagePreviewKind, type UploadResponse } from "@commune/shared";
+import { cropProfileAnimation } from "../services/imagePreviews.js";
 import { confirmDirectUpload, createUploadTicket, saveFont, saveImage } from "../services/uploadService.js";
 import { badRequest } from "../utils/errors.js";
 import { detectImageType } from "../utils/images.js";
 
-export async function storeUploadedImage(file: Request['file'], kind?: ImagePreviewKind) {
+export async function storeUploadedImage(file: Request['file'], kind?: ImagePreviewKind, animationCrop?: unknown) {
   if (!file) throw badRequest("No file uploaded");
 
   const ext = detectImageType(file.buffer);
   if (!ext) throw badRequest("Only PNG, JPEG, GIF and WebP images are allowed");
 
+  if (animationCrop !== undefined) {
+    if ((ext !== "gif" && !isAnimatedWebP(file.buffer)) || !kind || typeof animationCrop !== "string" || animationCrop.length > 200)
+      throw badRequest("Invalid animation crop");
+    let data: unknown;
+    try { data = JSON.parse(animationCrop); } catch { throw badRequest("Invalid animation crop"); }
+    const crop = profileCropSchema.safeParse(data);
+    if (!crop.success) throw badRequest("Invalid animation crop");
+    return saveImage(await cropProfileAnimation(file.buffer, kind, crop.data), ext, kind);
+  }
   return saveImage(file.buffer, ext, kind);
 }
 
 export async function upload(req: Request, res: Response) {
   const kind = req.query.preview;
-  const body: UploadResponse = { url: await storeUploadedImage(req.file, kind === "post" || kind === "avatar" ? kind : undefined) };
+  const body: UploadResponse = { url: await storeUploadedImage(req.file, kind === "post" || kind === "avatar" ? kind : undefined, req.body?.gifCrop) };
   res.status(201).json(body);
 }
 

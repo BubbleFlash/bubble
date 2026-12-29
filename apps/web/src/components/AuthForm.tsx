@@ -147,7 +147,7 @@ export default function AuthForm({ mode, compact = false }: { mode: "login" | "r
                 <img width={200} height={64} src={challenge.image} alt="Картинка с проверочным кодом" />
                 <button type="button" className="btn auth-captcha__refresh" onClick={refreshCaptcha} disabled={busy}
                   aria-label="Обновить картинку" title="Обновить картинку">
-                  <span className="material-symbols-rounded" aria-hidden="true">&#xe5d5;</span>
+                  <Icon name="refresh" size={24} />
                 </button>
               </div>
               <label>

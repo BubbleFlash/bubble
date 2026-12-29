@@ -2,7 +2,8 @@ import { accountRestriction } from "../services/restrictions.js";
 import type { Request, Response } from "express";
 import { isObjectIdOrHexString, Types, type FilterQuery, type UpdateQuery } from "mongoose";
 import { communitySlugSchema } from "@commune/shared";
-import type { CommunityMemberDTO, CommunityPermissions, CommunityRole, Page } from "@commune/shared";
+import type { CommunityMemberDTO, CommunityPermissions, CommunityRole, Page, SocialPreviewDTO } from "@commune/shared";
+import { sharedFriends } from "../services/sharedFriends.js";
 import { Community, ensureCommunitySlugIndex } from "../models/Community.js";
 import { Post } from "../models/Post.js";
 import { User } from "../models/User.js";
@@ -147,6 +148,25 @@ export async function list(req: Request, res: Response) {
   res.json(items);
 }
 
+export async function preview(req: Request, res: Response) {
+  const community = await findBySlug(req.params.slug);
+  const viewer = req.userId!;
+  const [denied, { role }] = await Promise.all([
+    communityDenial(viewer, community._id), communityMembership(community, viewer),
+  ]);
+  res.set("Cache-Control", "private, no-store");
+  res.json({
+    name: community.name, handle: community.slug, description: community.description ?? "",
+    avatarUrl: community.avatarUrl ?? null, bannerUrl: community.bannerUrl ?? null,
+    joinedByMe: denied ? undefined : role !== null,
+    canLeave: !denied && role !== null && role !== "owner",
+    shared: denied ? undefined : await sharedFriends(viewer, {
+      community: community._id, creator: community.creator,
+      hiddenTeam: community.hiddenTeam, departingMemberships: community.departingMemberships,
+    }),
+  } satisfies SocialPreviewDTO);
+}
+
 export async function get(req: Request, res: Response) {
   const community = await findBySlug(req.params.slug);
   const { role } = await communityMembership(community, req.userId!);
@@ -169,7 +189,10 @@ export async function update(req: Request, res: Response) {
   ).lean();
   if (!previous) throw conflict("Community settings changed. Try again.");
   const updated = { ...previous, ...req.body };
-  if (previous.avatarUrl !== updated.avatarUrl) await deleteUploadIfUnused(previous.avatarUrl);
+  const replaced = new Set([previous.avatarUrl, previous.bannerUrl]);
+  replaced.delete(updated.avatarUrl);
+  replaced.delete(updated.bannerUrl);
+  for (const url of replaced) if (url) await deleteUploadIfUnused(url);
   res.json(toCommunityDTO(updated, role));
 }
 

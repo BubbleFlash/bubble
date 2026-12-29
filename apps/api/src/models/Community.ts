@@ -8,7 +8,8 @@ const communitySchema = new Schema(
     slugProtected: { type: Boolean, select: false },
     name: { type: String, required: true, trim: true, maxlength: 48 },
     description: { type: String, default: "", maxlength: 280 },
-    avatarUrl: { type: String, default: null },
+    avatarUrl: { type: String, default: null, index: true, sparse: true },
+    bannerUrl: { type: String, index: true, sparse: true },
     pinnedPost: { type: Schema.Types.ObjectId, ref: "Post" },
     creator: { type: Schema.Types.ObjectId, ref: "User", required: true, index: true },
     // Keys are Membership ids, so rejoining never inherits a previous grant.
