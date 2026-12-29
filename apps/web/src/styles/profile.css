@@ -8,13 +8,13 @@
   align-items: flex-start;
   border-radius: var(--aero-radius-panel);
 }
-.user-profile:is(.community-head, :has(.profile-banner)) {
+.card.user-profile {
   --profile-inset: 16px;
   --avatar-overlap: 72px;
   padding: 0;
   gap: 0;
 }
-.community-head .profile-top:not(:has(.profile-banner)) {
+.user-profile .profile-top:not(:has(.profile-banner)) {
   padding: var(--profile-inset);
   gap: var(--profile-inset);
 }
@@ -30,17 +30,18 @@
   padding-inline: 0;
   border-top: 0;
 }
-.user-profile:is(.community-head, :has(.profile-banner)) .profile-about-toggle {
-  margin-bottom: 0;
+.card.user-profile .profile-about-toggle {
   padding-inline: var(--profile-inset);
-  border-radius: 0 0 9px 9px;
+  border-radius: 0;
 }
-.community-head .profile-about .profile-about-toggle[aria-expanded=true] { border-radius: 0; }
-.community-head .profile-about:last-child .profile-about-toggle[aria-expanded=false] { border-bottom: 0; }
+.user-profile .profile-about:last-child .profile-about-toggle[aria-expanded=false] {
+  border-radius: 0 0 calc(var(--aero-radius-panel) - 1px) calc(var(--aero-radius-panel) - 1px);
+  border-bottom: 0;
+}
 .community-head .profile-expanded dl > div { display: flex; flex-wrap: wrap; gap: 4px 16px; }
-.user-profile:is(.community-head, :has(.profile-banner)) .profile-expanded { padding: 8px var(--profile-inset) var(--profile-inset); }
-.user-profile:is(.community-head, :has(.profile-banner)) > :not(.profile-top, .profile-about) { margin: 12px var(--profile-inset) 0; }
-.user-profile:is(.community-head, :has(.profile-banner)) > :not(.profile-top, .profile-about):last-child { margin-bottom: var(--profile-inset); }
+.card.user-profile .profile-expanded { padding: 8px var(--profile-inset) var(--profile-inset); }
+.card.user-profile > :not(.profile-top, .profile-about) { margin: 12px var(--profile-inset) 0; }
+.card.user-profile > :not(.profile-top, .profile-about):last-child { margin-bottom: var(--profile-inset); }
 .user-profile .profile-top:has(.profile-banner)::before {
   content: "";
   grid-area: 1 / 1 / 2 / -1;
@@ -275,7 +276,6 @@
   gap: 8px;
   cursor: pointer;
   min-height: 34px;
-  margin-bottom: -8px;
   padding: 4px 8px;
 }
 .profile-about-toggle, .profile-expanded h3,
@@ -579,7 +579,7 @@
 }
 @media (max-width: 650px) {
   .sk-profile-avatar { width: 88px; height: 88px; }
-  .user-profile:is(.community-head, :has(.profile-banner)) {
+  .card.user-profile {
     --profile-inset: 10px;
     --avatar-overlap: 44px;
   }
@@ -593,7 +593,7 @@
   .user-profile .profile-id > .avatar-presence,
   .user-profile .profile-id .avatar { width: 88px !important; height: 88px !important; font-size: 36px !important; }
   .profile-panels { grid-template-columns: minmax(0, 1fr); }
-  .profile-expanded dl > div { grid-template-columns: 38% minmax(0, 1fr); gap: 8px; }
+  .profile-expanded dl > div { grid-template-columns: min(45%, 8rem) minmax(0, 1fr); gap: 8px; }
 }
 @media (min-width: 410px) and (max-width: 650px) {
   .profile-panels .friends-preview-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }

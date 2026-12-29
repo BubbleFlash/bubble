@@ -1153,6 +1153,51 @@ async function expectCenteredPeople(card: Locator) {
   expect(Math.abs(gaps.top - gaps.bottom)).toBeLessThan(1);
 }
 
+async function expectBannerTooltip(header: Locator) {
+  const button = header.getByRole("button", { name: "Загрузить баннер" });
+  const tip = header.locator(".profile-banner-add .profile-action-tooltip");
+  await expect(tip).toHaveText("Загрузить баннер");
+  await expect(button).not.toHaveAttribute("title");
+  if (await button.evaluate(() => matchMedia("(any-hover: hover)").matches)) {
+    await button.hover();
+    await expect(tip).toBeInViewport({ ratio: 1 });
+    await expect(tip).toBeVisible();
+    expect((await tip.boundingBox())!.x).toBeGreaterThanOrEqual((await button.boundingBox())!.x - 1);
+  } else {
+    const chooser = header.page().waitForEvent("filechooser");
+    await button.tap();
+    await (await chooser).setFiles([]);
+    await expect(tip).toBeHidden();
+  }
+}
+
+test("302 profiles without banners keep About flush and show a banner upload tooltip", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  for (const username of ["viewer", "author"]) {
+    await page.route("**/api/users/" + username, route => route.fulfill({
+      json: { ...viewer, username, id: username, bannerUrl: null, bio: "Описание ".repeat(18) },
+    }));
+    await page.goto(origin + "/u/" + username);
+    const header = page.locator(".user-profile");
+    const about = header.locator(".profile-about-toggle");
+    await expect(about).toBeVisible();
+    if (username === "viewer") await expectBannerTooltip(header);
+    for (const expanded of [false, true]) {
+      const box = (await header.boundingBox())!;
+      const bar = (await about.boundingBox())!;
+      expect(bar.x).toBeCloseTo(box.x + 1, 0);
+      expect(bar.width).toBeCloseTo(box.width - 2, 0);
+      if (expanded) {
+        const content = (await header.locator(".profile-expanded").boundingBox())!;
+        expect(content.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+      }
+      await about.click();
+    }
+    await expect(about).toHaveAttribute("aria-expanded", "false");
+  }
+});
+
 test("302 group images crop independently, retain edits and respect visitor permissions", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
@@ -1177,6 +1222,7 @@ test("302 group images crop independently, retain edits and respect visitor perm
   } }));
   await page.goto(origin + "/c/hiking");
   const header = page.locator(".community-head");
+  await expectBannerTooltip(header);
   for (const banner of [true, false]) {
     const choose = page.waitForEvent("filechooser");
     await header.getByRole("button", { name: banner ? "Загрузить баннер" : "Изменить фото группы" }).click();
@@ -1623,6 +1669,7 @@ test("302 profile photos open only for visitors and editable avatars choose a fi
     if (info.project.use.hasTouch) await photo.tap();
     else await photo.click();
     await expect(dialog).toBeVisible();
+    await expect(dialog.locator(".image-viewer__fit")).not.toHaveCSS("text-shadow", "none");
     const original = dialog.locator("img");
     await expect(original).toHaveAttribute("src", avatarUrl + "?direct=1");
     await expect(original).not.toHaveAttribute("srcset", /.+/);

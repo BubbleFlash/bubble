@@ -248,12 +248,13 @@
   visibility: hidden;
   transform: translateX(var(--tooltip-shift, 0px));
 }
-.profile-action-wrap:hover .profile-action-tooltip,
-.profile-action:focus-visible + .profile-action-tooltip {
-  visibility: visible;
+@media (any-hover: hover) {
+  .profile-action-wrap:hover .profile-action-tooltip { visibility: visible; }
 }
+.profile-action:focus-visible + .profile-action-tooltip { visibility: visible; }
 
-.profile > .row .profile-action-tooltip { left: 0; right: auto; }
+.profile > .row .profile-action-tooltip,
+.profile-banner-add .profile-action-tooltip { left: 0; right: auto; }
 @media (max-width: 600px) {
   /* The profile's own edit button moves to the left edge on a phone. */
   .profile-top > .profile-action-wrap .profile-action-tooltip { left: 0; right: auto; }
@@ -424,13 +425,15 @@
 .music-player__extras { align-items: center; justify-content: space-between; height: 27px; padding-left: 10px; gap: 8px; }
 .aero-home .music-player::before { top: 27px; }
 .music-player__title { flex: 1; min-width: 0; font-size: 13px; line-height: 18px; color: var(--aero-color-text); }
-.music-player__title span, .profile-dialog .aero-dialog-frame__titlebar h2 {
+.music-player__title span, .profile-dialog .aero-dialog-frame__titlebar h2,
+.image-viewer__header > :is(span:first-child, .image-viewer__fit) {
   -webkit-text-stroke: 1.6px rgb(238 249 255 / 88%);
   paint-order: stroke fill;
   text-shadow: 0 0 3px rgb(218 242 255 / 80%);
 }
 @media (forced-colors: active) {
-  .music-player__title span, .profile-dialog .aero-dialog-frame__titlebar h2 { -webkit-text-stroke-width: 0; }
+  .music-player__title span, .profile-dialog .aero-dialog-frame__titlebar h2,
+  .image-viewer__header > :is(span:first-child, .image-viewer__fit) { -webkit-text-stroke-width: 0; }
 }
 .aero-home :is(.music-player__window-controls, .aero-dialog-frame__controls) { flex: none; }
 .music-player--compact { grid-template-areas: "frame" "controls"; }

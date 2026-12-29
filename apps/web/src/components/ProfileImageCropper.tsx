@@ -6,7 +6,7 @@ import { useUpdateProfile } from "../hooks/useSocial";
 import { useAuth } from "../store/auth";
 import ProfileDialog, { ProfileExitPrompt, ProfileFrame, useNestedProfileClose } from "./ProfileDialog";
 import ImageGallery from "./ImageGallery";
-import { ProfileActionIcon } from "./ProfileAction";
+import ProfileAction, { ProfileActionIcon } from "./ProfileAction";
 
 export type ProfileImageDraft = { file: File; crop: ProfileCrop; aspect: number };
 
@@ -175,13 +175,14 @@ export function EditableProfileImage({ children, banner = false, empty = false, 
   const [error, setError] = useState("");
   const label = banner ? (empty ? "Загрузить баннер" : "Изменить баннер") : groupUpdate ? "Изменить фото группы" : "Изменить фото профиля";
   return <div className={banner ? (empty ? "profile-banner-add" : "profile-banner-edit") : "profile-avatar-edit"}>
-    <button type="button" className={empty ? "btn btn-outline profile-action" : banner ? "profile-banner-choose" : "profile-avatar-choose"}
-      aria-label={label} title={label} onClick={() => input.current?.click()}>
-      {children}
-      {empty ? <ProfileActionIcon icon="photo_camera" /> : banner ?
-        <span className="profile-banner-pencil"><ProfileActionIcon icon="edit" /></span> :
-        <span className="profile-avatar-camera"><ProfileActionIcon icon="photo_camera" /></span>}
-    </button>
+    {empty ? <ProfileAction icon="photo_camera" label={label} onClick={() => input.current?.click()} /> : (
+      <button type="button" className={banner ? "profile-banner-choose" : "profile-avatar-choose"}
+        aria-label={label} title={label} onClick={() => input.current?.click()}>
+        {children}
+        {banner ? <span className="profile-banner-pencil"><ProfileActionIcon icon="edit" /></span> :
+          <span className="profile-avatar-camera"><ProfileActionIcon icon="photo_camera" /></span>}
+      </button>
+    )}
     <input type="file" hidden ref={input} accept="image/png,image/jpeg,image/gif,image/webp" onChange={event => {
       const next = event.target.files?.[0];
       event.target.value = "";
