@@ -1,5 +1,7 @@
+import { useMutation } from "@tanstack/react-query";
+import { ReportFields } from "../components/ReportForm";
 import BadgeIcon from "../components/BadgeIcon";
-import type { BadgeSettings } from "@commune/shared";
+import type { BadgeSettings, CreateReportInput } from "@commune/shared";
 import { BadgeEditor, ProfileBadges } from "../components/ProfileBadges";
 import { DISPLAY_NAME_MAX_LENGTH, displayNameOf } from "@commune/shared";
 import { useEffect, useRef, useState } from "react";
@@ -19,8 +21,18 @@ import { validateImage } from "../lib/images";
 import { useAuth } from "../store/auth";
 import ProfileFriends from "../components/ProfileFriends";
 import { usePersonalBlock } from "../hooks/useInteraction";
-import { showInteractionDenial } from "../lib/api";
+import { api, showInteractionDenial } from "../lib/api";
 import FeedMuteButton from "../components/FeedMuteButton";
+
+function ReportFrame({ imageId }: { imageId: string }) {
+  const [open, setOpen] = useState(false);
+  const report = useMutation({
+    mutationFn: (body: CreateReportInput) => api("/avatar-frames/" + imageId + "/report", { method: "POST", body }),
+  });
+  return open
+    ? <ReportFields subject="рамку аватара" report={report} onClose={() => setOpen(false)} />
+    : <button type="button" className="link-btn" onClick={() => setOpen(true)}>Пожаловаться на рамку</button>;
+}
 
 export default function ProfilePage() {
   const { username = "" } = useParams();
@@ -149,6 +161,7 @@ export default function ProfilePage() {
         </div>
 
 
+        {!isMe && p.avatarFrame?.imageId && <ReportFrame key={p.avatarFrame.imageId} imageId={p.avatarFrame.imageId} />}
         {isMe && editing && (
           <div className="row">
             <input

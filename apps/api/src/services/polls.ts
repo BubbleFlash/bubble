@@ -141,11 +141,11 @@ export async function listPollVoters(kind: PollKind, row: PollRow, userId: strin
   };
   const votes = await PollVote.find({ kind, target: row._id, ...choiceFilter, ...(after ? { _id: { $gt: after } } : {}) }).sort({ _id: 1 }).limit(51).lean();
   const page = votes.slice(0, 50);
-  const users = await User.find({ _id: { $in: page.map(v => v.user) } }).select("username displayName avatarUrl").lean();
+  const users = await User.find({ _id: { $in: page.map(v => v.user) } }).select("username displayName avatarUrl avatarFrame").lean();
   const byId = new Map(users.map(u => [String(u._id), u]));
   const items: PollVoterDTO[] = page.flatMap(v => {
     const u = byId.get(String(v.user));
-    return u ? [{ id: String(u._id), username: u.username, displayName: u.displayName ?? undefined, avatarUrl: u.avatarUrl ?? null, options: selection(v) }] : [];
+    return u ? [{ id: String(u._id), username: u.username, displayName: u.displayName ?? undefined, avatarUrl: u.avatarUrl ?? null, avatarFrame: u.avatarFrame ?? undefined, options: selection(v) }] : [];
   });
   return { items, nextCursor: votes.length > 50 ? page.at(-1)!._id : null };
 }

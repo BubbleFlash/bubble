@@ -125,7 +125,7 @@ export default memo(function PostCard({ post, inlineComments = false, expandable
 
   return (
     <article data-post-id={post.id} data-feed-keep={Boolean(moderating || reporting) || undefined} className={`card post post-head${inlineComments ? " feed-post" : ""}`}>
-      {post.community ? <Link to={`/c/${post.community.slug}`} className="profile-avatar-link"><Avatar username={post.community.slug} displayName={post.community.name} url={post.community.avatarUrl} /></Link> : <ProfileAvatar username={post.author.username} displayName={post.author.displayName} url={post.author.avatarUrl} frame={post.author.avatarFrame} online={post.author.online} />}
+      {post.community ? <Link to={`/c/${post.community.slug}`} className="profile-avatar-link"><Avatar preview username={post.community.slug} displayName={post.community.name} url={post.community.avatarUrl} /></Link> : <ProfileAvatar username={post.author.username} displayName={post.author.displayName} url={post.author.avatarUrl} frame={post.author.avatarFrame} online={post.author.online} />}
       <div className="post-controls">
         {controls.length === 1 && <button type="button" className="btn btn-ghost post-report" title={controls[0]!.label} aria-label={controls[0]!.label} disabled={controls[0]!.disabled} onClick={controls[0]!.run}><Icon name={controls[0]!.icon} size={18} /></button>}
         {controls.length > 1 && <div className="post-options" ref={menu}>

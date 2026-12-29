@@ -81,7 +81,7 @@ export default function PollVotersDialog({ target, poll, userId, onClose }: {
           <ul className="poll-voters-dialog__grid">
             {voters.map(voter => <li key={voter.id}>
               <Link to={`/u/${encodeURIComponent(voter.username)}`} onClick={close}>
-                <Avatar username={voter.username} displayName={voter.displayName} url={voter.avatarUrl} size={64} />
+                <Avatar username={voter.username} displayName={voter.displayName} url={voter.avatarUrl} frame={voter.avatarFrame} size={64} />
                 <span>{displayNameOf(voter)}</span>
               </Link>
             </li>)}

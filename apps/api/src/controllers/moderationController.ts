@@ -3,6 +3,9 @@ import { Types } from "mongoose";
 import { z } from "zod";
 import { Comment } from "../models/Comment.js";
 import { Post } from "../models/Post.js";
+import { FrameReport } from "../models/FrameReport.js";
+import { locked } from "../services/writeLocks.js";
+import { deleteFrameImage } from "../services/avatarFrame.js";
 import { Report } from "../models/Report.js";
 import { CommentReport as CommentReportModel, commentReportTarget } from "../models/CommentReport.js";
 import { Wallpaper, WallpaperReport } from "../models/Wallpaper.js";
@@ -234,17 +237,30 @@ export async function moderateContent(req: Request, res: Response) {
   res.status(204).end();
 }
 
+async function listFrameReports(query: { status: string; report?: string; cursor?: string }) {
+  const rows = await FrameReport.find({
+    ...(query.status !== "all" && { status: query.status }),
+    ...(query.report ? { _id: id(query.report) } : query.cursor && { _id: { $lt: id(query.cursor) } }),
+  }).select("-moderationEvents").sort({ _id: -1 }).limit(31)
+    .populate("reporter", "username displayName avatarUrl avatarFrame")
+    .populate<{ author: { _id: Types.ObjectId; avatarFrame?: { imageId?: string } } | null }>("author", "username displayName role avatarUrl avatarFrame")
+    .lean();
+  return rows.map(row => ({
+    ...row, kind: "frame" as const, current: row.author?.avatarFrame?.imageId === row.imageId,
+  }));
+}
+
 export async function listReports(req: Request, res: Response) {
   const query = parse(
     z.object({
-      kind: z.enum(["all", "post", "comment", "wallpaper"]).default("all"),
+      kind: z.enum(["all", "post", "comment", "wallpaper", "frame"]).default("all"),
       status: z.enum(["all", "open", "resolved", "dismissed"]).default("open"),
       report: cursor,
       cursor,
     }),
     req.query,
   );
-  const kinds = query.kind === "all" ? (["post", "comment", "wallpaper"] as const) : [query.kind];
+  const kinds = query.kind === "all" ? (["post", "comment", "wallpaper"] as const) : query.kind === "frame" ? [] : [query.kind];
   await Promise.all(
     kinds
       .map(async (reportKind) => {
@@ -338,7 +354,8 @@ export async function listReports(req: Request, res: Response) {
       return items;
     }),
   );
-  const merged = groups.flat().sort((a, b) => String(b._id).localeCompare(String(a._id)));
+  const frames = query.kind === "all" || query.kind === "frame" ? await listFrameReports(query) : [];
+  const merged = [...groups.flat(), ...frames].sort((a, b) => String(b._id).localeCompare(String(a._id)));
   const page = merged.slice(0, 30);
   const readable = await readablePostIds(req.userId, page.flatMap((row) =>
     row.kind === "post" && row.target && (!row.target.moderationState || row.target.moderationState === "published")
@@ -352,7 +369,53 @@ export async function listReports(req: Request, res: Response) {
   });
 }
 
+async function decideFrameReport(req: Request, res: Response) {
+  const input = parse(z.object({ status: z.enum(["resolved", "dismissed", "remove"]), reason }), req.body);
+  const who = actor(req);
+  const reportId = id(req.params.id);
+  const report = await FrameReport.findById(reportId).lean();
+  if (!report) throw notFound();
+  await locked(["frame:" + report.imageId], async () => {
+    const open = { _id: reportId, status: "open" };
+    const remove = input.status === "remove";
+    if (remove) {
+      if (!await FrameReport.exists(open)) throw conflict("Жалоба уже рассмотрена.");
+      const roles = who.role === "admin" ? ["user", "juniorModerator", "moderator"] : ["user", "juniorModerator"];
+      if (String(report.author) === who.id) throw forbidden();
+      const changed = await User.updateOne({
+        _id: report.author, role: { $in: roles }, "avatarFrame.imageId": report.imageId,
+      }, {
+        $unset: { avatarFrame: 1 },
+        $inc: { moderationRevision: 1 },
+        $push: { moderationEvents: moderationEvent(who.id, who.role, "removeFrame", input.reason, { reportId: String(reportId) }) },
+      });
+      if (!changed.matchedCount) throw conflict("Рамка или права изменились. Обновите страницу.");
+      await deleteFrameImage(report.imageId);
+    }
+    const status = input.status === "remove" ? "resolved" : input.status;
+    // Each decision needs its own event ID for the moderation history cursor.
+    const reports = remove
+      ? await FrameReport.find({ imageId: report.imageId, status: "open" }).select("_id").lean()
+      : [report];
+    type StoredReport = Omit<NonNullable<typeof report>, "moderationEvents"> & {
+      moderationEvents: ReturnType<typeof moderationEvent>[];
+    };
+    const updated = await FrameReport.bulkWrite<StoredReport>(reports.map(({ _id }) => ({
+      updateOne: {
+        filter: { _id, status: "open" as const },
+        update: {
+          $set: { status, resolvedBy: new Types.ObjectId(who.id), resolvedAt: new Date(), decision: input.reason },
+          $push: { moderationEvents: moderationEvent(who.id, who.role, status, input.reason) },
+        },
+      },
+    })));
+    if (!updated.matchedCount) throw conflict("Жалоба уже рассмотрена.");
+  });
+  res.status(204).end();
+}
+
 export async function decideReport(req: Request, res: Response) {
+  if (req.params.kind === "frame") return decideFrameReport(req, res);
   const reportKind = parse(z.enum(["post", "comment", "wallpaper"]), req.params.kind);
   const model: typeof Report =
     reportKind === "post"
@@ -628,6 +691,7 @@ export async function history(req: Request, res: Response) {
         ["postReport", Report],
         ["commentReport", CommentReport],
         ["wallpaperReport", WallpaperReport],
+        ["frameReport", FrameReport],
       ] as const);
   const groups = await Promise.all(
     sources.map(async ([kind, model]) => {

@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent } from "react";
 import { useBeforeUnload, useBlocker, useSearchParams } from "react-router-dom";
 import { useMutation } from "@tanstack/react-query";
 import { createPortal } from "react-dom";
-import { DEFAULT_WINDOW_OPACITY, MAX_FONT_BYTES, MIN_WINDOW_OPACITY, type UploadResponse } from "@commune/shared";
+import { FRAME_FORMATS, MAX_FRAME_BYTES, MAX_FRAME_SIDE, DEFAULT_WINDOW_OPACITY, MAX_FONT_BYTES, MIN_WINDOW_OPACITY, type UploadResponse } from "@commune/shared";
 import type {
   AvatarFrame,
   AccountUser,
@@ -20,7 +20,7 @@ import MutedUsersSettings from "../components/MutedUsersSettings";
 import UnsavedAppearanceDialog from "../components/UnsavedAppearanceDialog";
 import NotificationSettings from "../components/NotificationSettings";
 import AccountSettings from "../components/AccountSettings";
-import Avatar from "../components/Avatar";
+import AvatarFrameEditor from "../components/AvatarFrameEditor";
 import FontSettings from "../components/FontSettings";
 import ColorPalette from "../components/ColorPalette";
 import WallpaperPagination from "../components/WallpaperPagination";
@@ -186,6 +186,17 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
   const [fontFace, setFontFace] = useState<FontFace>();
   const [uploadedFont, setUploadedFont] = useState<string>();
   const [checkingFont, setCheckingFont] = useState(false);
+  const frameInput = useRef<HTMLInputElement>(null);
+  const [frameFile, setFrameFile] = useState<File>();
+  const [framePreview, setFramePreview] = useState<string>();
+  const [frameError, setFrameError] = useState<string>();
+  const [checkingFrame, setCheckingFrame] = useState(false);
+  useEffect(() => {
+    if (!frameFile) return;
+    const url = URL.createObjectURL(frameFile);
+    setFramePreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [frameFile]);
   const [frameDraft, setFrameDraft] = useState<AvatarFrame | null>();
   const [file, setFile] = useState<File | null>(null);
   const [localPreview, setLocalPreview] = useState<string>();
@@ -199,21 +210,22 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
   const dirty = Boolean(
     fontFile || file || frameDraft !== undefined || hideProfileFontsDraft !== undefined || Object.keys(changes).length,
   );
+  const checking = checkingFont || checkingFrame;
   const blocker = useBlocker(
     ({ currentLocation, nextLocation }) =>
-      (dirty || checkingFont) && currentLocation.pathname !== nextLocation.pathname,
+      (dirty || checking) && currentLocation.pathname !== nextLocation.pathname,
   );
   useEffect(() => {
-    if (blocker.state === "blocked" && !dirty && !checkingFont) blocker.proceed();
-  }, [blocker, dirty, checkingFont]);
+    if (blocker.state === "blocked" && !dirty && !checking) blocker.proceed();
+  }, [blocker, dirty, checking]);
   useBeforeUnload(
     useCallback(
       (event) => {
-        if (!dirty && !checkingFont) return;
+        if (!dirty && !checking) return;
         event.preventDefault();
         event.returnValue = "";
       },
-      [dirty, checkingFont],
+      [dirty, checking],
     ),
   );
   const save = useMutation({
@@ -239,6 +251,12 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
         avatarFrame: frameDraft,
         hideProfileFonts: hideProfileFontsDraft,
       };
+      if (frameFile) {
+        const form = new FormData();
+        form.append("settings", JSON.stringify(body));
+        form.append("file", frameFile);
+        return api<UpdateAppearanceInput>("/users/me/appearance/frame", { method: "PATCH", body: form });
+      }
       return api<UpdateAppearanceInput>("/users/me/appearance", { method: "PATCH", body });
     },
     onSuccess: (saved) => {
@@ -247,6 +265,8 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
       setChanges({});
       setHideProfileFontsDraft(undefined);
       setFrameDraft(undefined);
+      setFrameFile(undefined);
+      setFrameError(undefined);
       setFile(null);
       setUploaded(undefined);
       setFontFile(null);
@@ -312,6 +332,39 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
     save.reset();
   }
 
+  async function chooseFrame(next: File) {
+    save.reset();
+    setFrameError(undefined);
+    if (!FRAME_FORMATS.some(type => type === next.type) || !next.size || next.size > MAX_FRAME_BYTES) {
+      setFrameError("Выберите PNG, GIF или WebP до 5 МБ.");
+      return;
+    }
+    const url = URL.createObjectURL(next);
+    setCheckingFrame(true);
+    try {
+      const probe = new Image();
+      probe.src = url;
+      await probe.decode();
+      if (probe.naturalWidth !== probe.naturalHeight || probe.naturalWidth > MAX_FRAME_SIDE) {
+        setFrameError("Выберите квадратное изображение до 1024 × 1024 пикселей.");
+        return;
+      }
+      setFrameFile(next);
+      editFrame({ ...(frame ?? { ...DEFAULT_FRAME, effect: "none" }), imageId: undefined, placement: undefined });
+    } catch {
+      setFrameError("Не удалось прочитать изображение рамки.");
+    } finally {
+      URL.revokeObjectURL(url);
+      setCheckingFrame(false);
+    }
+  }
+
+  function removeFrameImage() {
+    setFrameFile(undefined);
+    setFrameError(undefined);
+    editFrame(null);
+  }
+
   function chooseFile(next?: File) {
     if (!next) return;
     save.reset();
@@ -334,14 +387,14 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (dirty && !save.isPending && !checkingFont) save.mutate();
+    if (dirty && !save.isPending && !checking) save.mutate();
   }
 
   return (
     <>
       <form className="appearance-settings" onSubmit={submit}>
         <SnowfallSettings />
-        <fieldset className="appearance-fields" disabled={save.isPending || checkingFont}>
+        <fieldset className="appearance-fields" disabled={save.isPending || checking}>
           <section className="card appearance-section" aria-labelledby="wallpaper-title">
             <div className="appearance-section-heading">
               <h2 id="wallpaper-title">Фон сайта</h2>
@@ -414,53 +467,70 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
           </section>
           <section className="card appearance-section" aria-labelledby="frame-title">
             <h2 id="frame-title">Рамка аватара</h2>
-            <div className="appearance-avatar-options">
-              <div className="appearance-avatar-preview">
-                <Avatar
-                  username={user.username}
-                  displayName={user.displayName}
-                  url={user.avatarUrl}
-                  size={68}
-                  frame={frame}
-                  preview
-                />
-              </div>
-              <div className="appearance-frame-controls">
+            <AvatarFrameEditor
+              user={user}
+              frame={frame}
+              previewUrl={frameFile ? framePreview : undefined}
+              onChange={editFrame}
+            >
+              <label>
+                Эффект
+                <select
+                  value={frame?.effect ?? "none"}
+                  onChange={(event) => {
+                    const effect = event.target.value;
+                    editFrame(
+                      effect === "glow" || effect === "pulse"
+                        ? { ...(frame ?? DEFAULT_FRAME), effect }
+                        : frame && (frameFile || frame.imageId) ? { ...frame, effect: "none" } : null,
+                    );
+                  }}
+                >
+                  <option value="none">{frameFile || frame?.imageId ? "Без свечения" : "Без рамки"}</option>
+                  <option value="glow">Свечение</option>
+                  <option value="pulse">Пульсирующее свечение</option>
+                </select>
+              </label>
+              {frame && frame.effect !== "none" && (
                 <label>
-                  Эффект
-                  <select
-                    value={frame?.effect ?? "none"}
-                    onChange={(event) => {
-                      const effect = event.target.value;
-                      editFrame(
-                        effect === "glow" || effect === "pulse"
-                          ? { ...(frame ?? DEFAULT_FRAME), effect }
-                          : null,
-                      );
-                    }}
-                  >
-                    <option value="none">Без рамки</option>
-                    <option value="glow">Свечение</option>
-                    <option value="pulse">Пульсирующее свечение</option>
-                  </select>
+                  Сила свечения · {frame.intensity} из 5
+                  <input
+                    type="range"
+                    min={1}
+                    max={5}
+                    value={frame.intensity}
+                    onChange={(event) =>
+                      editFrame({ ...frame, intensity: event.target.valueAsNumber })
+                    }
+                  />
                 </label>
-                {frame && (
-                  <label>
-                    Сила свечения · {frame.intensity} из 5
-                    <input
-                      type="range"
-                      min={1}
-                      max={5}
-                      value={frame.intensity}
-                      onChange={(event) =>
-                        editFrame({ ...frame, intensity: event.target.valueAsNumber })
-                      }
-                    />
-                  </label>
-                )}
-              </div>
+              )}
+            </AvatarFrameEditor>
+            <div className="appearance-frame-actions">
+              <input ref={frameInput} type="file" accept={FRAME_FORMATS.join(",")} hidden
+                aria-label="Изображение рамки" onChange={event => {
+                  const next = event.target.files?.[0];
+                  event.target.value = "";
+                  if (next) void chooseFrame(next);
+                }} />
+              <button type="button" className="btn" onClick={() => frameInput.current?.click()}>
+                {checkingFrame ? "Проверка…" : frameFile || frame?.imageId ? "Заменить рамку" : "Загрузить рамку"}
+              </button>
+              {frameFile && (
+                <button type="button" className="btn btn-ghost" onClick={() => {
+                  setFrameFile(undefined);
+                  setFrameError(undefined);
+                  setFrameDraft(undefined);
+                  save.reset();
+                }}>Отменить примерку</button>
+              )}
+              {!frameFile && frame?.imageId && (
+                <button type="button" className="btn btn-ghost" onClick={removeFrameImage}>Снять рамку</button>
+              )}
             </div>
-            {frame && (
+            <p className="muted">Квадратное изображение с прозрачным фоном до 1024 × 1024 пикселей и 5 МБ. PNG, GIF или WebP. Для анимации — до 100 кадров.</p>
+            {frameError && <p className="error" role="alert">{frameError}</p>}
+            {frame && frame.effect !== "none" && (
               <ColorPalette
                 label="Цвет рамки"
                 value={frame.color === DEFAULT_FRAME.color ? null : frame.color}
@@ -523,7 +593,7 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
           </section>
         </fieldset>
         <div className="appearance-save">
-          <button className="btn" disabled={!dirty || save.isPending || checkingFont}>
+          <button className="btn" disabled={!dirty || save.isPending || checking}>
             {upload.isPending
               ? "Загрузка фона…"
               : save.isPending
@@ -537,7 +607,7 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
       {blocker.state === "blocked" && createPortal(
         <UnsavedAppearanceDialog
           busy={save.isPending}
-          canSave={dirty && !checkingFont}
+          canSave={dirty && !checking}
           error={save.error?.message}
           onStay={blocker.reset}
           onDiscard={blocker.proceed}

@@ -11,7 +11,7 @@ import { REASON_LABELS } from "./ReportForm";
 
 type Report = {
   _id: string;
-  kind: "post" | "comment" | "wallpaper";
+  kind: "post" | "comment" | "wallpaper" | "frame";
   reason: ReportReason;
   createdAt: string;
   post?: string;
@@ -93,7 +93,7 @@ export default function ReportMenu() {
           to={`/moderation?report=${report._id}&kind=${report.kind}`} onClick={() => setOpenedAt(null)}>
           {report.reporter && <Avatar username={report.reporter.username} displayName={report.reporter.displayName} url={report.reporter.avatarUrl} frame={report.reporter.avatarFrame} size={32} trackOnline />}
           <span><strong>{REASON_LABELS[report.reason]}</strong><br />
-            {report.kind === "post" ? "Запись" : report.kind === "comment" ? "Комментарий" : "Фон"} · {report.reporter?.displayName || report.reporter?.username || "Аккаунт удалён"}
+            {report.kind === "post" ? "Запись" : report.kind === "comment" ? "Комментарий" : report.kind === "frame" ? "Рамка аватара" : "Фон"} · {report.reporter?.displayName || report.reporter?.username || "Аккаунт удалён"}
             {report.author && <> → {report.author.displayName || report.author.username}</>}
             {(report.target?.content || report.target?.name || report.snapshot?.content) && <span className="report-popup-preview">{report.target?.content || report.target?.name || report.snapshot?.content}</span>}
           </span>

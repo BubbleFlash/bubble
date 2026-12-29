@@ -271,7 +271,7 @@ function MemberList({ community, scope, onTransferred, onBan }:  {
         {rows.map((member) => (
           <li key={member.id}>
             <div className="community-management__identity">
-              <Avatar username={member.username} displayName={member.displayName ?? undefined} url={member.avatarUrl} size={36} trackOnline />
+              <Avatar username={member.username} displayName={member.displayName ?? undefined} url={member.avatarUrl} frame={member.avatarFrame} size={36} trackOnline />
               <span>
                 <Link to={`/u/${member.username}`}>{displayNameOf(member)}<BadgeIcon badge={member.nicknameBadge} /></Link>
                 <small className="muted">@{member.username} · {COMMUNITY_ROLES[member.role]}</small>
@@ -326,7 +326,7 @@ export default function CommunityManagement({ community, onClose, onEditAppearan
       </AeroTitlebar>
       <div className="aero-dialog__body community-management__body">
         <div className="community-management__summary">
-          <Avatar username={community.slug} displayName={community.name} url={community.avatarUrl} size={40} />
+          <Avatar preview username={community.slug} displayName={community.name} url={community.avatarUrl} size={40} />
           <div><strong>{community.name}</strong><small className="muted">c/{community.slug}</small></div>
         </div>
         <div className="tabs feed-tabs community-management__tabs" role="tablist" aria-label="Раздел управления">

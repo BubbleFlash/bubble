@@ -1,4 +1,4 @@
-import { DISPLAY_NAME_MAX_LENGTH, musicSettingsSchema, SITE_ROLES } from "@commune/shared";
+import { DISPLAY_NAME_MAX_LENGTH, MAX_FRAME_OFFSET, MAX_FRAME_SCALE, MIN_FRAME_SCALE, musicSettingsSchema, SITE_ROLES } from "@commune/shared";
 import { moderationFields } from "./moderationFields.js";
 import { Schema, model } from "mongoose";
 import type { InferSchemaType } from "mongoose";
@@ -25,7 +25,16 @@ const userSchema = new Schema(
     avatarUrl: { type: String, default: null, index: true, sparse: true },
     avatarFrame: {
       type: new Schema({
-        effect: { type: String, enum: ["glow", "pulse"], required: true },
+        imageId: { type: String },
+        placement: {
+          type: new Schema({
+            scale: { type: Number, required: true, min: MIN_FRAME_SCALE, max: MAX_FRAME_SCALE },
+            x: { type: Number, required: true, min: -MAX_FRAME_OFFSET, max: MAX_FRAME_OFFSET },
+            y: { type: Number, required: true, min: -MAX_FRAME_OFFSET, max: MAX_FRAME_OFFSET },
+          }, { _id: false }),
+          default: undefined,
+        },
+        effect: { type: String, enum: ["none", "glow", "pulse"], required: true },
         color: { type: String, required: true, match: /^#[0-9a-f]{6}$/ },
         intensity: { type: Number, required: true, min: 1, max: 5 },
       }, { _id: false }),
@@ -100,6 +109,7 @@ const registrationUsernameIndexOptions = {
 };
 
 // The partial index can be built even when older accounts already share a username.
+userSchema.index({ "avatarFrame.imageId": 1 }, { sparse: true });
 userSchema.index({ "badges.id": 1 }, { sparse: true });
 userSchema.index(registrationUsernameIndex, registrationUsernameIndexOptions);
 userSchema.index({ username: 1 }, { unique: true, collation: usernameCollation });

@@ -13,7 +13,8 @@ import { accountRestriction } from "../services/restrictions.js";
 import { onlineUsers } from "../services/realtime.js";
 import { notify } from "../services/notificationService.js";
 import { deleteFontIfUnused, deleteUploadIfUnused } from "../services/uploadService.js";
-import { badRequest, forbidden, notFound } from "../utils/errors.js";
+import { deleteFrameImage, saveFrameImage } from "../services/avatarFrame.js";
+import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
 import { toProfileDTO, toAccountUser } from "../utils/serializers.js";
 import { sendPostPage } from "./postController.js";
 import { listProfileMusic } from "../services/musicService.js";
@@ -150,23 +151,45 @@ export async function updateAppearance(req: Request, res: Response) {
     }
     update["appearance.font"] = appearance.font;
   }
-  if (avatarFrame !== undefined) update.avatarFrame = avatarFrame;
+  if (req.file && !avatarFrame) throw badRequest("Не выбрана рамка.");
+  if (!req.file && avatarFrame?.effect === "none" && !avatarFrame.imageId) throw badRequest("Выберите изображение рамки.");
+  const retain = req.file ? undefined : avatarFrame?.imageId;
+  const uploaded = req.file ? await saveFrameImage(req.file.buffer) : undefined;
+  const savedFrame = uploaded && avatarFrame ? { ...avatarFrame, imageId: uploaded } : avatarFrame;
+  if (savedFrame !== undefined) update.avatarFrame = savedFrame;
   if (profileAppearanceVisibility !== undefined) update.profileAppearanceVisibility = profileAppearanceVisibility;
   if (hideProfileFonts !== undefined) update.hideProfileFonts = hideProfileFonts;
 
-  const previous = await User.findByIdAndUpdate(req.userId, { $set: update }, {
-    returnDocument: "before",
-    runValidators: true,
-  }).select(appearance?.font === undefined ? "appearance.backgroundUrl" : "appearance.backgroundUrl appearance.font").lean();
+  const options = { returnDocument: "before", runValidators: true } as const;
+  const fields = "appearance.backgroundUrl appearance.font avatarFrame.imageId";
+  // A client can retain its current image, never attach someone else's or restore a removed one.
+  const previous = await (retain || uploaded
+    ? User.findOneAndUpdate({
+        _id: req.userId, deletionExpiresAt: null, anonymizedAt: null,
+        ...(retain && { "avatarFrame.imageId": retain }),
+      }, { $set: update }, options)
+    : User.findByIdAndUpdate(req.userId, { $set: update }, options)
+  ).select(fields).lean().catch(async (error: unknown) => {
+    // A lost acknowledgement may mean the write actually succeeded.
+    if (uploaded && !await User.exists({ _id: req.userId, "avatarFrame.imageId": uploaded })) {
+      await deleteFrameImage(uploaded);
+    }
+    throw error;
+  });
+  if (uploaded && !previous) await deleteFrameImage(uploaded);
+  if (retain && !previous) throw conflict("Рамка изменилась. Обновите страницу.");
   if (!previous) throw notFound("User not found");
 
+  if (avatarFrame !== undefined && previous.avatarFrame?.imageId !== savedFrame?.imageId) {
+    await deleteFrameImage(previous.avatarFrame?.imageId);
+  }
   if (appearance?.backgroundUrl !== undefined && previous.appearance?.backgroundUrl !== appearance.backgroundUrl) {
     await deleteUploadIfUnused(previous.appearance?.backgroundUrl);
   }
   if (appearance?.font !== undefined && previous.appearance?.font !== appearance.font) {
     await deleteFontIfUnused(previous.appearance?.font);
   }
-  res.json({ appearance, avatarFrame, profileAppearanceVisibility, hideProfileFonts });
+  res.json({ appearance, avatarFrame: savedFrame, profileAppearanceVisibility, hideProfileFonts });
 }
 
 export async function getProfile(req: Request, res: Response) {

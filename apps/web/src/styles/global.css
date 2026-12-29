@@ -360,7 +360,7 @@ a {
 /* ---- Avatars and images ---- */
 .avatar {
   flex: none;
-  border-radius: 50%;
+  border-radius: 0;
   object-fit: cover;
   background: var(--border);
 }

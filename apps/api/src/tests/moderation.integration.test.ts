@@ -12,6 +12,7 @@ import { User } from "../models/User.js";
 import { GameCatalog } from "../models/GameCatalog.js";
 import { Post } from "../models/Post.js";
 import { Community } from "../models/Community.js";
+import { FrameReport } from "../models/FrameReport.js";
 import { Report } from "../models/Report.js";
 import { CommentReport } from "../models/CommentReport.js";
 import { Comment } from "../models/Comment.js";
@@ -38,7 +39,7 @@ integration("moderation on isolated MongoDB", () => {
     });
     if ((await mongoose.connection.db!.listCollections().toArray()).length) throw new Error("Expected a new test database");
     ownsDatabase = true;
-    await Promise.all([User, Post, Report, CommentReport, Wallpaper, WallpaperReport].map((model) => model.createIndexes()));
+    await Promise.all([User, Post, FrameReport, Report, CommentReport, Wallpaper, WallpaperReport].map((model) => model.createIndexes()));
     await User.create(Object.entries(ids).map(([username, _id]) => ({ _id, username, email: username + "@example.invalid", passwordHash: "test", role: username === "admin" || username === "moderator" ? username : "user" })));
   }, 60_000);
   beforeEach(() => {
@@ -48,6 +49,65 @@ integration("moderation on isolated MongoDB", () => {
   afterAll(async () => {
     if (ownsDatabase && mongoose.connection.readyState === 1 && mongoose.connection.name === dbName) await mongoose.connection.dropDatabase();
     await mongoose.disconnect();
+  });
+
+  it("binds a frame to one profile and moderates only the reported version", async () => {
+    const path = "/api/users/me/appearance";
+    const frame = { effect: "none", intensity: 3, color: "#1177cc", placement: { scale: 125, x: 2, y: -3 } };
+    const pixels = Buffer.alloc(32 * 32 * 4);
+    pixels.fill(255, 0, 32 * 4);
+    const png = await sharp(pixels, { raw: { width: 32, height: 32, channels: 4 } }).png().toBuffer();
+    const upload = (bytes: Buffer) => app.patch(path + "/frame").set(auth("user"))
+      .field("settings", JSON.stringify({ avatarFrame: frame })).attach("file", bytes, "frame.png");
+    await upload(Buffer.from("not a png")).expect(400);
+    await upload(Buffer.alloc(5 * 1024 * 1024 + 1)).expect(400);
+    const first = (await upload(png).expect(200)).body.avatarFrame;
+    expect(first.imageId).toMatch(/^[a-f0-9]{32}$/);
+    const change = (who: keyof typeof ids, avatarFrame: unknown) => app.patch(path).set(auth(who)).send({ avatarFrame });
+    await change("reporter", first).expect(409);
+    await change("user", { ...first, imageId: "https://example.invalid/a" }).expect(400);
+    expect(first.placement).toEqual(frame.placement);
+    expect((await app.get("/api/users/user").set(auth("reporter"))).body.avatarFrame).toEqual(first);
+    const adjusted = { ...first, effect: "glow", placement: { scale: 150, x: -10, y: 10 } };
+    await change("user", adjusted).expect(200);
+    const avatarUrl = "/uploads/" + "b".repeat(32) + ".png";
+    await app.patch("/api/users/me").set(auth("user")).send({ avatarUrl }).expect(200);
+    expect((await app.get("/api/users/user").set(auth("reporter"))).body).toMatchObject({
+      avatarUrl, avatarFrame: adjusted,
+    });
+    const report = async (imageId: string) => {
+      const url = "/avatar-frames/" + imageId + "/report";
+      await post("user", url, { reason: "spam" }).expect(400);
+      await post("reporter", url, { reason: "spam" }).expect(201);
+      await post("reporter", url, { reason: "spam" }).expect(409);
+      const queue = await app.get("/api/moderation/reports?kind=all").set(auth("moderator")).expect(200);
+      const item = queue.body.items.find((row: { imageId?: string }) => row.imageId === imageId);
+      expect(item).toMatchObject({ kind: "frame", current: true, author: { username: "user" } });
+      return "/moderation/reports/frame/" + item._id;
+    };
+    const remove = { status: "remove", reason: "Спам" };
+    const old = await report(first.imageId);
+    const next = (await upload(png).expect(200)).body.avatarFrame;
+    await post("moderator", old, remove).expect(409);
+    await post("moderator", old, { status: "dismissed", reason: "Заменена" }).expect(204);
+    const current = await report(next.imageId);
+    await post("admin", "/avatar-frames/" + next.imageId + "/report", { reason: "spam" }).expect(201);
+    const url = "/api/avatar-frames/" + next.imageId;
+    storage.getObject.mockResolvedValueOnce({ Body: { transformToByteArray: async () => png } });
+    const response = await app.get(url).expect(200);
+    await app.get(url).set("If-None-Match", response.headers.etag!).expect(304);
+    await post("reporter", current, remove).expect(403);
+    const responses = await Promise.all([post("moderator", current, remove), post("admin", current, remove)]);
+    expect(responses.map(r => r.status).sort()).toEqual([204, 409]);
+    const closed = await FrameReport.find({ imageId: next.imageId, status: "resolved" }).lean();
+    expect(new Set(closed.map(r => String(r.moderationEvents?.[0]?._id))).size).toBe(2);
+    await app.get(url).set("If-None-Match", response.headers.etag!).expect(404);
+    await change("user", next).expect(409);
+    const profile = (await app.get("/api/users/me").set(auth("user"))).body;
+    expect(profile.avatarUrl).toBe(avatarUrl);
+    expect(profile.avatarFrame).toBeUndefined();
+    expect(storage.deleteObject).toHaveBeenCalledWith("avatar-frames/" + next.imageId + ".webp");
+    await User.updateOne({ _id: ids.user }, { $set: { avatarUrl: null } });
   });
 
   it("limits badge management to staff and keeps private choices out of other profiles", async () => {

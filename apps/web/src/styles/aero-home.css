@@ -201,7 +201,7 @@ html:has(.feed-window),
   border-radius: var(--aero-radius-control);
   background: var(--aero-gradient-card), var(--aero-color-surface-solid);
 }
-.project-team__identity { display: grid; grid-template-columns: 38px minmax(0, 1fr); align-items: start; gap: 8px; }
+.project-team__identity { display: grid; grid-template-columns: max-content minmax(0, 1fr); align-items: start; gap: 8px; }
 .project-team__member { min-width: 0; }
 .project-team__name { display: flex; align-items: center; gap: 4px; font-weight: 700; }
 .project-team__badges { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
@@ -279,7 +279,7 @@ html:has(.feed-window),
 }
 .aero-home .post-main { min-width: 0; }
 .aero-nav-image { display: block; width: 28px; height: 28px; object-fit: contain; flex-shrink: 0; }
-.aero-home .feed-post { display: grid; grid-template-columns: 40px minmax(0, 1fr); position: relative; }
+.aero-home .feed-post { display: grid; grid-template-columns: max-content minmax(0, 1fr); position: relative; }
 .aero-home .feed-post:has(.post-options__menu) { z-index: 20; }
 .aero-home .feed-post .comments-disclosure:not(.is-open) { display: none; }
 .aero-home .feed-post .post-main { display: contents; }
@@ -642,7 +642,7 @@ html:has(.feed-window),
   .aero-home .drawer-logout { margin-top: 0; }
 
   .aero-home :is(.container, .feed-window-row__content) > .post { padding: 8px; }
-  .aero-home .post-head { display: grid; grid-template-columns: 40px minmax(0, 1fr); gap: 6px 8px; }
+  .aero-home .post-head { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 8px; }
   .aero-home .post-head .post-main { display: contents; }
   .aero-home .post-head .post-main > :not(.post-meta) { grid-column: 1 / -1; min-width: 0; }
   .aero-home .post-head .post-meta { align-self: center; align-content: center; overflow-wrap: anywhere; }

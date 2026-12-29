@@ -36,7 +36,7 @@
   background: var(--surface-2);
 }
 
-.appearance-wallpaper-actions, .appearance-avatar-options, .appearance-save {
+.appearance-wallpaper-actions, .appearance-frame-actions, .appearance-avatar-options, .appearance-save {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -84,6 +84,16 @@
   border: 1px solid var(--border);
   border-radius: var(--aero-radius-panel);
 }
+
+.appearance-avatar-preview[data-adjustable] {
+  width: 216px;
+  height: 216px;
+  scroll-margin-block: calc(var(--aero-content-top, 92px) + 12px);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.appearance-avatar-preview[data-adjustable]:active { cursor: grabbing; }
 
 .appearance-frame-controls {
   flex: 1 1 200px;
@@ -413,6 +423,9 @@
 .unsaved-appearance-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .settings-tab-mobile { display: none; }
 @media (max-width: 600px) {
+  .appearance-avatar-options { justify-content: center; }
+  .appearance-frame-actions { gap: 6px; }
+  .aero-home .appearance-frame-actions .btn { padding-inline: 8px; }
   .aero-home .feed-tabs.settings-tabs .tab {
     flex-basis: max-content;
     font-size: clamp(10px, 3.4vw, 13px);
