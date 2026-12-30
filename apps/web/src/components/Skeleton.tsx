@@ -47,7 +47,7 @@ export function PostSkeleton({ index = 0 }: { index?: number }) {
   const withImage = index % 3 === 1;
   return (
     <div className="card post post-head sk-post" aria-hidden="true">
-      <Sk circle w={40} h={40} />
+      <Sk className="sk-avatar" w={40} h={40} />
       <div className="post-main">
         <div className="sk-row">
           <Sk className="sk-line tall" w={110} />
@@ -122,7 +122,7 @@ export function RowsSkeleton({
     <Busy label="Загрузка">
       {Array.from({ length: count }, (_, i) => (
         <div key={i} className={`sk-convo${card ? " card" : ""}`} aria-hidden="true">
-          <Sk circle w={avatar} h={avatar} />
+          <Sk className="sk-avatar" w={avatar} h={avatar} />
           <div className="sk-stack">
             <Sk className="sk-line tall" w={`${40 + ((i * 17) % 35)}%`} />
             <Sk className="sk-line" w={`${55 + ((i * 11) % 35)}%`} />

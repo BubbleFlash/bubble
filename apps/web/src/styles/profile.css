@@ -1,4 +1,4 @@
-.sk-profile-avatar { width: 144px; height: 144px; border-radius: 17%; flex: none; }
+.sk-profile-avatar { width: 144px; height: 144px; border-radius: 0; flex: none; }
 .sk-profile-panels { margin-block: 8px; }
 .sk-profile-panels .profile-friends-preview { margin: 0; }
 .user-profile .profile-top {
@@ -70,6 +70,10 @@
   grid-area: 2 / 1;
   margin-top: calc(-1 * var(--avatar-overlap));
 }
+/* Without a photo the framed initial is itself the grid item. */
+.user-profile .profile-banner + .profile-id > .avatar-presence {
+  --avatar-shift: calc(-1 * var(--avatar-overlap));
+}
 .profile-banner + .profile-id .avatar:not([data-frame]) {
   outline: 3px solid var(--aero-color-surface-solid);
 }
@@ -131,7 +135,7 @@
   padding: 0;
   position: relative;
   border: none;
-  border-radius: 17%;
+  border-radius: 0;
   background: none;
   cursor: pointer;
 }
@@ -170,7 +174,7 @@
   cursor: grab;
   touch-action: none;
   user-select: none;
-  border-radius: 17%;
+  border-radius: 0;
 }
 .avatar-crop-frame:active { cursor: grabbing; }
 .aero-dialog-frame.banner-crop { width: min(660px, calc(100% - 24px)); }
@@ -212,7 +216,6 @@
   .avatar-crop .avatar-crop-body { padding: 10px; }
   .avatar-crop-body .btn { padding-inline: 8px; }
 }
-.user-profile .profile-id .avatar { border-radius: 17%; }
 .user-profile .profile-id .profile-username { display: block; overflow-wrap: anywhere; }
 .user-profile .profile-top > .row { flex-shrink: 0; }
 :is(.profile-editor, .profile-status-dialog) .row { flex-wrap: wrap; gap: 6px; }
@@ -463,7 +466,7 @@
   border-radius: 9px;
   height: 96px;
 }
-.profile-photo .profile-photo-avatar { width: 96px; border-radius: 17%; }
+.profile-photo .profile-photo-avatar { width: 96px; border-radius: 0; }
 .profile-photo .profile-photo-banner { height: auto; width: min(100%, 346px); }
 .profile-photo img:not(.profile-image-preview) { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
 .profile-editor-panel .badge-editor { border: 0; padding: 0; margin: 0; }
@@ -591,7 +594,12 @@
   .user-profile .profile-avatar-open .avatar-presence,
   .user-profile .profile-avatar-choose .avatar-presence,
   .user-profile .profile-id > .avatar-presence,
-  .user-profile .profile-id .avatar { width: 88px !important; height: 88px !important; font-size: 36px !important; }
+  .user-profile .profile-id .avatar {
+    --avatar-size: 88px;
+    width: var(--avatar-size) !important;
+    height: var(--avatar-size) !important;
+    font-size: 36px !important;
+  }
   .profile-panels { grid-template-columns: minmax(0, 1fr); }
   .profile-expanded dl > div { grid-template-columns: min(45%, 8rem) minmax(0, 1fr); gap: 8px; }
 }

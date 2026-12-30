@@ -30,7 +30,7 @@ export function ReportFields({
     error: Error | null;
   };
   onClose: () => void;
-  subject: "запись" | "фон" | "комментарий";
+  subject: "запись" | "фон" | "комментарий" | "рамку аватара";
 }) {
   const [reason, setReason] = useState<ReportReason>("spam");
   const [details, setDetails] = useState("");

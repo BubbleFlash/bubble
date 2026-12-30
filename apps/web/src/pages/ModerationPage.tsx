@@ -51,7 +51,8 @@ type User = Person & {
 type Report = {
   _id: string;
   status?: Status | null;
-  kind: "post" | "comment" | "wallpaper";
+  kind: Kind | "frame";
+  current?: boolean;
   post: string;
   canPinPost?: boolean;
   canOpenPost?: boolean;
@@ -113,6 +114,7 @@ const actions: Record<string, string> = {
   published: "Восстановление",
   hidden: "Скрытие",
   removed: "Удаление",
+  removeFrame: "Рамка снята",
   dismissed: "Жалоба отклонена",
   resolved: "Жалоба рассмотрена",
   "role:moderator": "Назначение модератора",
@@ -127,6 +129,7 @@ const entities: Record<string, string> = {
   postReport: "Жалоба на запись",
   commentReport: "Жалоба на комментарий",
   wallpaperReport: "Жалоба на фон",
+  frameReport: "Жалоба на рамку",
 };
 
 const reasonOptions = {
@@ -607,8 +610,8 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
   const [params, setParams] = useSearchParams();
   const reportId = /^[a-f0-9]{24}$/i.test(params.get("report") ?? "") ? params.get("report")! : undefined;
   const reportKind = params.get("kind");
-  const selectedKind = reportId && (reportKind === "post" || reportKind === "comment" || reportKind === "wallpaper") ? reportKind : undefined;
-  const [kind, setKind] = useState<Kind | "all">("all");
+  const selectedKind = reportId && (reportKind === "post" || reportKind === "comment" || reportKind === "wallpaper" || reportKind === "frame") ? reportKind : undefined;
+  const [kind, setKind] = useState<Report["kind"] | "all">("all");
   const [status, setStatus] = useState<Status | "all">("open");
   const [cursor, setCursor] = useState<string>();
   const queue = useQuery({
@@ -626,7 +629,7 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
           <select
             value={kind}
             onChange={(e) => {
-              setKind(e.target.value as Kind | "all");
+              setKind(e.target.value as Report["kind"] | "all");
               setCursor(undefined);
             }}
           >
@@ -634,6 +637,7 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
             <option value="post">Записи</option>
             <option value="comment">Комментарии</option>
             <option value="wallpaper">Фоны</option>
+            <option value="frame">Рамки аватаров</option>
           </select>
         </label>
         <label>
@@ -676,6 +680,12 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
               <strong>{REASON_LABELS[report.reason]}</strong>
             <div className="moderation-buttons moderation-report-actions">
               {report.canPinPost && <FeedPinButton postId={report.post} />}
+              {reportKind === "frame" && report.current && reportIsOpen && !junior &&
+                report.author && report.author._id !== user?.id && report.author.role !== "admin" &&
+                (user?.role === "admin" || report.author.role !== "moderator") && (
+                <ActionForm label="Снять рамку" reasonKind="violation" icon="trash"
+                  onAction={reason => send("/moderation/reports/frame/" + report._id, { status: "remove", reason })} />
+              )}
               {report.target && contentState !== "withdrawn" && (
                 <>
                   {canHide && (
@@ -739,6 +749,7 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
             </div>
             </div>
             {pending && <p className="muted">Материал скрыт младшим модератором и ожидает проверки.</p>}
+            {reportKind === "frame" && <p><strong>Жалоба на рамку аватара</strong>{!report.current && " · Рамка снята или заменена"}</p>}
             {reportKind === "wallpaper" && <p><strong>Жалоба на фон{report.target?.name ? " · " + report.target.name : ""}</strong></p>}
             {(junior || selectedKind || status === "all") && <p className="muted">{report.status === "resolved" ? "Решённая" : report.status === "dismissed" ? "Отклонённая" : "Открытая"}</p>}
             <div className="moderation-person">
@@ -767,7 +778,7 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
                   ? "Запись в жалобе"
                   : reportKind === "comment"
                     ? "Комментарий в жалобе"
-                    : "Фон в жалобе"
+                    : reportKind === "frame" ? "Рамка в жалобе" : "Фон в жалобе"
               }
             >
               {report.author && (
@@ -776,9 +787,10 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
                     username={report.author.username}
                     displayName={report.author.displayName}
                     url={report.author.avatarUrl}
-                    frame={report.author.avatarFrame}
-                      trackOnline
-                    size={36}
+                    frame={reportKind === "frame" && !report.current ? null : report.author.avatarFrame}
+                    preview={reportKind === "frame"}
+                    trackOnline
+                    size={reportKind === "frame" ? 72 : 36}
                   />
                   <div>
                     {authorsCanBeModerated ? <button className="link-btn" onClick={() => openUser(report.author!)}>
@@ -789,14 +801,14 @@ function Reports({ send, openUser, junior }: { send: Send; openUser: (account: P
                         ? "Запись"
                         : reportKind === "comment"
                           ? "Комментарий"
-                          : "Фон"}
+                          : reportKind === "frame" ? "Рамка аватара" : "Фон"}
                       {report.target?.createdAt &&
                         " · " + new Date(report.target.createdAt).toLocaleString("ru-RU")}
                     </span>
                   </div>
                 </div>
               )}
-              {reportKind !== "wallpaper" && (!report.target?.poll || report.target.content) && <p className="post-body">
+              {reportKind !== "frame" && reportKind !== "wallpaper" && (!report.target?.poll || report.target.content) && <p className="post-body">
                 <LinkedText text={report.target?.content || report.snapshot?.content || "Текст недоступен"} />
               </p>}
               {report.target?.poll && <PollContent poll={report.target.poll} />}

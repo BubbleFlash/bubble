@@ -66,7 +66,7 @@
   --avatar-glow-scale: 1.4;
 }
 .social-hover-head > a { display: flex; flex: none; }
-.social-hover-head .avatar { border-radius: 17%; outline: 2px solid var(--aero-color-surface-solid); }
+.social-hover-head .avatar { outline: 2px solid var(--aero-color-surface-solid); }
 .social-hover-head .online-status { width: 17px; height: 17px; }
 .social-hover .social-hover-head .profile-status {
   min-width: 0;

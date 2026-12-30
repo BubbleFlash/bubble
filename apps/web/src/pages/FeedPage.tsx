@@ -1,5 +1,6 @@
 import { useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useNavigationType } from "react-router-dom";
+import { ProfileAvatarPresence } from "../components/Avatar";
 import Composer from "../components/Composer";
 import PostList from "../components/PostList";
 import { useFeed } from "../hooks/usePosts";
@@ -175,10 +176,12 @@ export default function FeedPage({ visits }: { visits?: Map<string, FeedVisit> }
           </button>
         ))}
       </div>
-      <PostList inlineComments query={feed} emptyMessage={active.empty}
-        windowing={session && import.meta.env.VITE_FEED_WINDOW !== "0" ? {
-          key: `${tab}:${revision}`, session, measurement: session.measurements[tab], remember, restore,
-        } : undefined} />
+      <ProfileAvatarPresence.Provider value={false}>
+        <PostList inlineComments query={feed} emptyMessage={active.empty}
+          windowing={session && import.meta.env.VITE_FEED_WINDOW !== "0" ? {
+            key: `${tab}:${revision}`, session, measurement: session.measurements[tab], remember, restore,
+          } : undefined} />
+      </ProfileAvatarPresence.Provider>
     </>
   );
 }

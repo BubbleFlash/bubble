@@ -96,6 +96,11 @@ describe("account appearance", () => {
     { appearance: { primaryColor: "red" } },
     { appearance: { backgroundUrl: "https://example.test/image.png" } },
     { avatarFrame: { ...frame, intensity: 6 } },
+    { avatarFrame: { ...frame, placement: { scale: 99, x: 0, y: 0 } } },
+    { avatarFrame: { ...frame, placement: { scale: 151, x: 0, y: 0 } } },
+    { avatarFrame: { ...frame, placement: { scale: 125, x: -11, y: 0 } } },
+    { avatarFrame: { ...frame, placement: { scale: 125, x: 0, y: 11 } } },
+    { avatarFrame: { ...frame, placement: { scale: 125, x: 0.1, y: 0 } } },
     { hideProfileFonts: "false" },
   ])("rejects invalid appearance input", async (body) => {
     const res = await request(app).patch("/api/users/me/appearance").set(auth).send(body);

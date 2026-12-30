@@ -63,7 +63,7 @@ export default function ExplorePage() {
       {posts.map((post, i) => (
         <Fragment key={post.id}>
           <article className="card post post-head">
-            {post.community ? <Avatar username={post.community.slug} displayName={post.community.name} url={post.community.avatarUrl} /> : <Avatar username={post.author.username} displayName={post.author.displayName} url={post.author.avatarUrl} frame={post.author.avatarFrame} trackOnline online={post.author.online} />}
+            {post.community ? <Avatar preview username={post.community.slug} displayName={post.community.name} url={post.community.avatarUrl} /> : <Avatar username={post.author.username} displayName={post.author.displayName} url={post.author.avatarUrl} frame={post.author.avatarFrame} trackOnline online={post.author.online} />}
             <div className="post-main">
               <div className="post-meta">
                 <strong className="user-link">{post.community?.name ?? displayNameOf(post.author)}{!post.community && <BadgeIcon badge={post.author.nicknameBadge} />}</strong>

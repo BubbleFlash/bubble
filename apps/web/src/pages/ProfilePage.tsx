@@ -1,3 +1,5 @@
+import { useMutation } from "@tanstack/react-query";
+import { ReportFields } from "../components/ReportForm";
 import BadgeIcon from "../components/BadgeIcon";
 import "../styles/profile.css";
 import AssetImage from "../components/AssetImage";
@@ -5,7 +7,7 @@ import ProfileEditor from "../components/ProfileEditor";
 import { ProfileAbout } from "../components/ProfileDetails";
 import ProfileStatus from "../components/ProfileStatus";
 import { ProfileBadges } from "../components/ProfileBadges";
-import { BANNER_ASPECT, displayNameOf } from "@commune/shared";
+import { BANNER_ASPECT, displayNameOf, type CreateReportInput } from "@commune/shared";
 import { useEffect, useState, type CSSProperties } from "react";
 import { ProfileSkeleton } from "../components/Skeleton";
 import { useParams } from "react-router-dom";
@@ -21,8 +23,18 @@ import { useBanUser, useUnbanUser } from "../hooks/useModeration";
 import { useAuth } from "../store/auth";
 import ProfileFriends from "../components/ProfileFriends";
 import { usePersonalBlock } from "../hooks/useInteraction";
-import { showInteractionDenial } from "../lib/api";
+import { api, showInteractionDenial } from "../lib/api";
 import FeedMuteButton from "../components/FeedMuteButton";
+
+function ReportFrame({ imageId }: { imageId: string }) {
+  const [open, setOpen] = useState(false);
+  const report = useMutation({
+    mutationFn: (body: CreateReportInput) => api("/avatar-frames/" + imageId + "/report", { method: "POST", body }),
+  });
+  return open
+    ? <ReportFields subject="рамку аватара" report={report} onClose={() => setOpen(false)} />
+    : <button type="button" className="link-btn" onClick={() => setOpen(true)}>Пожаловаться на рамку</button>;
+}
 
 export default function ProfilePage() {
   const { username = "" } = useParams();
@@ -112,6 +124,7 @@ export default function ProfilePage() {
         </div>
         <ProfileAbout bio={p.bio} details={p.details} createdAt={p.createdAt} />
 
+        {!isMe && p.avatarFrame?.imageId && <ReportFrame key={p.avatarFrame.imageId} imageId={p.avatarFrame.imageId} />}
         {!isMe && <FeedMuteButton kind="users" name={p.username} />}
         {p.interactionDenied && <p className="muted">Личное взаимодействие ограничено.</p>}
         {personal.isError && <p className="error">{personal.error.message}</p>}

@@ -127,7 +127,7 @@ import {
   uploadLimiter,
   viewLimiter,
 } from "../middleware/rateLimit.js";
-import { parseFontUpload, parseImageUpload } from "../middleware/upload.js";
+import { parseFontUpload, parseImageUpload, parseFrameUpload } from "../middleware/upload.js";
 import { validate } from "../middleware/validate.js";
 import { asyncHandler } from "../utils/errors.js";
 import { loadLinkPreview } from "../services/linkPreview.js";
@@ -356,6 +356,11 @@ router.patch(
   requireActive,
   asyncHandler(users.updateAppearance),
 );
+router.patch(
+  "/users/me/appearance/frame",
+  requireAuth, requireActive, requirePublishing, uploadLimiter, parseFrameUpload,
+  validate(updateAppearanceSchema), asyncHandler(users.updateAppearance),
+);
 router.get("/users/me/earnings", requireAuth, asyncHandler(payments.earnings));
 router.patch(
   "/users/me/friends-visibility",
@@ -580,6 +585,8 @@ router.post("/moderation/users/:id/warnings/:warningId/lift", ...staff, asyncHan
 router.post("/moderation/users/:id/measures", ...moderationAccess, asyncHandler(moderation.applyMeasure));
 router.patch("/moderation/users/:id/role", ...staff, asyncHandler(moderation.changeRole));
 router.get("/moderation/history", ...moderationAccess, asyncHandler(moderation.history));
+router.post("/avatar-frames/:id/report", requireAuth, reportLimiter, validate(createReportSchema), requireActive, asyncHandler(reports.createFrameReport));
+router.get("/avatar-frames/:id", asyncHandler(uploads.avatarFrame));
 router.get("/badges/:id/icon", asyncHandler(badges.icon));
 router.get("/moderation/badges", ...staff, asyncHandler(badges.list));
 router.post("/moderation/badges", ...staff, uploadLimiter, parseImageUpload, asyncHandler(badges.create));

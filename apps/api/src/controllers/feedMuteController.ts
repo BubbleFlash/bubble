@@ -5,8 +5,8 @@ import { badRequest, notFound } from "../utils/errors.js";
 
 export async function list(req: Request, res: Response) {
   const owner = await User.findById(req.userId).select("mutedUsers").lean();
-  const users = await User.find({ _id: { $in: owner?.mutedUsers ?? [] } }).select("username displayName avatarUrl").sort({ username: 1 }).lean();
-  res.json(users.map((user) => ({ id: String(user._id), username: user.username, displayName: user.displayName, avatarUrl: user.avatarUrl ?? null })));
+  const users = await User.find({ _id: { $in: owner?.mutedUsers ?? [] } }).select("username displayName avatarUrl avatarFrame").sort({ username: 1 }).lean();
+  res.json(users.map((user) => ({ id: String(user._id), username: user.username, displayName: user.displayName, avatarUrl: user.avatarUrl ?? null, avatarFrame: user.avatarFrame ?? undefined })));
 }
 
 async function target(req: Request) {

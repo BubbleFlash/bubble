@@ -1,3 +1,4 @@
+import { deleteFrameImage } from "./avatarFrame.js";
 import { User } from "../models/User.js";
 import { AuthToken } from "../models/AuthToken.js";
 import { RefreshToken } from "../models/RefreshToken.js";
@@ -58,9 +59,9 @@ export async function restoreAccountOnLogin<T extends {
 
 /** Keep a tombstone for author and moderation references while removing profile and login data. */
 export async function anonymizeExpiredAccounts(now = new Date()) {
-  const due = await User.find({ deletionExpiresAt: { $lte: now }, anonymizedAt: null }).select("_id").limit(100).lean();
-  for (const { _id } of due) {
-    await User.updateOne(
+  const due = await User.find({ deletionExpiresAt: { $lte: now }, anonymizedAt: null }).select("_id avatarFrame.imageId").limit(100).lean();
+  for (const { _id, avatarFrame } of due) {
+    const result = await User.updateOne(
       { _id, deletionExpiresAt: { $lte: now }, anonymizedAt: null },
       {
         $set: {
@@ -77,6 +78,7 @@ export async function anonymizeExpiredAccounts(now = new Date()) {
         $inc: { sessionVersion: 1 },
       },
     );
+    if (result.modifiedCount) await deleteFrameImage(avatarFrame?.imageId);
   }
   const pending = await User.find({ deletionCleanupPending: true }).select("_id").limit(100).lean();
   for (const { _id } of pending) {

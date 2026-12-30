@@ -1711,7 +1711,7 @@ test("302 avatar crop supports keyboard zoom and discarding an unsaved photo", a
   const slider = crop.getByRole("slider");
   await expect(slider).toBeEnabled();
   const area = crop.locator(".avatar-crop-frame");
-  await expect(area).toHaveCSS("border-radius", "17%");
+  await expect(area).toHaveCSS("border-radius", "0px");
   const photo = area.locator("img");
   const original = (await photo.boundingBox())!;
   await slider.press("ArrowRight");
@@ -2234,6 +2234,8 @@ test("comment repost shows photos and music in the feed and messages", async ({ 
     await page.goto(origin + path);
     const card = page.getByLabel("Цитата комментария");
     await expect(card.getByText("Трек из комментария")).toBeVisible();
+    if (path === "/") await expect(card.locator(".online-status")).toHaveCount(0);
+    else await expect(card.locator(".online-status")).toHaveAttribute("data-online", "true");
     await expect(card.getByRole("link", { name: /Комментарий ·/ })).toHaveAttribute("href", "/posts/original?comment=quoted#comment-quoted");
     await expect(card.getByRole("button", { name: "Открыть изображение 1 из 2" })).toHaveCount(0);
     await card.getByRole("button", { name: /Запись 18\+/ }).click();
@@ -3393,6 +3395,175 @@ test("302 preview a font file and keep settings responsive", async ({ page }) =>
   await expect(page.locator(".appearance-font-preview")).toHaveCSS("font-family", /BubbleFontPreview/);
   await page.getByLabel("Основной шрифт").selectOption("georgia");
   await expect(page.locator(".appearance-font-preview")).toHaveCSS("font-family", /Georgia/);
+});
+
+test("19 avatar frames stay visible beside the sliders on a short phone screen", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await page.setViewportSize({ width: 312, height: 484 });
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, emailVerified: false },
+  } }));
+  await page.goto(origin + "/settings");
+  const section = page.locator('[aria-labelledby="frame-title"]');
+  const upload = section.getByRole("button", { name: "Загрузить рамку" });
+  await upload.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  await section.locator('input[type="file"]').setInputFiles({
+    name: "frame.gif", mimeType: "image/gif",
+    buffer: Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64"),
+  });
+  const image = section.locator(".avatar-frame-image img");
+  await expect(image).toBeVisible();
+  await section.getByRole("slider", { name: "Масштаб" }).fill("150");
+  await section.getByRole("slider", { name: "По горизонтали" }).fill("10");
+  await section.getByRole("slider", { name: "По вертикали" }).fill("-10");
+  await expect.poll(() => section.evaluate(el => {
+    const top = document.querySelector(".settings-tabs")!.getBoundingClientRect().bottom;
+    const bottom = document.querySelector(".bottom-nav")!.getBoundingClientRect().top;
+    const controls = el.querySelectorAll(".avatar-frame-image, input[type=range]");
+    return controls.length === 4 && [...controls].every(node => {
+      const box = node.getBoundingClientRect();
+      return box.top >= top && box.bottom <= bottom && box.left >= 0 && box.right <= innerWidth;
+    });
+  })).toBe(true);
+  await section.getByText("По краям", { exact: true }).click();
+  await expect(section.getByRole("slider", { name: "Масштаб" })).toHaveValue("100");
+});
+
+test("19 avatar frames preview, persist, respect reduced motion and hide presence in the feed", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await installFixtures(page, origin);
+  const imageId = "a".repeat(32) + "-a";
+  const pulse = { effect: "pulse", color: "#1177cc", intensity: 3 } as const;
+  let avatarFrame: AccountUser["avatarFrame"] | null = pulse;
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, avatarFrame },
+  } }));
+  await page.route("**/api/users/me/appearance/frame", route => {
+    expect(route.request().headers()["content-type"]).toContain("multipart/form-data");
+    avatarFrame = { ...pulse, imageId };
+    return route.fulfill({ json: { avatarFrame } });
+  });
+  await page.route("**/api/users/me/appearance", route => {
+    avatarFrame = route.request().postDataJSON().avatarFrame;
+    return route.fulfill({ json: { avatarFrame } });
+  });
+  const png = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 64;
+    const context = canvas.getContext("2d")!;
+    context.strokeRect(1, 1, 62, 62);
+    return canvas.toDataURL().split(",")[1]!;
+  }), "base64");
+  await page.route("**/api/avatar-frames/**", route => route.fulfill({ contentType: "image/png", body: png }));
+  await page.goto(origin + "/settings");
+  const section = page.locator('[aria-labelledby="frame-title"]');
+  const input = section.locator('input[type="file"]');
+  const frame = section.locator(".avatar-frame-image img");
+  const save = page.getByRole("button", { name: "Сохранить настройки" });
+  await expect(section.locator(".avatar")).toHaveAttribute("data-frame", "pulse");
+  await expect(section.locator(".avatar")).toHaveCSS("border-radius", "0px");
+  const preview = section.locator(".appearance-avatar-preview");
+  const scale = section.getByRole("slider", { name: "Масштаб" });
+  const dimensions = (target: Locator) => target.evaluate(el => {
+    const base = el.querySelector(".avatar")!.getBoundingClientRect();
+    const layer = el.querySelector(".avatar-frame-image")!.getBoundingClientRect();
+    return {
+      scale: Math.round(100 * layer.width / base.width),
+      height: Math.round(100 * layer.height / base.height),
+      x: Math.round(100 * (layer.left - base.left + (layer.width - base.width) / 2) / base.width) || 0,
+      y: Math.round(100 * (layer.top - base.top + (layer.height - base.height) / 2) / base.height) || 0,
+    };
+  });
+  await input.setInputFiles({ name: "invalid.jpg", mimeType: "image/jpeg", buffer: png });
+  await expect(section.getByRole("alert")).toBeVisible();
+  await expect(save).toBeDisabled();
+  const select = async () => {
+    await input.setInputFiles({ name: "frame.png", mimeType: "image/png", buffer: png });
+    await expect(scale).toBeVisible();
+    await expect(preview).toBeInViewport({ ratio: 0.95 });
+    await expect(frame).toHaveAttribute("src", /^blob:/);
+    expect(avatarFrame).toEqual(pulse);
+  };
+  await select();
+  await expect(section.getByRole("button", { name: "С выступом" })).toHaveCount(0);
+  await scale.fill("125");
+  expect(await dimensions(section)).toEqual({ scale: 125, height: 125, x: 0, y: 0 });
+  await preview.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  const box = await preview.boundingBox();
+  if (!box) throw new Error("Missing frame preview");
+  await page.mouse.move(box.x + 95, box.y + 95);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 140, box.y + 50, { steps: 4 });
+  await page.mouse.up();
+  expect(await dimensions(section)).toEqual({ scale: 125, height: 125, x: 10, y: -10 });
+  await section.getByText("По краям", { exact: true }).click();
+  expect(await dimensions(section)).toEqual({ scale: 100, height: 100, x: 0, y: 0 });
+  await section.getByText("Отменить примерку").click();
+  await expect(frame).toHaveCount(0);
+  await select();
+  await save.click();
+  await expect(save).toBeDisabled();
+  await page.reload();
+  await preview.scrollIntoViewIfNeeded();
+  await expect(frame).toHaveAttribute("src", new RegExp(imageId + "$"));
+  await scale.press("End");
+  await section.getByRole("slider", { name: "По горизонтали" }).press("ArrowLeft");
+  await section.getByRole("slider", { name: "По вертикали" }).press("ArrowRight");
+  const placement = { scale: 150, x: -1, y: 1 };
+  await save.click();
+  await expect(save).toBeDisabled();
+  await page.reload();
+  await preview.scrollIntoViewIfNeeded();
+  await expect(frame).toBeVisible();
+  expect(await dimensions(section)).toEqual({ ...placement, height: placement.scale });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(() => frame.evaluate(el => (el as HTMLImageElement).currentSrc)).toContain("?still=1");
+  await section.getByText("Снять рамку").click();
+  await save.click();
+  await expect.poll(() => avatarFrame).toBeNull();
+
+  const author = { ...posts[0]!.author, avatarFrame: { ...pulse, imageId, placement }, online: true };
+  await page.route("**/api/posts?*", route => route.fulfill({ json: {
+    items: [{ ...posts[0]!, author }], nextCursor: null,
+  } }));
+  await page.goto(origin);
+  const link = page.locator("article.feed-post .profile-avatar-link").first();
+  await expect(link.locator(".avatar-frame-image img")).toBeVisible();
+  expect(await dimensions(link)).toEqual({ ...placement, height: placement.scale });
+  const spacing = await link.evaluate(el => {
+    const post = el.closest("article")!;
+    const frame = el.querySelector(".avatar-frame-image")!.getBoundingClientRect();
+    const meta = post.querySelector(".post-meta")!.getBoundingClientRect();
+    const reserved = el.getBoundingClientRect();
+    return {
+      gap: meta.left - frame.right,
+      expectedGap: parseFloat(getComputedStyle(post).columnGap),
+      overflow: Math.max(reserved.left - frame.left, reserved.top - frame.top,
+        frame.right - reserved.right, frame.bottom - reserved.bottom),
+    };
+  });
+  expect(spacing.gap).toBeCloseTo(spacing.expectedGap, 0);
+  expect(spacing.overflow).toBeLessThan(0.1);
+  await expect(link.locator(".avatar-frame-image")).toHaveCSS("pointer-events", "none");
+  await expect(link.locator(".online-status")).toHaveCount(0);
+  await page.route("**/api/users/author", route => route.fulfill({ json: {
+    ...viewer, ...author, bannerUrl: "/bubble-background.jpg",
+  } }));
+  await link.click();
+  await expect(page).toHaveURL(origin + "/u/author");
+  const header = page.locator(".user-profile .profile-top");
+  await expect(header.locator(".avatar-frame-image img")).toBeVisible();
+  await expect(header.locator(".avatar")).toHaveCSS("border-radius", "0px");
+  await expect(header.locator(".online-status")).toHaveAttribute("data-online", "true");
+  await expect(page.getByRole("button", { name: "Пожаловаться на рамку" })).toBeVisible();
+  expect(await dimensions(header)).toEqual({ ...placement, height: placement.scale });
+  const gap = await header.evaluate(el => {
+    const frame = el.querySelector(".avatar-frame-image")!.getBoundingClientRect();
+    const name = el.querySelector(".profile-identity")!.getBoundingClientRect();
+    return name.left - frame.right - parseFloat(getComputedStyle(el).columnGap);
+  });
+  expect(gap).toBeCloseTo(0, 0);
 });
 
 test("save and apply the viewer's profile font preference", async ({ page }) => {
@@ -4631,21 +4802,21 @@ test("scroll the feed, open comments and follow a post link", async ({ page }, i
   await installFixtures(page, origin);
   const runtimeErrors: string[] = [];
   page.on("pageerror", (error) => runtimeErrors.push(error.message));
+  await page.route("**/api/posts/fixture-0/comments", route => route.fulfill({ json: [{
+    id: "reply", postId: "fixture-0", author: viewer, createdAt, content: "Мой ответ", likeCount: 0, likedByMe: false,
+  }] }));
+  await page.route("**/api/posts/fixture-1/comments", route => route.fulfill({ json: [] }));
+  let presenceRequests = 0;
+  page.on("request", request => {
+    if (new URL(request.url()).pathname === "/api/profile-presence") presenceRequests++;
+  });
   const started = performance.now();
   await page.goto(origin, { waitUntil: "domcontentloaded" });
   const cards = page.locator("article.feed-post");
   await expect(page.locator(".feed-window")).toHaveAttribute("data-feed-count", String(posts.length));
   const first = cards.and(page.locator('[data-post-id="fixture-0"]'));
   await expect(first).toBeVisible();
-  const avatar = first.locator(".avatar-presence");
-  const indicator = avatar.getByRole("img", { name: "Онлайн" });
-  await expect(indicator).toBeVisible();
-  await expect(indicator).toHaveCSS("position", "absolute");
-  expect(await indicator.evaluate((dot) => {
-    const parent = dot.parentElement!.getBoundingClientRect();
-    const child = dot.getBoundingClientRect();
-    return child.x > parent.x + parent.width / 2 && child.y > parent.y + parent.height / 2;
-  })).toBe(true);
+  await expect(cards.locator(".online-status")).toHaveCount(0);
   const feedReadyMs = Math.round(performance.now() - started);
 
   const scroll = await page.evaluate(async () => {
@@ -4686,20 +4857,35 @@ test("scroll the feed, open comments and follow a post link", async ({ page }, i
 
   const commentsStarted = performance.now();
   await first.getByRole("button", { name: "0 комментариев" }).click();
-  await expect(first.locator(".inline-comments textarea")).toBeVisible();
-  const empty = first.getByText("Комментариев пока нет.");
+  await expect(first.getByText("Мой ответ")).toBeVisible();
+  await expect(first.locator(".inline-comment .online-status")).toHaveCount(0);
+  const commentsReadyMs = Math.round(performance.now() - commentsStarted);
+
+  const emptyCard = cards.and(page.locator('[data-post-id="fixture-1"]'));
+  await emptyCard.getByRole("button", { name: "0 комментариев" }).click();
+  await expect(emptyCard.locator(".inline-comments textarea")).toBeVisible();
+  const empty = emptyCard.getByText("Комментариев пока нет.");
   if (info.project.use.hasTouch) {
     // The compact layout hides the empty-state line above the input.
     await expect(empty).toBeAttached();
     await expect(empty).toBeHidden();
   } else await expect(empty).toBeVisible();
-  const commentsReadyMs = Math.round(performance.now() - commentsStarted);
 
+  expect(presenceRequests).toBe(0);
   const postStarted = performance.now();
   await first.getByRole("link", { name: /^Открыть публикацию/ }).click();
   await expect(page).toHaveURL(`${origin}/posts/fixture-0`);
   await expect(page.getByRole("link", { name: /Вернуться к ленте/ })).toBeVisible();
   await expect(page.getByText(/^Тестовая запись 0/)).toBeVisible();
+  await expect(page.locator(".inline-comment .online-status")).toHaveAttribute("data-online", "true");
+  const indicator = page.locator("article.post-head .profile-avatar-link").getByRole("img", { name: "Онлайн" });
+  await expect(indicator).toBeVisible();
+  await expect(indicator).toHaveCSS("position", "absolute");
+  expect(await indicator.evaluate((dot) => {
+    const parent = dot.parentElement!.getBoundingClientRect();
+    const child = dot.getBoundingClientRect();
+    return child.x > parent.x + parent.width / 2 && child.y > parent.y + parent.height / 2;
+  })).toBe(true);
   await info.attach("feed-timings", {
     body: JSON.stringify({
       feedReadyMs,

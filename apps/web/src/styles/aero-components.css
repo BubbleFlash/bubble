@@ -1,4 +1,4 @@
-.profile-avatar-link { display: inline-flex; flex-shrink: 0; align-self: start; width: fit-content; border-radius: 50%; }
+.profile-avatar-link { display: inline-flex; flex-shrink: 0; align-self: start; width: fit-content; }
 .profile-avatar-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .profile-friends-preview { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--aero-color-border); }
 .profile-friends-heading { font-weight: 700; }
@@ -169,7 +169,6 @@
     inset: -2px;
     z-index: -1;
     pointer-events: none;
-    border-radius: 34%;
     background: var(--avatar-glow);
     box-shadow: 0 0 calc(var(--avatar-glow-radius) * 2) 2px var(--avatar-glow);
     opacity: 0;
@@ -204,7 +203,21 @@
   flex: none;
   vertical-align: middle;
 }
+.avatar-frame-image {
+  position: absolute;
+  contain: strict;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+}
+.avatar-frame-image img:not([hidden]) {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
 .avatar-presence .online-status {
+  z-index: 1;
   position: absolute;
   inset: auto -1px -1px auto;
   width: 12px;

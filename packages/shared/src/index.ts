@@ -243,7 +243,7 @@ export const pollVoteSchema = z.union([
 export const communityBanSchema = z.object({ until: z.iso.datetime().nullable().optional(), reason: z.string().trim().max(300).optional() }).strict();
 export interface InteractionDenial { kind: "personalBlock" | "communityBan"; reason?: string; until?: string | null; }
 export interface CommunityBanDTO { user: { id: string; username: string; displayName?: string; avatarUrl?: string | null }; until: string | null; reason?: string; }
-export interface PollVoterDTO { id: string; username: string; displayName?: string; avatarUrl: string | null; options: number[]; }
+export interface PollVoterDTO { id: string; username: string; displayName?: string; avatarUrl: string | null; avatarFrame?: AvatarFrame; options: number[]; }
 export type PollInput = z.infer<typeof pollInputSchema>;
 export interface PollDTO {
   question: string;
@@ -360,8 +360,23 @@ export const createCommentSchema = z.object({
 
 export const appearanceColorSchema = z.string().regex(/^#[0-9a-f]{6}$/i).transform((color) => color.toLowerCase());
 
+export const MAX_FRAME_BYTES = 5 * 1024 * 1024;
+export const MAX_FRAME_SIDE = 1024;
+export const MAX_FRAME_PAGES = 100;
+export const FRAME_FORMATS = ["image/png", "image/gif", "image/webp"] as const;
+export const avatarFrameImageId = z.string().regex(/^[a-f0-9]{32}(-a)?$/);
+export const MIN_FRAME_SCALE = 100;
+export const MAX_FRAME_SCALE = 150;
+export const MAX_FRAME_OFFSET = 10;
+const frameOffset = z.number().int().min(-MAX_FRAME_OFFSET).max(MAX_FRAME_OFFSET);
 export const avatarFrameSchema = z.object({
-  effect: z.enum(["glow", "pulse"]),
+  placement: z.object({
+    scale: z.number().int().min(MIN_FRAME_SCALE).max(MAX_FRAME_SCALE),
+    x: frameOffset,
+    y: frameOffset,
+  }).strict().nullish(),
+  imageId: avatarFrameImageId.nullish(),
+  effect: z.enum(["none", "glow", "pulse"]),
   color: appearanceColorSchema,
   intensity: z.number().int().min(1).max(5),
 }).strict();
@@ -937,6 +952,7 @@ export interface CommunityDTO {
 }
 
 export interface CommunityMemberDTO {
+  avatarFrame?: AvatarFrame;
   nicknameBadge?: ProfileBadge;
   id: string;
   username: string;

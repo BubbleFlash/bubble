@@ -118,7 +118,7 @@ function CommunityView({ slug }: { slug: string }) {
           {team.isSuccess && !managers.length && <p className="muted">Управляющие не указаны.</p>}
           <div className="community-team">
             {managers.map(person => <Link className="friend-preview community-team__person" key={person.id} to={`/u/${person.username}`}>
-              <Avatar username={person.username} displayName={person.displayName ?? undefined} url={person.avatarUrl} size={48} trackOnline />
+              <Avatar username={person.username} displayName={person.displayName ?? undefined} url={person.avatarUrl} frame={person.avatarFrame} size={48} trackOnline />
               <strong>{person.displayName || person.username}</strong>
               <small className="muted">{person.note || COMMUNITY_ROLES[person.role]}</small>
             </Link>)}
