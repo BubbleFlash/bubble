@@ -88,7 +88,9 @@
 .appearance-avatar-preview[data-adjustable] {
   width: 216px;
   height: 216px;
-  scroll-margin-block: calc(var(--aero-content-top, 92px) + 12px);
+  /* Leave room for the sticky settings tabs and the bottom navigation. */
+  scroll-margin-block-start: calc(var(--aero-content-top, 92px) + 52px);
+  scroll-margin-block-end: calc(var(--aero-bottom-space, 0px) + 8px);
   cursor: grab;
   touch-action: none;
   user-select: none;
@@ -100,7 +102,43 @@
   gap: 10px;
 }
 
+.appearance-frame-sliders {
+  display: grid;
+  min-width: 0;
+  gap: 10px;
+}
+
+.appearance-avatar-options[data-compact] {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 108px;
+  gap: 6px 8px;
+  align-items: start;
+}
+.appearance-avatar-options[data-compact] .appearance-avatar-preview {
+  grid-area: 1 / 2;
+  width: 108px;
+  height: 108px;
+}
+.appearance-avatar-options[data-compact] .appearance-frame-controls { display: contents; }
+.appearance-avatar-options[data-compact] .appearance-frame-controls > * { grid-column: 1 / -1; }
+.appearance-avatar-options[data-compact] .appearance-frame-sliders {
+  grid-area: 1 / 1;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 16px;
+}
+.appearance-avatar-options[data-compact] .appearance-frame-sliders label { gap: 0; }
+.appearance-avatar-options[data-compact] .appearance-frame-sliders input {
+  height: 26px;
+  scroll-margin-block: var(--aero-content-top, 92px) var(--aero-bottom-space, 0px);
+}
+.appearance-avatar-options[data-compact] .appearance-frame-actions .btn {
+  min-height: 34px;
+  padding-block: 4px;
+}
+
 .appearance-frame-controls input[type="range"] {
+  min-width: 0;
   width: 100%;
   margin: 0;
   padding: 0;

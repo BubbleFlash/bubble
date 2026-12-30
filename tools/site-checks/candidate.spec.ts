@@ -2370,6 +2370,39 @@ test("feed uses responsive photo and avatar URLs and the gallery opens the origi
   await expect.poll(() => displayed.evaluate((img: HTMLImageElement) => img.currentSrc)).toContain(photos[2]! + "?direct=1");
 });
 
+test("19 avatar frames stay visible beside the sliders on a short phone screen", async ({ page }) => {
+  const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
+  await page.setViewportSize({ width: 312, height: 484 });
+  await installFixtures(page, origin);
+  await page.route("**/api/auth/refresh", route => route.fulfill({ json: {
+    accessToken: "fixture", user: { ...viewer, emailVerified: false },
+  } }));
+  await page.goto(origin + "/settings");
+  const section = page.locator('[aria-labelledby="frame-title"]');
+  const upload = section.getByRole("button", { name: "Загрузить рамку" });
+  await upload.evaluate(el => el.scrollIntoView({ block: "center", behavior: "instant" }));
+  await section.locator('input[type="file"]').setInputFiles({
+    name: "frame.gif", mimeType: "image/gif",
+    buffer: Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64"),
+  });
+  const image = section.locator(".avatar-frame-image img");
+  await expect(image).toBeVisible();
+  await section.getByRole("slider", { name: "Масштаб" }).fill("150");
+  await section.getByRole("slider", { name: "По горизонтали" }).fill("10");
+  await section.getByRole("slider", { name: "По вертикали" }).fill("-10");
+  await expect.poll(() => section.evaluate(el => {
+    const top = document.querySelector(".settings-tabs")!.getBoundingClientRect().bottom;
+    const bottom = document.querySelector(".bottom-nav")!.getBoundingClientRect().top;
+    const controls = el.querySelectorAll(".avatar-frame-image, input[type=range]");
+    return controls.length === 4 && [...controls].every(node => {
+      const box = node.getBoundingClientRect();
+      return box.top >= top && box.bottom <= bottom && box.left >= 0 && box.right <= innerWidth;
+    });
+  })).toBe(true);
+  await section.getByText("По краям", { exact: true }).click();
+  await expect(section.getByRole("slider", { name: "Масштаб" })).toHaveValue("100");
+});
+
 test("19 avatar frames preview, persist, respect reduced motion and hide presence in the feed", async ({ page }) => {
   const origin = process.env.BUBBLE_CHECK_PREVIEW_URL!;
   await installFixtures(page, origin);
