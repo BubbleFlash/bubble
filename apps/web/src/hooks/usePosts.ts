@@ -6,13 +6,13 @@ import {
   type InfiniteData,
   type QueryClient,
 } from "@tanstack/react-query";
-import type { CommentDTO, CreateCommentInput, CreatePostInput, Page, PostDTO, UpdateCommunityPostInput } from "@commune/shared";
+import type { CommentDTO, CreatedCommentDTO, CreateCommentInput, CreatePostInput, Page, PostDTO, UpdateCommunityPostInput } from "@commune/shared";
 import { COMMENTS_PAGE_SIZE } from "@commune/shared";
 import { api, ApiError, withQuery } from "../lib/api";
 import { ownModerationNoticesKey, type OwnModerationNotices } from "./useModeration";
-import { readAcrossTabs, sharedStaleTime } from "../lib/tabQueries";
+import { expireFeedSnapshots, readAcrossTabs, sharedStaleTime } from "../lib/tabQueries";
 import { useAuth } from "../store/auth";
-import { refreshFeed } from "../lib/feedNavigation";
+import { canRefreshFeed, refreshFeed } from "../lib/feedNavigation";
 
 export type FeedType = "all" | "following";
 
@@ -51,7 +51,8 @@ export function useFeed(feed: FeedType = "all") {
     queryKey: key,
     enabled: confirmed,
     staleTime: () => sharedStaleTime(key, qc.getQueryState(key)?.dataUpdatedAt ?? 0, 30_000),
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: canRefreshFeed,
+    refetchOnReconnect: canRefreshFeed,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }): Promise<Page<PostDTO>> => {
       const read = () => api<Page<PostDTO>>(withQuery("/posts", { feed, cursor: pageParam }), { signal });
@@ -79,12 +80,13 @@ export function usePost(id: string) {
   });
 }
 
-export function useComments(id: string, linkedCommentId?: string, enabled = true, remountable = false) {
+export function useComments(id: string, linkedCommentId?: string, enabled = true, remountable = false, drafting = false) {
   return useInfiniteQuery({
     queryKey: linkedCommentId ? ["comments", id, linkedCommentId] : ["comments", id],
     enabled,
     refetchOnMount: remountable ? false : "always",
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: !drafting,
+    refetchOnReconnect: !drafting,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }): Promise<CommentDTO[]> =>
       api<CommentDTO[]>(withQuery(`/posts/${id}/comments`, { before: pageParam, comment: pageParam ? undefined : linkedCommentId }), { signal }),
@@ -157,13 +159,32 @@ export function useUpdateCommunityPost(id: string) {
 
 export function useAddComment(postId: string) {
   const qc = useQueryClient();
+  const { user, isCurrentAccount } = useAuth();
   return useMutation({
     mutationFn: (input: CreateCommentInput) =>
-      api<CommentDTO>(`/posts/${postId}/comments`, { method: "POST", body: input }),
-    onSuccess: () => {
+      api<CreatedCommentDTO>(`/posts/${postId}/comments`, { method: "POST", body: input }),
+    onSuccess: (saved) => {
+      if (!user || !isCurrentAccount(user.id)) return;
       void qc.invalidateQueries({ queryKey: ["comments", postId] });
       void qc.invalidateQueries({ queryKey: ["post", postId] });
-      void qc.invalidateQueries({ queryKey: ["feed"] });
+      // Only the count changed. Refetching the whole infinite query reorders
+      // already loaded pages if new posts arrived while the user was typing.
+      type Feed = InfiniteData<Page<PostDTO>>;
+      for (const [key, data] of qc.getQueriesData<Feed>({ queryKey: ["feed"] })) {
+        if (!data) continue;
+        let changed = false;
+        const pages = data.pages.map(page => {
+          const index = page.items.findIndex(post => post.id === postId);
+          if (index < 0) return page;
+          const post = page.items[index]!;
+          const items = page.items.slice();
+          items[index] = { ...post, commentCount: saved.postCommentCount ?? post.commentCount + 1 };
+          changed = true;
+          return { ...page, items };
+        });
+        if (changed) qc.setQueryData(key, { ...data, pages });
+      }
+      expireFeedSnapshots(qc);
     },
   });
 }

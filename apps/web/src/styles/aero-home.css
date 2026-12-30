@@ -77,7 +77,7 @@
 .aero-home .left-nav a[href="/news"] { display: none; }
 .aero-home .side-brand { display: none; }
 .aero-home .side-link { border: 1px solid transparent; border-radius: 6px; font-size: 14px; gap: 10px; padding: 7px; color: var(--text); }
-.aero-home .side-link.active, .aero-home .side-link:hover { background: var(--aero-gradient-tab-active); border-color: var(--aero-color-border-strong); box-shadow: inset 0 1px white; }
+.aero-home .side-link:hover { background: var(--aero-gradient-tab-active); border-color: var(--aero-color-border-strong); box-shadow: inset 0 1px white; }
 .aero-home .container { gap: 8px; padding: 12px; }
 .aero-home :is(.composer, .container > .post, .feed-window-row__content > .post, .aero-widget) {
   background: var(--aero-gradient-card), var(--aero-color-surface-solid);
@@ -86,10 +86,11 @@
   box-shadow: inset 0 1px white, 0 2px 5px var(--aero-color-shadow);
 }
 .aero-home :is(.container, .feed-window-row__content) > .post { margin: 0; padding: 12px; }
-.feed-window { min-width: 0; margin-block-end: -8px; overflow-anchor: none; }
+.aero-home .container > .feed-tabs ~ .feed-post + .feed-post { margin-block-start: 4px; }
+.feed-window { min-width: 0; margin-block-end: calc(-1 * var(--feed-gap)); overflow-anchor: none; }
 html:has(.feed-window),
 .aero-home[data-aero-contained-scroll] > .aero-window:has(.feed-window) { overflow-anchor: none; }
-.feed-window-row__content { display: flow-root; padding-block-end: 8px; }
+.feed-window-row__content { display: flow-root; padding-block-end: var(--feed-gap); }
 .aero-home .feed-window-row__content > .feed-post { content-visibility: visible; }
 .aero-home .composer { padding: 12px; }
 .aero-home .composer .composer-footer .composer-controls { flex-wrap: wrap; gap: 4px; }
@@ -126,7 +127,7 @@ html:has(.feed-window),
 .aero-home .feed-tabs { margin: 0; padding: 0; display: flex; gap: 2px; background: transparent; }
 .aero-home .feed-tabs[data-stuck="true"] { background: var(--aero-color-canvas); }
 .aero-home .feed-tabs .tab { flex: 1; min-width: 0; border: 1px solid var(--border); border-radius: 6px 6px 0 0; background: var(--aero-gradient-button); color: var(--text); }
-.aero-home .feed-tabs .tab.active { background: var(--aero-gradient-tab-active); border-color: var(--aero-color-border-strong); }
+.aero-home .tab.active { --aero-gradient-tab-active: var(--aero-gradient-header); }
 .aero-home .feed-tabs .tab::after { display: none; }
 .aero-home .btn:not(.btn-ghost) { color: var(--aero-color-text-control); background: var(--aero-gradient-button); border: 1px solid var(--aero-color-border-strong); border-radius: 6px; box-shadow: inset 0 1px white, 0 1px 3px var(--aero-color-shadow); }
 .aero-home :is(button, a, input, textarea, select):focus-visible { outline: 1px dotted var(--aero-color-focus); outline-offset: -4px; }
@@ -167,7 +168,6 @@ html:has(.feed-window),
 .auth-captcha__image-row { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
 .auth-captcha__image-row img { min-width: 0; flex: 0 1 200px; }
 .auth-captcha__refresh { flex: 0 0 36px; width: 36px; height: 36px; padding: 0; display: grid; place-items: center; }
-.material-symbols-rounded { font-family: 'Material Symbols Rounded'; font-weight: normal; font-style: normal; font-size: 24px; line-height: 1; letter-spacing: normal; text-transform: none; white-space: nowrap; word-wrap: normal; direction: ltr; font-feature-settings: 'liga'; -webkit-font-smoothing: antialiased; }
 .aero-home .auth-flow .auth { margin: 0; padding: 14px; border: 0; box-shadow: none; background: transparent; gap: 10px; }
 .auth-flow .auth h1 { font-size: 1.15rem; }
 .auth-flow .auth label, .auth-flow .auth input { min-width: 0; width: 100%; box-sizing: border-box; }
@@ -248,7 +248,7 @@ html:has(.feed-window),
   .project-layout .project-content { grid-column: 1; grid-row: 2; }
 }
 .aero-home .aero-widget { overflow: hidden; font-size: 13px; }
-.aero-home .aero-widget strong { display: block; padding: 7px; background: var(--aero-gradient-button); border-bottom: 1px solid var(--border); }
+.aero-home .aero-widget > strong { display: block; padding: 7px; background: var(--aero-gradient-header); color: var(--aero-color-header-ink); border-bottom: 1px solid var(--border); }
 .aero-home .aero-widget p { margin: 0; padding: 10px; overflow-wrap: anywhere; }
 .server-fundraiser__body { display: grid; gap: 9px; padding: 10px; }
 .telegram-widget__body { padding: 10px; }
@@ -268,7 +268,7 @@ html:has(.feed-window),
 .aero-home .drawer :is(.server-fundraiser, .telegram-widget) { flex: none; }
 .aero-home .drawer-logout { margin-top: auto; flex-shrink: 0; }
 .aero-home .drawer-links .nav-link { border: 1px solid transparent; border-radius: 6px; }
-.aero-home .drawer-links .nav-link.active { color: var(--aero-color-text-control); border-color: var(--aero-color-border-strong); background: var(--aero-gradient-tab-active); box-shadow: inset 0 1px var(--aero-color-highlight-solid), 0 1px 3px var(--aero-color-shadow); }
+.aero-home .drawer-links .nav-link.active { border-color: var(--aero-color-border-strong); box-shadow: inset 0 1px var(--aero-color-highlight-solid), 0 1px 3px var(--aero-color-shadow); }
 .aero-home .drawer { overflow-x: hidden; }
 .aero-home .drawer::-webkit-scrollbar { width: 16px; }
 .aero-home .drawer::-webkit-scrollbar-track { background: var(--aero-color-scrollbar-track); border-left: 1px solid var(--aero-color-border); }
@@ -314,25 +314,10 @@ html:has(.feed-window),
 .aero-home .comment-actions .comment-report { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; }
 .aero-home .inline-comment p { white-space: pre-wrap; margin: 4px 0; }
 .aero-home .container .chat-form .image-drop-field { background: var(--aero-color-field); border-radius: var(--aero-radius-control); }
-.aero-home .container .chat-form .image-drop-field textarea,
-.aero-home .container .chat-form .image-drop-field .chat-form__mirror {
-  font-family: "Bubble Emoji Metrics", var(--aero-font-body);
-  padding-right: 86px;
-}
+.aero-home .container .chat-form .image-drop-field textarea { padding-right: 86px; }
 .aero-home .container .chat-form .image-drop-field textarea:placeholder-shown { white-space: nowrap; text-overflow: ellipsis; }
 @media (max-width: 600px) {
-  .aero-home .container .chat-form .image-drop-field textarea,
-  .aero-home .container .chat-form .image-drop-field .chat-form__mirror { padding-left: 8px; padding-right: 86px; }
-}
-.aero-home .container .chat-form .image-drop-field textarea.chat-form__text--mirrored {
-  background: transparent;
-  color: transparent;
-  caret-color: var(--aero-color-text);
-}
-.aero-home .container .chat-form .image-drop-field textarea.chat-form__text--mirrored::selection {
-  color: transparent;
-  -webkit-text-fill-color: transparent;
-  background: color-mix(in srgb, var(--gold) 45%, transparent);
+  .aero-home .container .chat-form .image-drop-field textarea { padding-left: 8px; }
 }
 .emoji-input-field { position: relative; min-width: 0; }
 .aero-comment-input .emoji-input-field { flex: 1 1 0; }
@@ -394,8 +379,18 @@ html:has(.feed-window),
 .aero-home .emoji-input-button:disabled { opacity: .5; cursor: default; }
 .emoji-input-popover { position: fixed; z-index: 1005; }
 .emoji-input-popover .chat-emoji.aero-panel { position: relative; inset: auto; box-sizing: border-box; width: 100%; height: 100%; }
-@media (max-width: 767px) {
-  .aero-home .chat-form__mirror { font-size: 16px; }
+.aero-home :is(.composer textarea, .community-post-editor textarea, .post-body,
+  .user-link, .community-post-author, .repost-comment-meta a, .comment-reply-draft,
+  .nav-profile-name, .profile-name-row input, .person strong, .friend-preview > span,
+  .inline-comment p, .comment-input-field,
+  .chat-head strong, .chat-messages > .muted.center, .convo-main strong, .convo-last,
+  .chat-form textarea, .chat-edit textarea, .bubble, .chat-reply-preview, .chat-reply-bar__content,
+  .notification-actor, .chat-emoji input, .chat-emoji__grid button, .chat-emoji__categories button),
+.notification-toast strong {
+  font-family: "Bubble Emoji", var(--aero-font-body), "Bubble Keycaps";
+}
+.aero-home .profile-name {
+  font-family: "Bubble Emoji", var(--font-display), "Bubble Keycaps";
 }
 .inline-comment--reply { margin-inline-start: min(16px, 4vw); border-inline-start: 2px solid var(--aero-color-border); padding-inline-start: 6px; }
 .comment-actions, .comment-reply-draft { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
@@ -461,13 +456,25 @@ html:has(.feed-window),
 }
 .aero-home .header :is(.nav-link, .btn-ghost, .icon-btn) { border: 1px solid transparent; }
 .aero-home :is(.side-link.active, .feed-tabs .tab.active) {
-  background: var(--aero-gradient-tab-active);
   border-color: var(--aero-color-border-strong);
   box-shadow: inset 0 1px 0 var(--aero-color-highlight-solid), inset 0 0 0 1px var(--aero-color-highlight), 0 1px 3px var(--aero-color-shadow);
   color: var(--aero-color-text-control);
 }
+.aero-home :is(.side-link.active, .drawer-links .nav-link.active, .nav-desktop .nav-link.active) {
+  background: var(--aero-gradient-header);
+  color: var(--aero-color-header-ink);
+}
+
+/* Form submissions and explicit confirmations share the header accent. */
+.aero-home :where(dialog, [role="dialog"], [role="alertdialog"])
+  :where(form button:not([type]), button[type="submit"], .btn-primary):is(.btn, .aero-button):not(.btn-ghost, .btn-outline, .btn-danger),
+.aero-home .telegram-widget__link,
+.aero-home :where(.composer-footer, .inline-comments form) > .btn:not(.btn-ghost) {
+  --aero-gradient-button: var(--aero-gradient-header);
+  color: var(--aero-color-header-ink);
+}
 @media (hover: hover) {
-  .aero-home :is(.side-link, .feed-tabs .tab, .btn, .header .nav-link, .header .icon-btn):hover:not(:disabled):not([aria-disabled="true"]) {
+  .aero-home :is(.side-link, .feed-tabs .tab, .btn, .header .nav-link, .header .icon-btn):hover:not(:where(.tab.active)):not(:disabled):not([aria-disabled="true"]) {
     background: var(--aero-gradient-button-hover);
     color: var(--aero-color-text-control);
     border-color: var(--aero-color-hover-border);
@@ -551,7 +558,7 @@ html:has(.feed-window),
   .aero-home { padding: 0; }
   .aero-home .aero-window { border-width: 2px; border-radius: 0; }
   .aero-home .shell.has-left .container { padding-bottom: 12px; }
-  .aero-home .aero-window:has(.bottom-nav) .pwa-bars { bottom: var(--aero-bottom-space); }
+  .aero-home .aero-window[data-bottom-nav] .pwa-bars { bottom: var(--aero-bottom-space); }
 }
 @media (max-width: 600px) {
   .aero-home :is(.container, .feed-window-row__content) > .post { margin: 0; border-radius: var(--aero-radius-panel) !important; border-inline-width: 1px; }
@@ -618,7 +625,7 @@ html:has(.feed-window),
 .aero-home .composer .image-drop-field:has(> textarea:focus)::after {
   border-color: var(--aero-color-border-strong);
 }
-.aero-home .inline-comments textarea { font-family: inherit; font-size: inherit; }
+.aero-home .inline-comments textarea { font-size: inherit; }
 .aero-home .inline-comments form { display: grid; gap: 8px; }
 .aero-home .inline-comments form > .btn { justify-self: end; }
 .aero-home :is(.composer-footer > .btn, .inline-comments form > .btn) { min-height: 36px; border-radius: 5px; background: var(--aero-gradient-button); }
@@ -794,7 +801,7 @@ html:has(.feed-window),
   .aero-home { --aero-frame-top: 0px; --aero-frame-edge: 2px; }
   .aero-app.aero-home { padding: 0; }
   /* A viewport-fixed wallpaper strip can cover content while iOS pinch-zooms. */
-  .aero-app.aero-home::before { display: none; }
+  .aero-app.aero-home[data-zoom-clip]::before { display: none; }
   .aero-home .aero-fixed-frame { width: 100%; border-radius: 0; }
   .aero-home .aero-fixed-frame::after {
     border-top: 0;
@@ -832,15 +839,15 @@ html:has(.feed-window),
     --aero-content-height: calc(100dvh - var(--aero-content-top) - var(--aero-bottom-space));
     padding-bottom: var(--aero-bottom-space);
   }
-  .aero-home .aero-window:has(.bottom-nav) {
+  .aero-home .aero-window[data-bottom-nav] {
     --aero-bottom-nav-space: var(--aero-bottom-nav-height, calc(var(--bottom-h) + env(safe-area-inset-bottom)));
   }
-  .aero-home .aero-window:has(.aero-bottom-dock > .music-player--compact) {
+  .aero-home .aero-window:has(> .aero-bottom-dock > .music-player--compact) {
     --aero-bottom-space: var(--aero-bottom-dock-height, calc(var(--aero-bottom-nav-space, 0px) + var(--aero-player-height, 43px)));
   }
   .aero-home .shell.has-left .container { padding-bottom: 12px; }
   .aero-home .back-to-top { right: max(12px, env(safe-area-inset-right)); bottom: calc(var(--aero-bottom-nav-space, 0px) + 12px); }
-  .aero-home .aero-window:has(.aero-bottom-dock > .music-player) .back-to-top {
+  .aero-home .back-to-top:has(+ .aero-bottom-dock > .music-player) {
     bottom: calc(var(--aero-bottom-nav-space, 0px) + var(--aero-player-height, 0px) + 20px);
   }
 }
@@ -909,7 +916,7 @@ html[data-aero-no-scroll]:has(.aero-home)::-webkit-scrollbar-thumb {
 @media (min-width: 1101px) and (max-width: 1239px) {
   .aero-home .left-nav .side-label { position: static; width: auto; height: auto; clip: auto; overflow: visible; white-space: nowrap; }
 }
-.aero-home .nav-desktop .nav-link.active { background: var(--aero-gradient-tab-active); color: var(--aero-color-text-control); border-color: var(--aero-color-border-strong); }
+.aero-home .nav-desktop .nav-link.active { border-color: var(--aero-color-border-strong); }
 @media (max-width: 600px) {
   .aero-home .feed-post { contain-intrinsic-block-size: auto 188px; }
   .aero-home .feed-tabs { overflow: visible; }
@@ -965,7 +972,7 @@ html[data-aero-no-scroll]:has(.aero-home)::-webkit-scrollbar-thumb {
 .aero-home[data-custom-opacity] .shell {
   background: color-mix(in srgb, var(--aero-color-canvas) var(--aero-window-opacity), transparent);
 }
-.aero-home[data-custom-opacity] :is(.aero-panel, .aero-dialog, .music-attachment-picker) {
+.aero-home[data-custom-opacity] :is(.aero-panel, .aero-dialog, .music-attachment-picker):not(:where(.chat-emoji)) {
   background: color-mix(in srgb, var(--aero-color-surface-solid) var(--aero-window-opacity), transparent);
 }
 /* These windows retain their translucent glass frame even at the default panel opacity. */

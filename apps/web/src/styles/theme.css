@@ -930,7 +930,7 @@ h3,
     padding-bottom: calc(var(--bottom-h) + 28px + env(safe-area-inset-bottom));
   }
 
-  body:has(.bottom-nav) .pwa-bars {
+  .aero-window[data-bottom-nav] > .pwa-bars {
     bottom: calc(var(--bottom-h) + env(safe-area-inset-bottom));
     padding-bottom: 8px;
   }
@@ -941,7 +941,7 @@ h3,
 }
 
 @media (max-width: 767px) {
-  body:has(.chat-open) .bottom-nav {
+  .shell.wide:has(.chat-open) ~ .aero-bottom-dock .bottom-nav {
     display: none;
   }
 

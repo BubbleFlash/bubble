@@ -28,7 +28,7 @@ export function useProfile(username: string, enabled = Boolean(username), live =
     enabled,
     refetchInterval: live ? 30_000 : false,
     refetchOnWindowFocus: live,
-    queryFn: () => api<ProfileDTO>(`/users/${encodeURIComponent(username)}`),
+    queryFn: ({ signal }) => api<ProfileDTO>(`/users/${encodeURIComponent(username)}`, { signal }),
   });
 }
 
@@ -187,21 +187,23 @@ export function useFriendsVisibility() {
   });
 }
 
-/** Updates the signed-in user's bio and/or avatar. */
+/** Only profile details include links, status and banner. Refresh them after a save. */
 export function useUpdateProfile() {
   const qc = useQueryClient();
-  const { setUser } = useAuth();
+  const { setUser, isCurrentAccount } = useAuth();
   return useMutation({
     mutationFn: (input: UpdateProfileInput) =>
       api<AccountUser>("/users/me", { method: "PATCH", body: input }),
-    onSuccess: (user, changes) => {
-      setUser(user);
+    onSuccess: async (user, changes) => {
+      if (!isCurrentAccount(user.id)) return;
+      if (changes.avatarUrl !== undefined || changes.displayName !== undefined || changes.bio !== undefined || changes.badgeSettings) setUser(user);
       if (changes.displayName !== undefined) {
         for (const key of ["public", "search", "friends-list", "relationships", "conversations", "thread", "notifications", "admin-reports", "wallpapers"]) {
           void qc.invalidateQueries({ queryKey: [key] });
         }
       }
-      void qc.invalidateQueries({ queryKey: ["profile"] });
+      await qc.invalidateQueries({ queryKey: ["profile", user.username.toLowerCase(), user.id] });
+      if (changes.avatarUrl === undefined && changes.displayName === undefined && !changes.badgeSettings) return;
       // Avatars appear on posts and comments, so refresh those too.
       void qc.invalidateQueries({ queryKey: ["feed"] });
       void qc.invalidateQueries({ queryKey: ["post"] });

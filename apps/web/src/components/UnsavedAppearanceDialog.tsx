@@ -61,7 +61,7 @@ export default function UnsavedAppearanceDialog({
             <button type="button" className="btn" disabled={busy} onClick={onDiscard}>
               Уйти без сохранения
             </button>
-            <button type="button" className="btn" disabled={busy || !canSave} onClick={onSave}>
+            <button type="button" className="btn btn-primary" disabled={busy || !canSave} onClick={onSave}>
               {busy ? "Сохранение…" : "Сохранить и перейти"}
             </button>
           </div>

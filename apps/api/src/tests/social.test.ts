@@ -168,11 +168,13 @@ describe("account appearance", () => {
     [false, false, false], [true, false, false], [false, true, false], [true, true, true],
   ])("shares a friends-only theme only on mutual follows (%s, %s)", (following, followedBy, visible) => {
     const user = { _id: id, username: "alice", createdAt: new Date(),
-      appearance: { font: "georgia" }, profileAppearanceVisibility: "friends" as const,
+      appearance: { font: "georgia" }, profileAppearanceVisibility: "friends" as const, bannerUrl: "/uploads/banner.webp",
       shareProfileAppearance: false,
     };
     const profile = toProfileDTO(user, { followerCount: 0, followingCount: 0 }, following, followedBy);
     expect(profile.profileAppearance?.font).toBe(visible ? "georgia" : undefined);
+    expect(profile.bannerUrl).toBe(visible ? user.bannerUrl : undefined);
+    expect(toProfileDTO(user, { followerCount: 0, followingCount: 0 }, false, false, true).bannerUrl).toBe(user.bannerUrl);
   });
 
   it("shares saved profile appearance unless it is hidden", () => {

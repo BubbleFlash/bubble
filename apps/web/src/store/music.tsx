@@ -11,6 +11,7 @@ import type { ReactNode } from "react";
 import type { MusicTrackDTO } from "@commune/shared";
 import { api } from "../lib/api";
 import { readMusicSession, writeMusicSession, type MusicSession, type RepeatMode } from "../lib/musicSession";
+import { reportPlayback, useRealtime } from "../lib/realtime";
 import { useAuth } from "./auth";
 
 interface MusicState {
@@ -88,6 +89,14 @@ export function MusicPlayerProvider({
   const [error, setError] = useState<string | null>(null);
   const [isShuffled, setIsShuffled] = useState(false);
   const [repeatMode, setRepeatMode] = useState<RepeatMode>(0);
+
+  const connected = useRealtime(state => state.connected);
+  const playingId = isPlaying ? track?.id : undefined;
+  useEffect(() => {
+    if (!connected || !accountId || !playingId || activeAccount.current !== accountId) return;
+    reportPlayback(playingId);
+    return () => reportPlayback(null);
+  }, [accountId, connected, playingId]);
 
   const shuffleTracks = (tracks: MusicTrackDTO[]) => {
     const result = [...tracks];

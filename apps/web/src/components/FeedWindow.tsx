@@ -1,8 +1,9 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import type { PostDTO } from "@commune/shared";
 import PostCard from "./PostCard";
 import {
+  FEED_GAP,
   FeedGeometry,
   feedContentKey,
   feedHeightKey,
@@ -15,7 +16,6 @@ import { getPageScroller } from "../lib/scrollToTop";
 import { FEED_SCROLL_RESET } from "../lib/feedNavigation";
 
 const focusable = 'a[href], button, input, textarea, select, [tabindex]:not([tabindex="-1"])';
-const gutter = 8;
 const overscanOverride = import.meta.env.VITE_FEED_OVERSCAN;
 
 type DisclosureAnchor = {
@@ -110,12 +110,9 @@ export default function FeedWindow({
     currentPosts.current = posts;
     previousMeasurement.current = layoutMeasurement;
   }, [posts, layoutMeasurement]);
-  const [view, setView] = useState<number[]>(() => {
-    const first = restore
-      ? Math.max(0, (geometry.indices.get(restore.id) ?? restore.index) - 3)
-      : 0;
-    return Array.from({ length: Math.min(12, posts.length - first) }, (_, i) => first + i);
-  });
+  // The spacer reserves the full scroll height. The layout effect below mounts
+  // the actual viewport and its buffer before paint, including on history restore.
+  const [view, setView] = useState<number[]>([]);
   const viewRef = useRef(view);
   const range = useRef<{ first: number; last: number }>();
   const onDisclosureToggle = useCallback((region: HTMLElement, trigger?: HTMLElement) => {
@@ -207,10 +204,6 @@ export default function FeedWindow({
     const findPins = () => {
       const selection = window.getSelection();
       const active = document.activeElement;
-      // The cross-origin player keeps running when focus moves back to Bubble.
-      if (active instanceof HTMLIFrameElement && list.contains(active))
-        activeEmbed.current = active;
-      if (!activeEmbed.current?.isConnected) activeEmbed.current = undefined;
       const endpoints = selection?.isCollapsed ? [] : [selection?.anchorNode, selection?.focusNode];
       const pinned: number[] = [];
       for (const [id, row] of rows.current) {
@@ -274,22 +267,31 @@ export default function FeedWindow({
       const startIndex = buffered ? previous.first : first;
       const endIndex = buffered ? previous.last : last;
       range.current = { first: startIndex, last: endIndex };
-      const indices = new Set(
-        Array.from({ length: endIndex - startIndex + 1 }, (_, i) => startIndex + i),
-      );
-      findPins().forEach((index) => indices.add(index));
-      if (extraIndex !== undefined) indices.add(extraIndex);
-      const next = [...indices].sort((a, b) => a - b);
-      const rangeChanged =
-        next.length !== current.length || next.some((index, i) => index !== current[i]);
-      // Rows and spacers occupy the same geometry when they trade places.
-      if (rangeChanged) {
-        const scrollTop = scroller!.scrollTop;
-        if (!saved && start > 0 && scroller!.scrollHeight - size - scrollTop < 2)
-          bottomBeforeMount = scrollTop;
-        viewRef.current = next;
-        if (sync) flushSync(() => setView(next));
-        else setView(next);
+      // Focus can leave a playing iframe before the buffered range changes.
+      const active = document.activeElement;
+      if (active instanceof HTMLIFrameElement && list.contains(active))
+        activeEmbed.current = active;
+      if (!activeEmbed.current?.isConnected) activeEmbed.current = undefined;
+      // Only scan for pinned controls when rows could actually be evicted.
+      // Extra rows (selection, focus, dialog or media) must still be released.
+      if (!buffered || extraIndex !== undefined || current.length !== endIndex - startIndex + 1) {
+        const indices = new Set(
+          Array.from({ length: endIndex - startIndex + 1 }, (_, i) => startIndex + i),
+        );
+        findPins().forEach((index) => indices.add(index));
+        if (extraIndex !== undefined) indices.add(extraIndex);
+        const next = [...indices].sort((a, b) => a - b);
+        const rangeChanged =
+          next.length !== current.length || next.some((index, i) => index !== current[i]);
+        // Rows and spacers occupy the same geometry when they trade places.
+        if (rangeChanged) {
+          const scrollTop = scroller!.scrollTop;
+          if (!saved && start > 0 && scroller!.scrollHeight - size - scrollTop < 2)
+            bottomBeforeMount = scrollTop;
+          viewRef.current = next;
+          if (sync) flushSync(() => setView(next));
+          else setView(next);
+        }
       }
       if (Math.abs(adjustment) >= 0.5) {
         scroller!.scrollBy({ top: adjustment, behavior: "instant" });
@@ -397,8 +399,8 @@ export default function FeedWindow({
           const id = row.dataset.feedRow!;
           const index = geometry.indices.get(id);
           if (index === undefined || rows.current.get(id) !== row) continue;
-          const height = entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height + gutter;
-          if (height <= gutter) continue;
+          const height = entry.borderBoxSize[0]?.blockSize ?? entry.contentRect.height + FEED_GAP;
+          if (height <= FEED_GAP) continue;
           const state = session.cards.get(id);
           const key = feedHeightKey(currentPosts.current[index]!, state);
           const cached = measurement.heights.get(id);
@@ -450,6 +452,16 @@ export default function FeedWindow({
         activeDisclosure.height = height;
         activeDisclosure.offset = offset;
       }
+      // Keep the same post anchored as the preview grows, the form clears
+      // and the saved comment arrives. The draft is already gone by then.
+      if (disclosureIndex === undefined && start > 0) {
+        disclosureIndex = changed.find(({ row }) => {
+          const discussion = row.querySelector(".comments-disclosure.is-open");
+          if (!discussion) return false;
+          const rect = discussion.getBoundingClientRect();
+          return rect.bottom > viewport.paneTop && rect.top < viewport.paneTop + viewport.size;
+        })?.index;
+      }
       const anchor = disclosureIndex ?? readAnchor(geometry, viewport, moving, index => changing.has(index));
       const scrollTop = scroller!.scrollTop;
       const atBottom = disclosureIndex === undefined && start > 0 && moving >= 0 && (
@@ -491,6 +503,9 @@ export default function FeedWindow({
     list.addEventListener("click", schedule);
     document.addEventListener("selectionchange", selectionChanged);
     const fontChange = () => {
+      // Resetting estimates can shorten the spacer and clamp scrollTop before
+      // the next layout effect. Keep the anchor from the measured layout.
+      pendingRestore.current ??= lastAnchor.current;
       measurement.heights.clear();
       refreshLayoutMeasurement({ ...measurement });
     };
@@ -525,7 +540,7 @@ export default function FeedWindow({
   const visibleIndices = view.filter((index) => index < posts.length);
   let cursor = 0;
   return (
-    <div className="feed-window" ref={root} data-feed-count={posts.length}>
+    <div className="feed-window" style={{ "--feed-gap": `${FEED_GAP}px` } as CSSProperties} ref={root} data-feed-count={posts.length}>
       {visibleIndices.flatMap((index) => {
         const post = posts[index]!;
         const space = geometry.offset(index) - geometry.offset(cursor);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { useQueryClient, type InfiniteData, type QueryKey } from "@tanstack/react-query";
 import type { MessageDTO, NotificationDTO, Page } from "@commune/shared";
 import InteractionToasts from "../components/InteractionToasts";
+import { canRefreshFeed } from "../lib/feedNavigation";
 import { refreshInteractionQueries } from "../hooks/useInteraction";
 import { invalidatePostPoll } from "../hooks/usePollVote";
 import NotificationToasts from "../components/NotificationToasts";
@@ -45,7 +46,8 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const invalidate = useCallback((queryKey: QueryKey, exact = false) => qc.invalidateQueries({
-    queryKey, exact, refetchType: document.visibilityState === "visible" ? "active" : "none",
+    queryKey, exact,
+    refetchType: document.visibilityState === "visible" && (queryKey[0] !== "feed" || canRefreshFeed()) ? "active" : "none",
   }), [qc]);
 
   useEffect(() => {
@@ -182,7 +184,7 @@ export function RealtimeProvider({ children }: { children: ReactNode }) {
         }
       },
       onResync: () => {
-        void refreshInteractionQueries(qc);
+        void refreshInteractionQueries(qc, { deferFeed: !canRefreshFeed() });
         // Events sent while the connection was down are gone, so ask the server what changed.
         for (const key of [
           "thread",

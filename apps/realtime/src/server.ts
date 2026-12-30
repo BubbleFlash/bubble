@@ -5,10 +5,11 @@ import { bearer, safeEqual, verifyToken } from "./auth.js";
 import type { Config } from "./config.js";
 import { TokenBucket } from "./limits.js";
 import { log } from "./log.js";
+import { profilePlayback } from "./profilePlayback.js";
 import { Membership } from "./membership.js";
 
 /** Events the API is allowed to push to users. Anything else is refused. */
-const PUSHABLE_EVENTS = new Set(["message:new", "message:read", "message:changed", "notification:new", "interaction:changed", "poll:changed"]);
+const PUSHABLE_EVENTS = new Set(["music:privacy", "message:new", "message:read", "message:changed", "notification:new", "interaction:changed", "poll:changed"]);
 
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
 const MAX_ACTIVE_LOOKUP = 50;
@@ -67,6 +68,7 @@ function send(res: ServerResponse, status: number, body?: unknown) {
 export function createRealtimeServer(config: Config, membership?: Membership) {
   const members = membership ?? new Membership(config.apiUrl, config.internalSecret);
   /** user id -> ids of their open sockets (a person can have several tabs and devices). */
+  const playback = profilePlayback(members);
   const online = new Map<string, Set<string>>();
   /** user id -> ids of sockets whose tab is visible right now. Used to skip push notifications. */
   const visible = new Map<string, Set<string>>();
@@ -184,6 +186,10 @@ export function createRealtimeServer(config: Config, membership?: Membership) {
       if (typeof input.event !== "string" || !PUSHABLE_EVENTS.has(input.event)) {
         return send(res, 400, { error: "Unknown event" });
       }
+      if (input.event === "music:privacy" || input.event === "interaction:changed") {
+        for (const id of new Set(to as string[])) playback.refresh(id);
+        if (input.event === "music:privacy") return send(res, 204);
+      }
       if (input.event === "interaction:changed") {
         const peers = (input.payload as { peerIds?: unknown } | undefined)?.peerIds;
         if (Array.isArray(peers) && peers.length === 2 && peers.every(id => typeof id === "string" && OBJECT_ID.test(id))) {
@@ -245,17 +251,27 @@ export function createRealtimeServer(config: Config, membership?: Membership) {
     expiryTimer.unref();
 
     const verifySession = () => members.sessionAllowed(socket.handshake.auth.token);
+    const refreshPlayback = playback.connect(socket, userId);
     const sessionTimer = setInterval(() => {
-      void verifySession().then((allowed) => { if (!allowed) socket.disconnect(true); });
+      void verifySession().then((allowed) => {
+        if (!allowed) socket.disconnect(true);
+        else refreshPlayback();
+      });
     }, 15000);
     sessionTimer.unref();
     const sessionChecks = new TokenBucket(30, 10);
-    socket.use((_packet, next) => {
+    // Session checks may finish out of order. Apply play/pause and watch/leave in wire order.
+    let pendingMusic = Promise.resolve();
+    socket.use(([event], next) => {
       if (!sessionChecks.take()) return next(new Error("rate_limited"));
-      void verifySession().then((allowed) => {
-        if (allowed) next();
-        else socket.disconnect(true);
-      });
+      const checked = verifySession();
+      const proceed = (allowed: boolean) => {
+        if (!allowed) socket.disconnect(true);
+        else if (socket.connected) next();
+      };
+      if (event === "music:playback" || event === "music:watch") {
+        pendingMusic = pendingMusic.then(() => checked).then(proceed);
+      } else void checked.then(proceed);
     });
     const bucket = new TokenBucket(20, 5);
     const joining = new Map<string, symbol>();

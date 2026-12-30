@@ -18,6 +18,7 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import { useNotificationReadSession, useProfile } from "./hooks/useSocial";
 import { useStoredFont } from "./lib/siteFont";
 import { appearanceStyle } from "./lib/appearance";
+import { reportError } from "./lib/report";
 import { prefetchLikelyRoutes } from "./lib/prefetch";
 import MusicPlayer from "./components/MusicPlayer";
 import BackToTop from "./components/BackToTop";
@@ -25,6 +26,31 @@ import Snowfall from "./components/Snowfall";
 import GameCatalogDialog from "./components/GameCatalogDialog";
 import { useStickyTabs } from "./hooks/useStickyTabs";
 import { scrollToTop } from "./lib/scrollToTop";
+
+function DesktopHoverCards({ viewerId }: { viewerId: string }) {
+  const [Cards, setCards] = useState<typeof import("./components/SocialHoverCard").default>();
+  useEffect(() => {
+    const pointer = window.matchMedia("(min-width: 768px) and (hover: hover) and (pointer: fine)");
+    let active = true;
+    const sync = () => {
+      if (!pointer.matches) {
+        setCards(undefined);
+        return;
+      }
+      // An offline miss for this optional chunk must not replace the feed.
+      void import("./components/SocialHoverCard").then(module => {
+        if (active && pointer.matches) setCards(() => module.default);
+      }).catch(error => reportError("promise", error));
+    };
+    sync();
+    pointer.addEventListener("change", sync);
+    return () => {
+      active = false;
+      pointer.removeEventListener("change", sync);
+    };
+  }, []);
+  return Cards ? <Cards viewerId={viewerId} /> : null;
+}
 
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 const PostPage = lazy(() => import("./pages/PostPage"));
@@ -164,7 +190,7 @@ function AppRoutes({ onNotificationItems, onWallpaperPreview, onOpacityPreview }
           path="/u/:username"
           element={
             <Protected>
-              <ProfilePage />
+              <ProfilePage key={`${userId}:${pathname.toLowerCase()}`} />
             </Protected>
           }
         />
@@ -376,13 +402,13 @@ export default function App() {
     return () => observer.disconnect();
   }, [projectLanding]);
   useLayoutEffect(() => {
-    // Firefox uses the stationary wallpaper mask. Clipping the full feed on every
-    // scroll frame can leave a gap while its compositor moves the sticky header.
+    // Firefox keeps the stationary header mask at all zoom levels.
     if (CSS.supports("-moz-appearance", "none")) return;
     const home = homeRef.current;
     const chrome = chromeRef.current;
     const content = home?.querySelector<HTMLElement>(".aero-window > .shell");
-    if (!chrome || !content) return;
+    if (!home || !chrome || !content) return;
+    const viewport = window.visualViewport;
     const narrow = window.matchMedia("(max-width: 1100px)");
     let frame = 0;
     const update = () => {
@@ -402,8 +428,11 @@ export default function App() {
     };
     const sync = () => {
       stop();
-      // Desktop already has a fixed wallpaper mask above the scrolling shell.
-      if (!narrow.matches) return;
+      // Only pinch zoom on narrow screens needs the moving clip. A fixed
+      // wallpaper strip can cover the content when the visual viewport moves.
+      const movingClip = narrow.matches && (!viewport || viewport.scale > 1);
+      home.toggleAttribute("data-zoom-clip", movingClip);
+      if (!movingClip) return;
       observer.observe(chrome);
       observer.observe(content);
       window.addEventListener("scroll", schedule, { passive: true });
@@ -411,8 +440,14 @@ export default function App() {
       update();
     };
     sync();
+    const zoomChanged = () => {
+      if (viewport && narrow.matches && (viewport.scale > 1) !== home.hasAttribute("data-zoom-clip")) sync();
+    };
     narrow.addEventListener("change", sync);
+    viewport?.addEventListener("resize", zoomChanged);
     return () => {
+      home.removeAttribute("data-zoom-clip");
+      viewport?.removeEventListener("resize", zoomChanged);
       narrow.removeEventListener("change", sync);
       stop();
     };
@@ -479,7 +514,7 @@ export default function App() {
     >
       <Snowfall />
       <div className="aero-fixed-frame" aria-hidden="true" />
-      <div className="aero-window">
+      <div className="aero-window" data-bottom-nav={signedIn && !projectLanding || undefined}>
         {skip}
         <RouteMeta />
         <div className="aero-window-chrome" ref={chromeRef}>
@@ -509,6 +544,7 @@ export default function App() {
           <BottomNav navRef={navRef} menuOpen={mobileMenuOpen} onToggleMenu={() => setMobileMenuOpen((open) => !open)} />
         </div>}
       </div>
+      {user && !projectLanding && <DesktopHoverCards key={user.id + location.key} viewerId={user.id} />}
       {gamesTrigger && <GameCatalogDialog onClose={() => {
         setGamesTrigger(null);
         gamesTrigger.focus();

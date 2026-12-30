@@ -1,7 +1,10 @@
 import { usableAccountFilter, accountRestriction } from "../services/restrictions.js";
 import type { Request, Response } from "express";
 import { Types, type PipelineStage } from "mongoose";
-import type { AvatarFrame, FriendsAccessDTO, FriendsVisibility, Page, UserSummaryDTO } from "@commune/shared";
+import { displayNameOf, type AvatarFrame, type FriendsAccessDTO, type FriendsVisibility, type Page, type SocialPreviewDTO, type UserSummaryDTO } from "@commune/shared";
+import { canShareProfileAppearance } from "../utils/serializers.js";
+import { sharedFriends } from "../services/sharedFriends.js";
+import { personalBlock } from "../services/interactionAccess.js";
 import { Follow } from "../models/Follow.js";
 import { User } from "../models/User.js";
 import { badRequest, forbidden, notFound } from "../utils/errors.js";
@@ -203,20 +206,43 @@ export async function counts(req: Request, res: Response) {
   res.json(Object.fromEntries(categories.map((type) => [type, rows[0]?.[type]?.[0]?.count ?? 0])));
 }
 
-async function authorizeFriends(username: string | undefined, viewerId: string) {
-  const owner = await findByUsername(username);
+async function authorizeFriends(username: string | undefined, viewerId: string, preview = false) {
+  const owner = await findByUsername(username, preview);
   const isOwner = owner._id.toString() === viewerId;
   if (accountRestriction(owner) && !isOwner) throw notFound("User not found");
   const visibility = owner.friendsVisibility ?? "everyone";
   let canView = isOwner || visibility === "everyone";
-  if (!canView && visibility === "friends") {
+  let relationship: SocialPreviewDTO["relationship"];
+  if (!isOwner && (preview || visibility === "friends")) {
     const [outgoing, incoming] = await Promise.all([
       Follow.exists({ follower: viewerId, following: owner._id }),
-      Follow.exists({ follower: owner._id, following: viewerId }),
+      Follow.exists({ follower: owner._id, following: viewerId, ...(preview ? { requestDeclined: { $ne: true } } : {}) }),
     ]);
-    canView = Boolean(outgoing && incoming);
+    relationship = outgoing ? (incoming ? "friends" : "sent") : (incoming ? "incoming" : "none");
+    if (visibility === "friends") canView = relationship === "friends";
   }
-  return { owner, isOwner, canView, visibility };
+  return { owner, isOwner, canView, visibility, relationship };
+}
+
+export async function preview(req: Request, res: Response) {
+  const viewer = req.userId!;
+  const { owner, isOwner, canView, relationship } = await authorizeFriends(req.params.username, viewer, true);
+  const blocked = await personalBlock(viewer, owner._id);
+  const appearance = isOwner || canShareProfileAppearance(owner, relationship === "friends");
+  const hidden = new Set(owner.hiddenBadgeIds);
+  const status = owner.profileStatus;
+  res.set("Cache-Control", "private, no-store");
+  res.json({
+    userId: String(owner._id), name: displayNameOf(owner), handle: owner.username, avatarUrl: owner.avatarUrl ?? null,
+    bannerUrl: appearance ? owner.bannerUrl : undefined,
+    avatarFrame: appearance ? owner.avatarFrame ?? undefined : undefined,
+    nicknameBadge: owner.nicknameBadge ?? undefined,
+    badges: owner.badges?.filter(badge => !hidden.has(badge.id)),
+    status: status && (!status.expiresAt || status.expiresAt.getTime() > Date.now())
+      ? { text: status.text, expiresAt: status.expiresAt?.toISOString() ?? null } : undefined,
+    description: owner.bio ?? "", relationship: blocked ? undefined : relationship,
+    shared: !isOwner && canView && !blocked ? await sharedFriends(viewer, { user: owner._id }) : undefined,
+  } satisfies SocialPreviewDTO);
 }
 
 export async function access(req: Request, res: Response) {

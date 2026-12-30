@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { io, type Socket } from "socket.io-client";
 import type {
+  MusicTrackDTO,
   MessageNewEvent,
   MessageChangedEvent,
   MessageReadEvent,
@@ -171,6 +172,25 @@ export function stopRealtime(): void {
   typingTimers.clear();
   state = { connected: false, typing: {}, presence: {} };
   listeners.forEach((l) => l());
+}
+
+export function reportPlayback(trackId: string | null) {
+  if (socket?.connected) socket.emit("music:playback", trackId);
+}
+
+export function watchPlayback(ownerId: string, update: (track: MusicTrackDTO | null) => void, hover = false) {
+  const current = socket;
+  if (!current?.connected) return;
+  const receive = (event: { ownerId: string; track: MusicTrackDTO | null }) => {
+    if (event.ownerId === ownerId) update(event.track);
+  };
+  current.on("music:playing", receive);
+  const watch = (id: string | null) => hover ? current.emit("music:watch", id, "hover") : current.emit("music:watch", id);
+  watch(ownerId);
+  return () => {
+    current.off("music:playing", receive);
+    if (current.connected) watch(null);
+  };
 }
 
 /** Tells the service this screen is showing a conversation (to receive typing and presence). */

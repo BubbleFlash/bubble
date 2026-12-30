@@ -12,8 +12,8 @@ export default function MusicPrivacySettings({ userId }: { userId: string }) {
     queryFn: () => api<MusicSettings>("/users/me/music-settings"),
   });
   const save = useMutation({
-    mutationFn: (visibility: MusicSettings["visibility"]) =>
-      api<MusicSettings>("/users/me/music-settings", { method: "PATCH", body: { visibility } }),
+    mutationFn: (body: Partial<MusicSettings>) =>
+      api<MusicSettings>("/users/me/music-settings", { method: "PATCH", body }),
     onSuccess: (saved) => {
       if (!isCurrentAccount(userId)) return;
       queryClient.setQueryData(queryKey, saved);
@@ -36,9 +36,9 @@ export default function MusicPrivacySettings({ userId }: { userId: string }) {
           Кто видит музыку в моём профиле
           <select
             aria-describedby="music-privacy-hint"
-            value={save.isPending ? save.variables : settings.data.visibility}
+            value={(save.isPending ? save.variables.visibility : undefined) ?? settings.data.visibility}
             disabled={save.isPending}
-            onChange={(event) => save.mutate(event.target.value as MusicSettings["visibility"])}
+            onChange={(event) => save.mutate({ visibility: event.target.value as MusicSettings["visibility"] })}
           >
             <option value="everyone">Все пользователи</option>
             <option value="friends">Только друзья</option>
@@ -47,6 +47,12 @@ export default function MusicPrivacySettings({ userId }: { userId: string }) {
         </label>
       )}
       <p id="music-privacy-hint" className="muted">Треки остаются доступны в общем каталоге.</p>
+      {settings.data && <label className="appearance-checkbox">
+        <input type="checkbox" className="aero-checkbox" disabled={save.isPending}
+          checked={(save.isPending ? save.variables.showNowPlaying : undefined) ?? settings.data.showNowPlaying ?? true}
+          onChange={event => save.mutate({ showNowPlaying: event.target.checked })} />
+        Показывать «Сейчас играет» тем, кто видит мою музыку
+      </label>}
       {save.isPending && <p role="status">Сохранение…</p>}
       {save.isSuccess && <p role="status">Настройка сохранена</p>}
       {save.isError && (

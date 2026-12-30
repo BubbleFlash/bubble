@@ -3,7 +3,7 @@ import cors from "cors";
 import express from "express";
 import helmet from "helmet";
 import { pinoHttp } from "pino-http";
-import { fontUploadUrlSchema, imagePreviews, uploadUrlSchema } from "@commune/shared";
+import { isAnimatedUpload, allAnimatedPreviewWidths, fontUploadUrlSchema, imagePreviews, uploadUrlSchema } from "@commune/shared";
 import { env } from "./config/env.js";
 import { logger } from "./config/logger.js";
 import { asyncHandler } from "./utils/errors.js";
@@ -14,6 +14,7 @@ import { lemonSqueezyWebhook, rawBody } from "./controllers/paymentController.js
 import { router } from "./routes/index.js";
 import { hasRealtimeSecret, verifySession } from "./controllers/internalController.js";
 import { uploadIsModerated } from "./services/uploadService.js";
+import { captureAnimatedPreview, skipAnimatedPreview } from "./services/animatedPreviewQueue.js";
 import { imagePreviewKey } from "./services/imagePreviews.js";
 import { createDownloadUrl, getObject } from "./services/storageService.js";
 import { Readable } from "node:stream";
@@ -94,9 +95,10 @@ export function createApp() {
         return;
       }
 
-      const previews = imagePreviews(url);
       const width = typeof req.query.w === "string" ? Number(req.query.w) : NaN;
-      const previewKey = previews?.widths.some(candidate => candidate === width) && req.query.w === String(width)
+      const animated = isImage && isAnimatedUpload(file);
+      const widths: readonly number[] | undefined = animated ? allAnimatedPreviewWidths : imagePreviews(url)?.widths;
+      const previewKey = widths?.includes(width) && req.query.w === String(width) && !(animated && skipAnimatedPreview(file, width))
         ? imagePreviewKey(file, width) : undefined;
       if (!previewKey && env.S3_DIRECT_IMAGES && env.S3_PUBLIC_ENDPOINT && req.query.direct === "1" && isImage) {
         try {
@@ -110,6 +112,7 @@ export function createApp() {
       }
 
       let object;
+      let missingPreview = false;
       const validator = req.get("If-None-Match");
       const key = `uploads/${file}`;
       const isMissing = (err: unknown) => err instanceof Error && (
@@ -127,6 +130,7 @@ export function createApp() {
       try {
         object = previewKey ? await read(previewKey).catch((err: unknown) => {
           if (!isMissing(err)) throw err;
+          missingPreview = true;
           return read(key);
         }) : await read(key);
       } catch (err) {
@@ -158,9 +162,13 @@ export function createApp() {
       res.setHeader("Cache-Control", "private, no-cache");
       if (object.ETag) res.setHeader("ETag", object.ETag);
 
-      await pipeline(Readable.fromWeb(
+      const source = Readable.fromWeb(
         object.Body.transformToWebStream() as unknown as import("node:stream/web").ReadableStream,
-      ), res);
+      );
+      const capture = animated && missingPreview
+        ? captureAnimatedPreview(file, width, object.ContentLength) : undefined;
+      if (capture) await pipeline(source, capture, res);
+      else await pipeline(source, res);
     }),
   );
 

@@ -12,20 +12,20 @@ export default function ProfileFriends({ username, isMe }: { username: string; i
   );
   const friends = useFriends(username, "", allowed, 6, true);
   const denied = friends.error instanceof ApiError && friends.error.status === 403;
-  if (access.isFetching) return <p className="muted">Загрузка друзей…</p>;
+  if (access.isFetching) return <section className="card profile-friends-preview" aria-busy="true"><strong className="profile-friends-heading">Друзья</strong><p className="muted">Загрузка друзей…</p></section>;
   if (access.isError)
     return (
-      <p className="error">
+      <div className="card profile-friends-preview error">
         Не удалось загрузить друзей.{" "}
         <button type="button" className="btn btn-ghost" onClick={() => void access.refetch()}>
           Повторить
         </button>
-      </p>
+      </div>
     );
   if (!allowed || !access.data?.canView || denied) return null;
   const people = friends.data?.pages[0]?.items ?? [];
   return (
-    <section className="profile-friends-preview" aria-label="Друзья">
+    <section className="card profile-friends-preview" aria-label="Друзья">
       <Link
         className="profile-friends-heading"
         to={isMe ? "/friends" : `/friends/${encodeURIComponent(username)}`}
@@ -43,14 +43,14 @@ export default function ProfileFriends({ username, isMe }: { username: string; i
       )}
       {people.length > 0 && (
         <div className="friends-preview-grid">
-          {people.map((person) => (
+          {people.slice(0, 6).map((person) => (
             <Link
               className="friend-preview"
               key={person.id}
               to={`/u/${encodeURIComponent(person.username)}`}
             >
-              <Avatar username={person.username} displayName={person.displayName} url={person.avatarUrl} frame={person.avatarFrame} size={48} trackOnline online={person.online} />
-              <span>{displayNameOf(person)}<BadgeIcon badge={person.nicknameBadge} /></span>
+              <Avatar username={person.username} displayName={person.displayName} url={person.avatarUrl} frame={person.avatarFrame} size={42} trackOnline online={person.online} />
+              <span title={displayNameOf(person)}><span>{displayNameOf(person)}</span><BadgeIcon badge={person.nicknameBadge} /></span>
             </Link>
           ))}
         </div>

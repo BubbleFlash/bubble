@@ -1,4 +1,5 @@
 import { Types } from "mongoose";
+import { Community } from "../models/Community.js";
 import { Comment } from "../models/Comment.js";
 import { CommentLike } from "../models/CommentLike.js";
 import { CommentReport, commentReportsForPost, commentReportTarget } from "../models/CommentReport.js";
@@ -194,6 +195,8 @@ async function permanentlyRemoveContent(
     await WallpaperReaction.deleteMany({ wallpaper: target });
   }
   if (kind === "wallpaper" && images.length) {
+    await Community.updateMany({ bannerUrl: { $in: images } }, { $unset: { bannerUrl: 1 } });
+    await User.updateMany({ bannerUrl: { $in: images } }, { $unset: { bannerUrl: 1 } });
     await User.updateMany({ "appearance.backgroundUrl": { $in: images } }, { $unset: { "appearance.backgroundUrl": 1 } });
   }
   await Promise.all([...new Set(images)].map((url) => deleteUploadIfUnused(url, true)));

@@ -1,7 +1,7 @@
 import mongoose from "mongoose";
 import type { Request, Response } from "express";
 import { COMMENTS_PAGE_SIZE, COMMUNITY_POST_LENGTH, FREE_POST_LENGTH } from "@commune/shared";
-import type { CommentReactionDTO, CreateCommentInput, CreateRepostInput, Page, PollVotersQuery, PostDTO, UpdateCommunityPostInput } from "@commune/shared";
+import type { CommentReactionDTO, CreatedCommentDTO, CreateCommentInput, CreateRepostInput, Page, PollVotersQuery, PostDTO, UpdateCommunityPostInput } from "@commune/shared";
 import { changeContent } from "../services/moderationService.js";
 import { visibleContent } from "../models/moderationFields.js";
 import { Comment } from "../models/Comment.js";
@@ -24,6 +24,7 @@ import { locked } from "../services/writeLocks.js";
 import { groupUserScope, interactionMap, permitPost, postDenial, postScope, requireCommunityInteraction } from "../services/interactionAccess.js";
 import { loadPostMusic, validateMusicTrackIds } from "../services/postMusic.js";
 import { dimensionsFor, loadImageDimensions } from "../services/imageDimensions.js";
+import { resolveCommentMentions } from "../services/commentMentions.js";
 import { AUTHOR_FIELDS, COMMUNITY_FIELDS, loadPost, loadReadablePostAuthor, readablePostFilter } from "../services/postAccess.js";
 import { presentReposts, reactionSource, repostCounts, validateRepostSource } from "../services/repostService.js";
 import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
@@ -452,7 +453,9 @@ export async function listComments(req: Request, res: Response) {
   ]) : [[], []];
   const likesById = new Map(likes.map((like) => [String(like._id), like]));
   const repliesById = new Map(replies.map((reply) => [String(reply._id), reply.count]));
-  const [music, dimensions] = await Promise.all([loadPostMusic(comments), loadImageDimensions(comments)]);
+  const [music, dimensions] = await Promise.all([
+    loadPostMusic(comments), loadImageDimensions(comments), resolveCommentMentions(comments),
+  ]);
   comments.sort((a, b) => String(a._id).localeCompare(String(b._id)));
   res.json(comments.map((comment) => {
     const key = String(comment._id);
@@ -480,7 +483,8 @@ export async function addComment(req: Request, res: Response) {
       if (user && mention === (user.displayName || user.username)) recipient = { name: mention, username: user.username };
     }
     const created = await Comment.create({ post: id, author: req.userId, content, imageUrls, musicTrackIds, parent: parentId, mention: recipient });
-    await Post.updateOne({ _id: id }, { $inc: { commentCount: 1 } });
+    const updated = await Post.findOneAndUpdate({ _id: id }, { $inc: { commentCount: 1 } }, { new: true })
+      .select("commentCount").lean();
     const actor = req.userId!;
     const events = [];
     if (parent) events.push(notify({ user: parent.author, actor, type: "comment", post: id, comment: created._id }));
@@ -491,8 +495,8 @@ export async function addComment(req: Request, res: Response) {
       .populate("author", AUTHOR_FIELDS)
       .lean()) as unknown as PopulatedComment;
     const [music, dimensions] = await Promise.all([loadPostMusic([comment]), loadImageDimensions([comment])]);
-    res.status(201).json({ ...toCommentDTO(comment), imageDimensions: dimensionsFor(comment, dimensions),
-      musicAttachments: music.get(String(comment._id)) ?? [] });
+    res.status(201).json({ ...toCommentDTO(comment), postCommentCount: updated?.commentCount, imageDimensions: dimensionsFor(comment, dimensions),
+      musicAttachments: music.get(String(comment._id)) ?? [] } satisfies CreatedCommentDTO);
   });
 }
 

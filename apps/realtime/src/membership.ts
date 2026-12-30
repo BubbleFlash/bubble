@@ -51,6 +51,20 @@ export class Membership {
     }
   }
 
+  async profilePlayback(ownerId: string, viewerId: string, trackId: string) {
+    try {
+      const response = await this.fetchImpl(this.apiUrl + "/api/internal/profile-playback", {
+        method: "POST",
+        headers: { Authorization: "Bearer " + this.secret, "Content-Type": "application/json" },
+        body: JSON.stringify({ ownerId, viewerId, trackId }),
+        signal: AbortSignal.timeout(4000),
+      });
+      return response.ok ? await response.json() : null;
+    } catch {
+      return null;
+    }
+  }
+
   invalidate() { this.cache.clear(); }
 
   async canInteract(conversationId: string, userId: string) {
