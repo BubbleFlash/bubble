@@ -21,7 +21,10 @@ import { useGrowingTextarea } from "../hooks/useGrowingTextarea";
 
 export default function Composer({ communitySlug }: { communitySlug?: string }) {
   const notices = useOwnModerationNotices();
-  if (notices.isLoading || notices.data?.publishing) return null;
+  if (notices.data?.publishing) return null;
+  if (notices.isLoading) return <div className="card sk-composer" aria-hidden="true">
+    <span className="sk" /><span className="sk sk-pill" />
+  </div>;
   return <PostComposer communitySlug={communitySlug} />;
 }
 

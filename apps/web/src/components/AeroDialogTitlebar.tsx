@@ -14,7 +14,11 @@ export default function AeroDialogTitlebar({ title, titleId, closeLabel, closeDi
       <span className="aero-window-controls aero-dialog-frame__controls">
         {help && (
           <span className="aero-window-control aero-dialog-frame__help">
-            <button type="button" onClick={help.onClick} aria-haspopup="dialog" aria-label={help.label} title={help.label}>?</button>
+            <button type="button" onClick={event => {
+              // WebKit does not focus a clicked button before opening the dialog.
+              event.currentTarget.focus({ preventScroll: true });
+              help.onClick();
+            }} aria-haspopup="dialog" aria-label={help.label} title={help.label}>?</button>
           </span>
         )}
         <span className="aero-window-control aero-window-close">

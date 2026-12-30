@@ -151,7 +151,7 @@ export function ProfileSkeleton() {
     <Busy label="Загрузка профиля">
       <div className="card sk-profile" aria-hidden="true">
         <div className="sk-row">
-          <Sk className="sk-avatar" w={84} h={84} />
+          <Sk className="sk-profile-avatar" />
           <div className="sk-stack" style={{ flex: 1 }}>
             <Sk className="sk-line tall" w="45%" />
             <Sk className="sk-line" w="30%" />
@@ -163,8 +163,11 @@ export function ProfileSkeleton() {
           <Sk className="sk-pill" w={90} />
         </div>
       </div>
+      <div className="profile-panels sk-profile-panels" aria-hidden="true">
+        <Sk h={200} />
+        <Sk className="profile-friends-preview" />
+      </div>
       <PostSkeleton index={0} />
-      <PostSkeleton index={2} />
     </Busy>
   );
 }

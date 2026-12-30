@@ -13,7 +13,7 @@ export default function EmojiPickerLoading({ id, onClose }: { id: string; onClos
     <div className="chat-emoji__results" aria-hidden="true">
       <Sk className="chat-emoji__loading-heading" w={124} h={12} />
       <div className="chat-emoji__grid">
-        {Array.from({ length: 120 }, (_, index) => <span key={index} className="chat-emoji__loading-cell"><Sk w={20} h={20} circle /></span>)}
+        {Array.from({ length: 120 }, (_, index) => <span key={index} className="chat-emoji__loading-cell"><Sk w={24} h={24} circle /></span>)}
       </div>
     </div>
   </section>;

@@ -445,7 +445,7 @@ function AppearanceSettings({ user, onWallpaperPreview, onOpacityPreview }: { us
                 {favorites.items.map((item) => (
                   <WallpaperTile
                     key={item.id}
-                    src={assetUrl(item.imageUrl)}
+                    src={item.imageUrl}
                     label={item.name}
                     author={item.author}
                     selected={!file && item.imageUrl === appearance.backgroundUrl}

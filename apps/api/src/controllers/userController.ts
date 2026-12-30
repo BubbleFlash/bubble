@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import mongoose from "mongoose";
-import { fontUploadUrlSchema, usernameSchema, type BadgeSettings, type UpdateAppearanceInput } from "@commune/shared";
+import { normalizeProfileFields, fontUploadUrlSchema, usernameSchema, type BadgeSettings, type UpdateAppearanceInput } from "@commune/shared";
 import { UserBlock } from "../models/InteractionBlock.js";
 import { blockId, pairBlocks, pairScope, personalDenial, requirePair } from "../services/interactionAccess.js";
 import { locked } from "../services/writeLocks.js";
@@ -17,14 +17,14 @@ import { deleteFrameImage, saveFrameImage } from "../services/avatarFrame.js";
 import { badRequest, conflict, forbidden, notFound } from "../utils/errors.js";
 import { toProfileDTO, toAccountUser } from "../utils/serializers.js";
 import { sendPostPage } from "./postController.js";
-import { listProfileMusic } from "../services/musicService.js";
+import { canViewMusic, listProfileMusic } from "../services/musicService.js";
 
 /** Usernames are case-insensitive, so lookups use the same collation as the unique index. */
-export async function findByUsername(raw: string | undefined, includeBadges = false) {
+export async function findByUsername(raw: string | undefined, includeProfile = false) {
   const parsed = usernameSchema.safeParse(raw);
   if (!parsed.success) throw notFound("User not found");
   const query = User.findOne({ username: parsed.data }).collation({ locale: "en", strength: 2 });
-  if (includeBadges) query.select("+badges +hiddenBadgeIds");
+  if (includeProfile) query.select("+badges +hiddenBadgeIds +details +profileStatus");
   const user = await query.lean();
   if (!user || user.deletionExpiresAt || user.anonymizedAt) throw notFound("User not found");
   return user;
@@ -54,12 +54,28 @@ async function buildProfile(user: Awaited<ReturnType<typeof findByUsername>>, vi
   const owner = String(user._id) === viewerId;
   const hidden = new Set(user.hiddenBadgeIds);
   const badges = user.badges?.filter(b => owner || !hidden.has(b.id));
-  return { badges, hiddenBadgeIds: owner ? user.hiddenBadgeIds : undefined, ...toProfileDTO(
-    user,
-    { followerCount, followingCount },
-    Boolean(follows),
-    Boolean(followedBy),
-  ), online: !accountRestriction(user) && online.has(user._id.toString()),
+  const status = user.profileStatus;
+  const expired = status?.expiresAt && status.expiresAt.getTime() <= Date.now();
+  if (expired) {
+    // Remove expired text on read, without touching a replacement saved during the lookup.
+    await User.updateOne({ _id: user._id, "profileStatus.expiresAt": status.expiresAt },
+      { $unset: { profileStatus: 1 } }, { timestamps: false });
+  }
+  const birthday = user.details?.birthday;
+  return {
+    details: user.details && {
+      fields: normalizeProfileFields(user.details.fields ?? {}), links: user.details.links ?? [], extra: user.details.extra,
+      birthday: birthday?.date ? {
+        date: owner || birthday.showYear ? birthday.date : birthday.date.slice(5),
+        showYear: !!birthday.showYear,
+      } : undefined,
+    },
+    status: status && !expired
+      ? { text: status.text, expiresAt: status.expiresAt?.toISOString() ?? null } : undefined,
+    badges,
+    hiddenBadgeIds: owner ? user.hiddenBadgeIds : undefined,
+    ...toProfileDTO(user, { followerCount, followingCount }, Boolean(follows), Boolean(followedBy), owner),
+    online: !accountRestriction(user) && online.has(user._id.toString()),
     ...(blocks.length ? { interactionDenied: personalDenial, blockedByMe: blocks.some(block => String(block.blocker) === viewerId) } : {}) };
 }
 
@@ -71,32 +87,28 @@ export async function me(req: Request, res: Response) {
 
 export async function getMusicSettings(req: Request, res: Response) {
   res.set("Cache-Control", "private, no-store");
-  const user = await User.findById(req.userId).select("musicLibraryVisibility").lean();
+  const user = await User.findById(req.userId).select("musicLibraryVisibility showNowPlaying").lean();
   if (!user) throw notFound("User not found");
-  res.json({ visibility: user.musicLibraryVisibility ?? "everyone" });
+  res.json({ visibility: user.musicLibraryVisibility ?? "everyone", showNowPlaying: user.showNowPlaying ?? true });
 }
 
 export async function updateMusicSettings(req: Request, res: Response) {
   res.set("Cache-Control", "private, no-store");
-  const user = await User.findByIdAndUpdate(req.userId, { musicLibraryVisibility: req.body.visibility }, { new: true, runValidators: true }).lean();
+  const changes = {
+    ...(req.body.visibility !== undefined && { musicLibraryVisibility: req.body.visibility }),
+    ...(req.body.showNowPlaying !== undefined && { showNowPlaying: req.body.showNowPlaying }),
+  };
+  const user = await User.findByIdAndUpdate(req.userId, changes, { new: true, runValidators: true }).lean();
   if (!user) throw notFound("User not found");
-  res.json({ visibility: user.musicLibraryVisibility });
+  void emitToUsers([req.userId!], "music:privacy");
+  res.json({ visibility: user.musicLibraryVisibility ?? "everyone", showNowPlaying: user.showNowPlaying ?? true });
 }
 
 export async function userMusic(req: Request, res: Response) {
   res.set("Cache-Control", "private, no-store");
   const owner = await findByUsername(req.params.username);
   const viewerId = req.userId!;
-  const visibility = owner.musicLibraryVisibility ?? "everyone";
-  let canView = owner._id.toString() === viewerId || visibility === "everyone";
-  if (!canView && visibility === "friends") {
-    const [outgoing, incoming] = await Promise.all([
-      Follow.exists({ follower: viewerId, following: owner._id }),
-      Follow.exists({ follower: owner._id, following: viewerId }),
-    ]);
-    canView = Boolean(outgoing && incoming);
-  }
-  if (!canView) {
+  if (!await canViewMusic(owner, viewerId)) {
     res.json({ status: "hidden" });
     return;
   }
@@ -106,12 +118,21 @@ export async function userMusic(req: Request, res: Response) {
 /** Updates the supplied profile fields. A null avatarUrl removes the avatar. */
 export async function updateMe(req: Request, res: Response) {
   const settings: BadgeSettings | undefined = req.body.badgeSettings;
-  const existing = await User.findById(req.userId).select(settings ? "avatarUrl badges" : "avatarUrl").lean();
+  const existing = await User.findById(req.userId).select(settings ? "avatarUrl bannerUrl badges" : "avatarUrl bannerUrl").lean();
   if (!existing) throw notFound("User not found");
 
   const update: Record<string, unknown> = {};
   if (req.body.displayName !== undefined) update.displayName = req.body.displayName;
   if (req.body.bio !== undefined) update.bio = req.body.bio;
+  if (req.body.bannerUrl !== undefined) update.bannerUrl = req.body.bannerUrl;
+  if (req.body.details !== undefined) update.details = req.body.details;
+  if (req.body.status !== undefined) {
+    const status = req.body.status;
+    update.profileStatus = status && {
+      text: status.text,
+      expiresAt: status.minutes === null ? null : new Date(Date.now() + status.minutes * 60_000),
+    };
+  }
   if (req.body.avatarUrl !== undefined) update.avatarUrl = req.body.avatarUrl;
 
   const options = { new: true, runValidators: true };
@@ -133,6 +154,9 @@ export async function updateMe(req: Request, res: Response) {
   // Remove the old photo from disk once nothing references it.
   if (existing.avatarUrl && existing.avatarUrl !== user.avatarUrl) {
     await deleteUploadIfUnused(existing.avatarUrl);
+  }
+  if (existing.bannerUrl && existing.bannerUrl !== user.bannerUrl) {
+    await deleteUploadIfUnused(existing.bannerUrl);
   }
   res.json(toAccountUser(user));
 }
@@ -194,6 +218,7 @@ export async function updateAppearance(req: Request, res: Response) {
 
 export async function getProfile(req: Request, res: Response) {
   const user = await findByUsername(req.params.username, true);
+  res.set("Cache-Control", "private, no-store");
   res.json(await buildProfile(user, req.userId!));
 }
 
@@ -236,6 +261,7 @@ export async function toggleFollow(req: Request, res: Response) {
         if ((err as { code?: number }).code !== 11000) throw err;
       }
     }
+    void emitToUsers([user._id, req.userId!], "music:privacy");
     res.json(await buildProfile(user, req.userId!));
   });
 }
@@ -249,6 +275,7 @@ export async function follow(req: Request, res: Response) {
     try {
       await Follow.create({ follower: req.userId, following: user._id });
       await notifyNewFollow(user._id, req.userId!);
+      void emitToUsers([user._id, req.userId!], "music:privacy");
     } catch (err) {
       if ((err as { code?: number }).code !== 11000) throw err;
     }
@@ -259,6 +286,7 @@ export async function follow(req: Request, res: Response) {
 export async function unfollow(req: Request, res: Response) {
   const user = await findByUsername(req.params.username, true);
   await Follow.findOneAndDelete({ follower: req.userId, following: user._id });
+  void emitToUsers([user._id, req.userId!], "music:privacy");
   res.json(await buildProfile(user, req.userId!));
 }
 

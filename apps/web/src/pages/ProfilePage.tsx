@@ -1,23 +1,25 @@
 import { useMutation } from "@tanstack/react-query";
 import { ReportFields } from "../components/ReportForm";
 import BadgeIcon from "../components/BadgeIcon";
-import type { BadgeSettings, CreateReportInput } from "@commune/shared";
-import { BadgeEditor, ProfileBadges } from "../components/ProfileBadges";
-import { DISPLAY_NAME_MAX_LENGTH, displayNameOf } from "@commune/shared";
-import { useEffect, useRef, useState } from "react";
+import "../styles/profile.css";
+import AssetImage from "../components/AssetImage";
+import ProfileEditor from "../components/ProfileEditor";
+import { ProfileAbout } from "../components/ProfileDetails";
+import ProfileStatus from "../components/ProfileStatus";
+import { ProfileBadges } from "../components/ProfileBadges";
+import { BANNER_ASPECT, displayNameOf, type CreateReportInput } from "@commune/shared";
+import { useEffect, useState, type CSSProperties } from "react";
 import { ProfileSkeleton } from "../components/Skeleton";
-import type { ChangeEvent, FormEvent } from "react";
 import { useParams } from "react-router-dom";
 import Composer from "../components/Composer";
+import { EditableProfileImage, ViewableAvatar } from "../components/ProfileImageCropper";
 import Avatar from "../components/Avatar";
 import ProfileAction from "../components/ProfileAction";
 import PlusBadge from "../components/PlusBadge";
 import PostList from "../components/PostList";
 import ProfileMusic from "../components/ProfileMusic";
-import { useProfile, useToggleFollow, useUpdateProfile, useUserPosts } from "../hooks/useSocial";
+import { useProfile, useToggleFollow, useUserPosts } from "../hooks/useSocial";
 import { useBanUser, useUnbanUser } from "../hooks/useModeration";
-import { useUploadImage } from "../hooks/useUpload";
-import { validateImage } from "../lib/images";
 import { useAuth } from "../store/auth";
 import ProfileFriends from "../components/ProfileFriends";
 import { usePersonalBlock } from "../hooks/useInteraction";
@@ -41,20 +43,9 @@ export default function ProfilePage() {
   const posts = useUserPosts(username);
   const follow = useToggleFollow(username);
   const personal = usePersonalBlock(username);
-  const update = useUpdateProfile();
-  const upload = useUploadImage("avatar");
   const ban = useBanUser(username);
   const unban = useUnbanUser(username);
   const [editing, setEditing] = useState(false);
-  const [displayName, setDisplayName] = useState("");
-  const [badgeSettings, setBadgeSettings] = useState<BadgeSettings>();
-  const [bio, setBio] = useState("");
-  const [photoError, setPhotoError] = useState<string | null>(null);
-  const nameRef = useRef<HTMLInputElement>(null);
-  useEffect(() => { if (editing) nameRef.current?.focus(); }, [editing]);
-  const fileRef = useRef<HTMLInputElement>(null);
-
-  useEffect(() => setEditing(false), [username, me?.id]);
   const nickname = profile.data && displayNameOf(profile.data);
   useEffect(() => {
     document.title = `${nickname ?? "Профиль"} · Bubble`;
@@ -65,6 +56,9 @@ export default function ProfilePage() {
 
   const p = profile.data;
   const isMe = me?.id === p.id;
+  const avatar = <Avatar username={p.username} displayName={p.displayName} url={p.avatarUrl} frame={p.avatarFrame}
+    size={144} loading="eager" sizes="(max-width: 650px) 88px, 144px" trackOnline online={p.online} />;
+  const status = <ProfileStatus value={p.status} owner={isMe} />;
   const hiddenBadges = new Set(p.hiddenBadgeIds);
   const friendship: { icon: "person_remove" | "close" | "how_to_reg" | "person_add"; label: string } = p.followedByMe
     ? p.followsMe
@@ -73,7 +67,6 @@ export default function ProfilePage() {
     : p.followsMe
       ? { icon: "how_to_reg", label: "Добавить в ответ" }
       : { icon: "person_add", label: "Добавить в друзья" };
-  const photoBusy = upload.isPending || update.isPending;
   const isAdmin = me?.role === "admin";
   const isStaff = isAdmin || me?.role === "moderator";
   const personalBlockLabel = p.blockedByMe
@@ -87,61 +80,31 @@ export default function ProfilePage() {
     ban.mutate(removePosts);
   };
 
-  const startEditing = () => {
-    update.reset();
-    setBadgeSettings(p.badges?.length ? { hidden: p.hiddenBadgeIds ?? [], nickname: p.nicknameBadge?.id ?? null } : undefined);
-    setDisplayName(displayNameOf(p));
-    setBio(p.bio);
-    setEditing(true);
-  };
-
-  const save = (e: FormEvent) => {
-    e.preventDefault();
-    update.mutate({ bio, displayName, badgeSettings }, { onSuccess: () => setEditing(false) });
-  };
-
-  const pickPhoto = (e: ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
-    const problem = validateImage(file);
-    if (problem) {
-      setPhotoError(problem);
-      return;
-    }
-    setPhotoError(null);
-    upload.mutate(file, {
-      onSuccess: ({ url }) =>
-        update.mutate({ avatarUrl: url }, { onError: (err) => setPhotoError(err.message) }),
-      onError: (err) => setPhotoError(err.message),
-    });
-  };
-
   return (
     <>
       <section className="card profile user-profile">
-        {!isMe && <FeedMuteButton kind="users" name={p.username} />}
-        <div className="profile-top">
+        <div className="profile-top" style={{ "--banner-aspect": BANNER_ASPECT } as CSSProperties}>
+          {isMe && p.bannerUrl && <EditableProfileImage banner />}
+          {p.bannerUrl && <AssetImage className="profile-banner" src={p.bannerUrl} preview="post" sizes="(max-width: 650px) 100vw, 680px" alt="" />}
           <div className="profile-id">
-            <Avatar username={p.username} displayName={p.displayName} url={p.avatarUrl} frame={p.avatarFrame} size={72} trackOnline online={p.online} />
-            <div>
+            {isMe ? <EditableProfileImage>{avatar}</EditableProfileImage> :
+              <ViewableAvatar src={p.avatarUrl} alt={`Фото профиля ${displayNameOf(p)}`}>{avatar}</ViewableAvatar>}
+            {p.bannerUrl && status}
+            <div className="profile-identity">
               <div className="profile-name-row">
-                {isMe && editing ? (
-                  <input ref={nameRef} aria-label="Отображаемый ник" form="profile-edit" value={displayName}
-                    maxLength={DISPLAY_NAME_MAX_LENGTH} required
-                    onChange={(event) => setDisplayName(event.target.value)} />
-                ) : <h1 className="profile-name"><span>{displayNameOf(p)}</span><BadgeIcon badge={p.nicknameBadge} /></h1>}
+                <h1 className="profile-name"><span>{displayNameOf(p)}</span><BadgeIcon badge={p.nicknameBadge} /></h1>
                 <PlusBadge plus={p.plus} />
               </div>
               <span className="profile-username muted">@{p.username}</span>
-              <p className="muted">Дата регистрации: {new Date(p.createdAt).toLocaleDateString("ru-RU")}</p>
+              {!p.bannerUrl && status}
             </div>
-            {!editing && p.badges?.length ? <ProfileBadges badges={p.badges.filter(b => !hiddenBadges.has(b.id))} /> : null}
+            {p.badges?.length ? <ProfileBadges badges={p.badges.filter(b => !hiddenBadges.has(b.id))} /> : null}
           </div>
           {isMe ? (
-            !editing && (
-              <ProfileAction icon="edit" label="Редактировать профиль" onClick={startEditing} />
-            )
+            <div className="row">
+              {!p.bannerUrl && <EditableProfileImage banner empty />}
+              <ProfileAction icon="edit" label="Редактировать профиль" onClick={() => setEditing(true)} />
+            </div>
           ) : (
             <div className="row">
               {p.interactionDenied ? <ProfileAction icon="mail" label="Сообщение" onClick={() => showInteractionDenial(p.interactionDenied!)} /> : <ProfileAction icon="mail" label="Сообщение" to={`/messages?to=${encodeURIComponent(p.username)}`} />}
@@ -159,57 +122,10 @@ export default function ProfilePage() {
             </div>
           )}
         </div>
-
+        <ProfileAbout bio={p.bio} details={p.details} createdAt={p.createdAt} />
 
         {!isMe && p.avatarFrame?.imageId && <ReportFrame key={p.avatarFrame.imageId} imageId={p.avatarFrame.imageId} />}
-        {isMe && editing && (
-          <div className="row">
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/png,image/jpeg,image/gif,image/webp"
-              hidden
-              onChange={pickPhoto}
-            />
-            <ProfileAction icon="photo_camera" label="Изменить фото"
-              onClick={() => fileRef.current?.click()} disabled={photoBusy} />
-            {p.avatarUrl && (
-              <ProfileAction icon="delete" label="Удалить фото" className="btn btn-ghost"
-                onClick={() => update.mutate({ avatarUrl: null })} disabled={photoBusy} />
-            )}
-            {photoBusy && <span role="status">{upload.progress !== null
-              ? `Загрузка ${upload.progress}%` : "Сохранение…"}</span>}
-          </div>
-        )}
-        {photoError && <p className="error">{photoError}</p>}
-
-        {isMe && editing ? (
-          <form id="profile-edit" onSubmit={save} className="profile-edit">
-            {p.badges?.length && badgeSettings ? <BadgeEditor badges={p.badges} value={badgeSettings} onChange={setBadgeSettings} /> : null}
-            <textarea
-              value={bio}
-              onChange={(e) => setBio(e.target.value)}
-              maxLength={160}
-              rows={3}
-              placeholder="Расскажите о себе"
-            />
-            <div className="composer-footer">
-              <span className="muted">{bio.length}/160</span>
-              <span className="row">
-                <ProfileAction icon="close" label="Закрыть редактирование" className="btn btn-ghost"
-                  onClick={() => setEditing(false)} />
-                <ProfileAction icon="check" label="Сохранить профиль" className="btn" type="submit"
-                  disabled={photoBusy || !displayName.trim()} />
-              </span>
-            </div>
-            {update.isError && <p className="error">{update.error.message}</p>}
-          </form>
-        ) : (
-          <p className="profile-bio">
-            {p.bio || (isMe ? "Добавьте описание, чтобы другие узнали о вас." : "")}
-          </p>
-        )}
-
+        {!isMe && <FeedMuteButton kind="users" name={p.username} />}
         {p.interactionDenied && <p className="muted">Личное взаимодействие ограничено.</p>}
         {personal.isError && <p className="error">{personal.error.message}</p>}
         {follow.isError && <p className="error">{follow.error.message}</p>}
@@ -229,11 +145,12 @@ export default function ProfilePage() {
         {(ban.isError || unban.isError) && (
           <p className="error">{(ban.error ?? unban.error)?.message}</p>
         )}
-
-        <ProfileFriends key={`${me?.id ?? "guest"}:${username.toLowerCase()}`} username={username} isMe={isMe} />
       </section>
-
-      {me && <ProfileMusic key={`${me.id}:${p.id}`} username={p.username} viewerId={me.id} isMe={isMe} />}
+      {isMe && editing && <ProfileEditor profile={p} onClose={() => setEditing(false)} />}
+      {me && <div className="profile-panels">
+        <ProfileMusic username={p.username} ownerId={p.id} viewerId={me.id} isMe={isMe} />
+        <ProfileFriends username={p.username} isMe={isMe} />
+      </div>}
       {isMe && !p.banned && <Composer />}
       <PostList inlineComments query={posts} emptyMessage="Записей пока нет." pinTarget={`/users/${encodeURIComponent(username)}`} />
     </>

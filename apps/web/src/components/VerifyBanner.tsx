@@ -8,6 +8,7 @@ export default function VerifyBanner() {
   const [state, setState] = useState<"idle" | "sending" | "sent" | "error">("idle");
 
   if (!user || user.emailVerified) return null;
+  if (import.meta.env.DEV && import.meta.env.VITE_HIDE_VERIFY_BANNER_FOR === user.username) return null;
 
   const resend = async () => {
     setState("sending");

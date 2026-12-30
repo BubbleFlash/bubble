@@ -3,7 +3,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import { WALLPAPER_NAME_MAX_LENGTH, type WallpaperDTO, type WallpaperView } from "@commune/shared";
 import { useWallpaperReaction, useWallpaperRemoval, useWallpapers } from "../hooks/useWallpapers";
 import WallpaperUploadDialog from "./WallpaperUploadDialog";
-import { assetUrl } from "../lib/api";
 import WallpaperTileActions from "./WallpaperTileActions";
 import AeroTitlebar from "./AeroTitlebar";
 import WallpaperPagination from "./WallpaperPagination";
@@ -172,7 +171,7 @@ export default function WallpaperWorkshop({
                   {items.map((item) => (
                     <WallpaperTile
                       key={item.id}
-                      src={assetUrl(item.imageUrl)}
+                      src={item.imageUrl}
                       label={item.name}
                       author={item.author}
                       selected={item.imageUrl === selected}

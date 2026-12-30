@@ -3,6 +3,9 @@ import type { Request, Response } from "express";
 import mongoose from "mongoose";
 import { env } from "../config/env.js";
 import { personalBlock } from "../services/interactionAccess.js";
+import { User } from "../models/User.js";
+import { MusicTrack } from "../models/MusicTrack.js";
+import { canViewMusic } from "../services/musicService.js";
 import { Conversation } from "../models/Conversation.js";
 import { checkSession } from "../middleware/auth.js";
 import { notFound } from "../utils/errors.js";
@@ -30,6 +33,21 @@ export async function verifySession(req: Request, res: Response) {
   if (!token) throw notFound("Not found");
   await checkSession(token);
   res.status(204).end();
+}
+
+export async function profilePlayback(req: Request, res: Response) {
+  if (!hasRealtimeSecret(req)) throw notFound("Not found");
+  res.set("Cache-Control", "private, no-store");
+  const { ownerId, viewerId, trackId } = req.body ?? {};
+  if (![ownerId, viewerId, trackId].every(id => typeof id === "string" && mongoose.isObjectIdOrHexString(id)))
+    throw notFound("Not found");
+  const owner = await User.findById(ownerId)
+    .select("musicLibraryVisibility showNowPlaying deletionExpiresAt anonymizedAt").lean();
+  if (!owner || owner.deletionExpiresAt || owner.anonymizedAt || owner.showNowPlaying === false ||
+      !await canViewMusic(owner, viewerId)) return res.json(null);
+  const track = await MusicTrack.findById(trackId).select("artist title duration size mimeType").lean();
+  res.json(track && { id: trackId, artist: track.artist, title: track.title, duration: track.duration ?? null,
+    size: track.size, mimeType: track.mimeType, addedByMe: false, addedAt: null });
 }
 
 export async function conversationParticipants(req: Request, res: Response) {

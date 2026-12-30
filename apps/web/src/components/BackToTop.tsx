@@ -47,9 +47,12 @@ export default function BackToTop({ route }: { route: string }) {
           top = rect.top - bounds.height - gap;
         }
       }
-      lift = baseTop - top;
-      control.style.setProperty("--back-to-top-lift", `${lift}px`);
-      control.toggleAttribute("data-obscured", top < (chrome?.getBoundingClientRect().bottom ?? 0) + gap);
+      const obscured = top < (chrome?.getBoundingClientRect().bottom ?? 0) + gap;
+      if (lift !== baseTop - top) {
+        lift = baseTop - top;
+        control.style.setProperty("--back-to-top-lift", `${lift}px`);
+      }
+      control.toggleAttribute("data-obscured", obscured);
     };
     const schedule = () => { if (!frame) frame = requestAnimationFrame(position); };
     const observer = new ResizeObserver(schedule);

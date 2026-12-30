@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { CommunityDTO, CommunityMemberDTO, CreateCommunityInput, Page, PostDTO } from "@commune/shared";
+import type { CommunityDTO, CommunityMemberDTO, CreateCommunityInput, UpdateCommunityInput, Page, PostDTO } from "@commune/shared";
 import type { QueryClient } from "@tanstack/react-query";
 import { api, withQuery } from "../lib/api";
 
@@ -81,6 +81,18 @@ export function useCreateCommunity() {
     mutationFn: (input: CreateCommunityInput) =>
       api<CommunityDTO>("/communities", { method: "POST", body: input }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["communities"] }),
+  });
+}
+
+export function useUpdateCommunity(slug: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: UpdateCommunityInput) =>
+      api<CommunityDTO>(`/communities/${encodeURIComponent(slug)}`, { method: "PATCH", body }),
+    onSuccess: updated => {
+      qc.setQueryData(["community", slug], updated);
+      void refreshCommunity(qc, slug);
+    },
   });
 }
 

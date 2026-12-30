@@ -1,4 +1,4 @@
-import { DISPLAY_NAME_MAX_LENGTH, MAX_FRAME_OFFSET, MAX_FRAME_SCALE, MIN_FRAME_SCALE, musicSettingsSchema, SITE_ROLES } from "@commune/shared";
+import { DISPLAY_NAME_MAX_LENGTH, MAX_FRAME_OFFSET, MAX_FRAME_SCALE, MIN_FRAME_SCALE, musicSettingsSchema, profileFields, SITE_ROLES } from "@commune/shared";
 import { moderationFields } from "./moderationFields.js";
 import { Schema, model } from "mongoose";
 import type { InferSchemaType } from "mongoose";
@@ -16,6 +16,18 @@ const userSchema = new Schema(
     passwordHash: { type: String, required: true, select: false },
     displayName: { type: String, trim: true, maxlength: DISPLAY_NAME_MAX_LENGTH },
     bio: { type: String, default: "", maxlength: 160 },
+    bannerUrl: { type: String, index: true, sparse: true },
+    details: {
+      type: new Schema({
+        birthday: { type: new Schema({ date: String, showYear: Boolean }, { _id: false }) },
+        extra: { type: [new Schema({ label: String, text: String, section: String }, { _id: false })], default: undefined },
+        fields: Object.fromEntries(Object.keys(profileFields).map(field => [field, { type: String, maxlength: 300 }])),
+        links: [new Schema({ service: String, label: String, url: String }, { _id: false })],
+      }, { _id: false, minimize: false }),
+      select: false,
+    },
+    profileStatus: { type: new Schema({ text: { type: String, required: true }, expiresAt: Date }, { _id: false }), select: false },
+    showNowPlaying: { type: Boolean, default: true },
     badges: { type: [badgeSchema], default: undefined, select: false },
     hiddenBadgeIds: { type: [String], default: undefined, select: false },
     nicknameBadge: { type: badgeSchema, default: undefined },

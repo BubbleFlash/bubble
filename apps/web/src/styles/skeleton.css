@@ -89,6 +89,19 @@
     gap: 10px;
 }
 
+/* Reserve the editor while publishing permissions load, including the
+   extra row for the publish button on narrow phones. */
+.sk-composer {
+    display: grid;
+    grid-template-rows: 1fr auto;
+    gap: 12px;
+    height: 154px;
+    padding: 12px;
+}
+@media (max-width: 470px) {
+    .sk-composer { height: 202px; }
+}
+
 .sk-profile {
     display: grid;
     gap: 14px;

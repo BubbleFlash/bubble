@@ -267,6 +267,23 @@ describe("community management permissions", () => {
     expect(update).not.toHaveBeenCalled();
   });
 
+  it("restricts banner changes to appearance editors and preserves the group avatar", async () => {
+    const avatarUrl = "/uploads/" + "a".repeat(32) + ".webp";
+    const bannerUrl = "/uploads/" + "b".repeat(32) + ".gif";
+    const c = community({ avatarUrl, accessVersion: 4 });
+    vi.spyOn(Community, "findOne").mockReturnValue({ lean: () => Promise.resolve(c) } as never);
+    vi.spyOn(Membership, "findOne").mockReturnValue(chain({ _id: member }) as never);
+    const update = vi.spyOn(Community, "findOneAndUpdate").mockReturnValue({ lean: () => Promise.resolve(c) } as never);
+    expect((await request(app).patch(base).set(auth).send({ bannerUrl })).status).toBe(403);
+    expect((await request(app).patch(base).set(owner).send({ bannerUrl: "https://example.org/image" })).status).toBe(400);
+    expect(update).not.toHaveBeenCalled();
+    const res = await request(app).patch(base).set(owner).send({ bannerUrl });
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ avatarUrl, bannerUrl });
+    expect(update).toHaveBeenCalledWith({ _id: c._id, creator: OWNER, accessVersion: 4 },
+      { $set: { bannerUrl } }, { runValidators: true });
+  });
+
   it("does not allow the appearance endpoint to change the owner or assign a role", async () => {
     const res = await request(app).patch(base).set(owner).send({ creator: String(target), myRole: "owner" });
     expect(res.status).toBe(400);

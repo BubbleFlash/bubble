@@ -2,6 +2,7 @@
 
 interface ImportMetaEnv {
   readonly VITE_API_URL?: string;
+  readonly VITE_HIDE_VERIFY_BANNER_FOR?: string;
   /** Address of the realtime (Socket.IO) service. Leave unset to use polling only. */
   readonly VITE_REALTIME_URL?: string;
   readonly VITE_GOOGLE_CLIENT_ID?: string;

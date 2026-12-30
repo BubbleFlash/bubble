@@ -25,7 +25,7 @@ import {
   musicTrackIdSchema,
   musicRenameSchema,
   musicLibraryStatusSchema,
-  musicSettingsSchema,
+  updateMusicSettingsSchema,
   profileMusicQuerySchema,
   newsQuerySchema,
   sendMessageSchema,
@@ -174,6 +174,7 @@ router.put("/admin/site-team", ...adminOnly, asyncHandler(siteContent.updateTeam
 // and is the one for an uptime monitor. Neither reveals versions, paths or settings.
 router.get("/health", monitor.live);
 router.get("/health/ready", monitor.ready);
+router.post("/internal/profile-playback", asyncHandler(internal.profilePlayback));
 router.get("/internal/session", asyncHandler(internal.verifySession));
 router.post("/link-preview", requireAuth, linkPreviewLimiter, validate(linkPreviewSchema), asyncHandler(async (req, res) => {
   res.set("Cache-Control", "private, no-store");
@@ -339,7 +340,7 @@ router.get(
 // Users. "/users/me" must be declared before "/users/:username".
 router.get("/users/me", requireAuth, asyncHandler(users.me));
 router.get("/users/me/music-settings", privateMusicResponse, requireAuth, asyncHandler(users.getMusicSettings));
-router.patch("/users/me/music-settings", privateMusicResponse, requireAuth, validate(musicSettingsSchema), requireActive, asyncHandler(users.updateMusicSettings));
+router.patch("/users/me/music-settings", privateMusicResponse, requireAuth, validate(updateMusicSettingsSchema), requireActive, asyncHandler(users.updateMusicSettings));
 router.get("/users/:username/music", privateMusicResponse, requireAuth, validate(profileMusicQuerySchema, "query"), asyncHandler(users.userMusic));
 router.patch(
   "/users/me",
@@ -375,6 +376,7 @@ router.get(
   asyncHandler(relationships.list),
 );
 router.get("/users/:username", requireAuth, asyncHandler(users.getProfile));
+router.get("/users/:username/preview", requireAuth, asyncHandler(relationships.preview));
 router.get("/users/me/relationships/counts", requireAuth, asyncHandler(relationships.counts));
 router.get("/users/:username/friends/access", requireAuth, asyncHandler(relationships.access));
 router.put("/users/:username/posts/:id/pin", requireAuth, requireActive, asyncHandler(users.pinPost));
@@ -471,6 +473,7 @@ router.post(
   asyncHandler(communities.create),
 );
 router.get("/communities/:slug", requireAuth, asyncHandler(communities.get));
+router.get("/communities/:slug/preview", requireAuth, asyncHandler(communities.preview));
 router.put("/communities/:slug/posts/:id/pin", requireAuth, requireActive, asyncHandler(communities.pinPost));
 router.delete("/communities/:slug/posts/:id/pin", requireAuth, requireActive, asyncHandler(communities.pinPost));
 router.patch("/communities/:slug", requireAuth, requireActive, validate(updateCommunitySchema), asyncHandler(communities.update));

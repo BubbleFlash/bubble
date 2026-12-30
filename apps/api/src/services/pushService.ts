@@ -1,3 +1,4 @@
+import { textPreview } from "../utils/textPreview.js";
 import { accountRestriction } from "./restrictions.js";
 import webpush from "web-push";
 import type { NotificationType } from "@commune/shared";
@@ -69,8 +70,8 @@ export async function pushToUser(
     if (subs.length === 0) return;
 
     const body = JSON.stringify({
-      title: payload.title.slice(0, 80),
-      body: payload.body.slice(0, 140),
+      title: textPreview(payload.title, 80),
+      body: textPreview(payload.body, 140),
       url: payload.url,
       tag: payload.tag,
       ...(silent && { silent }),

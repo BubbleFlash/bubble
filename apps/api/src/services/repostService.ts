@@ -1,6 +1,7 @@
 import { Types } from "mongoose";
 import type { RepostPreviewDTO, RepostSource } from "@commune/shared";
 import { visibleContent } from "../models/moderationFields.js";
+import { resolveCommentMentions } from "./commentMentions.js";
 import { Comment } from "../models/Comment.js";
 import { Post } from "../models/Post.js";
 import { Message } from "../models/Message.js";
@@ -83,6 +84,7 @@ export async function presentReposts(
     loadImageDimensions([...originals, ...quotes]),
     presentPolls("post", originals, userId),
     interactionMap(userId, originals),
+    resolveCommentMentions(quotes),
   ]);
   const nestedById = new Map(nestedPosts.map((post, index) => [String(post._id), nested[index]]));
   const hidden = originals.filter((post) => post.hideAuthor && post.community);

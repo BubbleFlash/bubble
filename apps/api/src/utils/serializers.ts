@@ -146,6 +146,7 @@ export function toPublicUser(u: UserLike): PublicUser {
 }
 
 type UserWithAppearance = UserLike & {
+  bannerUrl?: string | null;
   appearance?: (Omit<Partial<SiteAppearance>, "windowOpacity"> & { windowOpacity?: number | null }) | null;
   shareProfileAppearance?: boolean | null;
   hideProfileFonts?: boolean | null;
@@ -154,6 +155,11 @@ type UserWithAppearance = UserLike & {
 
 function profileAppearanceVisibility(u: UserWithAppearance): FriendsVisibility {
   return u.profileAppearanceVisibility ?? (u.shareProfileAppearance === false ? "only_me" : "everyone");
+}
+
+export function canShareProfileAppearance(u: UserWithAppearance, friends: boolean) {
+  const visibility = profileAppearanceVisibility(u);
+  return !accountRestriction(u) && (visibility === "everyone" || (visibility === "friends" && friends));
 }
 
 export function toAccountUser(u: UserWithAppearance): AccountUser {
@@ -174,19 +180,19 @@ export function toProfileDTO(
   counts: { followerCount: number; followingCount: number },
   followedByMe: boolean,
   followsMe: boolean,
+  owner = false,
 ): ProfileDTO {
   const { backgroundUrl, primaryColor, accentColor, font } = u.appearance ?? {};
-  const visibility = profileAppearanceVisibility(u);
   const blocked = Boolean(accountRestriction(u));
-  const shareAppearance = !blocked &&
-    (visibility === "everyone" || (visibility === "friends" && followedByMe && followsMe));
+  const shareAppearance = canShareProfileAppearance(u, followedByMe && followsMe);
   const profileAppearance = shareAppearance &&
     (backgroundUrl || primaryColor || accentColor || font)
     ? { backgroundUrl, primaryColor, accentColor, font }
     : undefined;
   const publicUser = toPublicUser(u);
   if (!shareAppearance) delete publicUser.avatarFrame;
-  return { ...publicUser, ...counts, followedByMe, followsMe, banned: blocked, profileAppearance };
+  const bannerUrl = owner || shareAppearance ? u.bannerUrl : undefined;
+  return { ...publicUser, ...counts, followedByMe, followsMe, banned: blocked, profileAppearance, bannerUrl };
 }
 
 export function toPostDTO(p: PopulatedPost, likedByMe: boolean, musicAttachments: PostDTO["musicAttachments"] = [], online = false): PostDTO {
@@ -264,6 +270,7 @@ export interface CommunityLike extends CommunityAccess {
   name: string;
   description?: string | null;
   avatarUrl?: string | null;
+  bannerUrl?: string | null;
   memberCount: number;
   createdAt: Date;
 }
@@ -276,6 +283,7 @@ export function toCommunityDTO(c: CommunityLike, myRole: CommunityRole | null): 
     name: c.name,
     description: c.description ?? "",
     avatarUrl: c.avatarUrl ?? null,
+    bannerUrl: c.bannerUrl ?? null,
     memberCount: c.memberCount,
     joinedByMe: myRole !== null,
     myRole,

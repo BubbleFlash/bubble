@@ -6,17 +6,33 @@ API проверяет сигнатуру файла и принимает из�
 
 ## Preparing new images (#44)
 
-`apps/web/src/lib/images.ts` limits posts to 1600 px, avatars to a centred 512 px square, and wallpapers to 2560 px. Preferred transfer budgets are 450 KiB, 96 KiB and 700 KiB respectively. The encoder first tries WebP at quality .82, then .72 at the same resolution before reducing dimensions. The preferred budget is not a hard rejection limit; the final attempt can use the existing 2.5 MiB ceiling. Browsers without a WebP encoder use JPEG on white. WebP preserves transparent pixels. GIF bytes are preserved to retain animation.
+`apps/web/src/lib/images.ts` limits posts to 1600 px, avatars to a centred 512 px square, and wallpapers to 2560 px. Preferred transfer budgets are 450 KiB, 96 KiB and 700 KiB respectively. The encoder first tries WebP at quality .82, then .72 at the same resolution before reducing dimensions. The preferred budget is not a hard rejection limit; the final attempt can use the existing 2.5 MiB ceiling. Browsers without a WebP encoder use JPEG on white. WebP preserves transparent pixels. GIF and animated WebP files bypass canvas so that the browser does not flatten them into one frame.
 
-GIF files within the limit keep their original bytes. For other formats, the original can skip encoding if it needs no resizing or square crop and fits both the 96 KiB cap and its target budget. Existing stored files are not recompressed or migrated.
+GIF and animated WebP files within the 10 MiB limit keep their original bytes unless the owner explicitly crops them. The crop becomes the stored original and applies to all frames. For other formats, the original can skip encoding if it needs no resizing or square crop and fits both the 96 KiB cap and its target budget. Existing stored files are not recompressed or migrated.
 
 ## Responsive previews for new uploads (#234)
 
-The public upload endpoint accepts `?preview=post` or `?preview=avatar`. It keeps the uploaded original bytes and uses Sharp in the existing API to write smaller WebP objects into the same S3 bucket. Post variants are 640 and 1280 pixels wide. Avatar variants are 96 and 192 pixels wide. The API skips animation, upscaling, and previews larger than the uploaded original. It prepares up to two uploads concurrently and falls back to an original-only upload when capacity is unavailable or preview generation fails. The returned canonical path advertises the prepared variants and the original width. No database migration is required.
+The public upload endpoint accepts `?preview=post` or `?preview=avatar`. It keeps the uploaded original bytes and uses Sharp in the existing API to write smaller WebP objects into the same S3 bucket. Post variants are 640 and 1280 pixels wide. Avatar variants are 96 and 192 pixels wide. The synchronous encoder skips animation, upscaling, and previews larger than the uploaded original. It prepares up to two uploads concurrently and falls back to an original-only upload when capacity is unavailable or preview generation fails. The returned canonical path advertises the prepared variants and the original width. No database migration is required.
 
 The gallery and avatar select resources with `srcset` and `sizes`. The full-screen viewer uses the preserved original. A legacy path works as before. The preview URL adds `?w=<width>` to the canonical path. The API checks moderation using the canonical path before reading the variant. Preview responses use the proxy and its ETag policy. A missing preview falls back to the original. Normal deletion of an unreferenced upload deletes its previews.
 
 New post uploads with valid geometry include the oriented width and height in the canonical filename, using `-p<mask>-<width>-<height>`. Mask zero carries dimensions for an original with no variants, including GIF originals. A gallery reserves its space before requesting bytes. A single photo or carousel without known dimensions uses a 2:1 frame with the full image fitted inside. A carousel keeps the first photo's aspect ratio when changing slides. The full-screen viewer still opens the original. [Feed return verification](performance/FEED-RETURN.md)
+
+<a id="animated-gif-previews-302"></a>
+
+## GIF and animated WebP previews (#302)
+
+The browser and API share [the WebP header check](../packages/shared/src/index.ts). The animation bit in the VP8X chunk distinguishes animated WebP from still images using just 21 bytes. New animated WebP filenames end in `-anim.webp`, optionally preceded by post geometry such as `-p0-400-240`. The marker lets the browser opt into animated previews without probing every still WebP. Existing WebP URLs remain unchanged. The API must recognise the new suffix before clients start uploading these files.
+
+The existing multipart field `gifCrop` carries a crop for either animation format. [The cropper](../apps/api/src/services/imagePreviews.ts) keeps the source format and applies the same rectangle to every frame. WebP stores delays in milliseconds. The encoder preserves those timings during cropping and applies GIF-specific short-delay correction only to GIF previews.
+
+Profiles and communities share avatar sizes of 96, 192 and 320 px. Banners, gallery images and wallpaper tiles use 640 and 1280 px. The browser requests one size via `?w=` according to the displayed size and pixel density. The original animation remains the source for full-screen viewing. The existing private message route is separate.
+
+[The queue](../apps/api/src/services/animatedPreviewQueue.ts) starts after the original is stored. New uploads with a preview role schedule that role's sizes. On a missing size, including a legacy GIF URL without a manifest, the API serves the original immediately and uses the same response stream to prepare just the requested size. No separate migration, second download or change to the stored URL is needed. A queue is local to one API process. Interrupted jobs can be retried on a subsequent cache miss. The canonical moderation check and ETag handling cover preview reads too. Deletion covers all sizes and the encoder checks for deletion during processing.
+
+[The encoder](../apps/api/src/services/animatedPreview.ts) crops avatars to the centre square, retains the aspect ratio of other images and never enlarges them. It keeps transparency, loop count and cycle length. Adjacent short frames can be combined to reduce frame rate toward 25 fps. A two-frame animation stays animated. Above 20 million resized pixels, the encoder skips raw frame sampling. It discards static results and files at least as large as the original.
+
+Each process runs one active encode with at most four outstanding files and 20 MiB of input including partial captures. Originals smaller than 8 KiB, larger than 10 MiB, over 1000 frames or over 60 million decoded pixels bypass conversion. Encoding failures, overload and unsupported files leave the original available. A bounded cache remembers unsuccessful sizes for 15 minutes. Check the GIF and WebP cases in [uploads.test.ts](../apps/api/src/tests/uploads.test.ts) and `302 animated previews` in [candidate.spec.ts](../tools/site-checks/candidate.spec.ts).
 
 ## Заполнение размеров старых фото
 

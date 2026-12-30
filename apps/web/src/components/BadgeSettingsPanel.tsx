@@ -141,7 +141,7 @@ function CatalogList({ catalog, excluded, grant, remove, disabled }: {
         {remove && <button type="button" className="btn btn-outline" disabled={disabled} onClick={() => remove(badge)}>
           {badge.deleting ? "Повторить удаление" : "Удалить"}
         </button>}
-        {grant && <button type="button" className="btn" disabled={disabled} onClick={() => grant(badge)}>Выдать</button>}
+        {grant && <button type="button" className="btn btn-primary" disabled={disabled} onClick={() => grant(badge)}>Выдать</button>}
       </BadgeRow>)}
     </div>
     {catalog.hasNextPage && <button type="button" className="btn" disabled={catalog.isFetching}

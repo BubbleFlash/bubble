@@ -1,22 +1,19 @@
 import { useEffect, useRef, useState } from "react";
-import data from "@emoji-mart/data/sets/15/twitter.json";
-import type { EmojiMartData } from "@emoji-mart/data";
-import emojiSheet from "emoji-datasource-twitter/img/twitter/sheets-clean/20.png";
-import russianData from "emojibase-data/ru/data.json";
-import Icon, { type IconName } from "./Icon";
+import russianData from "emojibase-data/ru/compact.json";
+import shortcodes from "emojibase-data/en/shortcodes/joypixels.json";
+import { emojiOrder } from "../lib/emojiOrder";
 import EmojiPickerLoading from "./EmojiPickerLoading";
 
-// Twemoji artwork by Twitter, Inc. and contributors, CC BY 4.0.
-const categories: Record<string, { label: string; icon: IconName; search: string }> = {
-  people: { label: "Эмоции и люди", icon: "user", search: "лица эмоции люди жесты улыбка смех грусть" },
-  nature: { label: "Животные и природа", icon: "sparkle", search: "природа животные кот кошка собака цветок" },
-  foods: { label: "Еда и напитки", icon: "heart", search: "еда напитки яблоко пицца торт кофе чай" },
-  activity: { label: "Активности", icon: "star", search: "спорт праздник игра" },
-  places: { label: "Путешествия и места", icon: "image", search: "путешествия транспорт город" },
-  objects: { label: "Предметы", icon: "music", search: "предметы музыка телефон" },
-  symbols: { label: "Символы", icon: "plus", search: "символы сердце любовь пузыри" },
-  flags: { label: "Флаги", icon: "flag", search: "флаг страна" },
-};
+const categories = [
+  { id: "people", label: "Люди", icon: "😀" },
+  { id: "nature", label: "Природа", icon: "🐻" },
+  { id: "food", label: "Еда и напитки", icon: "🍔" },
+  { id: "activity", label: "Виды деятельности", icon: "⚽" },
+  { id: "travel", label: "Путешествия", icon: "🚗" },
+  { id: "objects", label: "Объекты", icon: "💡" },
+  { id: "symbols", label: "Символы", icon: "❤️" },
+  { id: "flags", label: "Флаги", icon: "🏁" },
+] as const;
 
 const russian: Record<string, string> = {
   grinning: "улыбка", joy: "смех слезы", heart_eyes: "влюбленность", wink: "подмигивание",
@@ -32,36 +29,28 @@ const russian: Record<string, string> = {
   fire: "огонь", tada: "праздник", bubbles: "пузыри пузырь",
 };
 
-const normalize = (value: string) => value.toLocaleLowerCase("ru").replaceAll("ё", "е");
-const russianByCode = new Map(russianData.map((emoji) => [
-  emoji.hexcode.toLowerCase().replaceAll("-fe0f", ""),
-  { label: emoji.label, search: [emoji.label, ...(emoji.tags ?? [])].join(" ") },
-]));
-const emojiData: EmojiMartData = data;
-const groups = emojiData.categories.flatMap((category) => {
-  const info = categories[category.id];
-  if (!info) return [];
-  const entries = category.emojis.flatMap((id) => {
-    const emoji = emojiData.emojis[id];
-    const value = emoji?.skins[0]?.native;
-    // Keycaps require the emoji font to override ordinary digits in the input.
-    if (!emoji || !value || value.includes("\u20e3")) return [];
-    const { x, y } = emoji.skins[0]!;
-    if (x === undefined || y === undefined) return [];
-    const position = `${x / (emojiData.sheet.cols - 1) * 100}% ${y / (emojiData.sheet.rows - 1) * 100}%`;
-    const translated = russianByCode.get(emoji.skins[0]!.unified.toLowerCase().replaceAll("-fe0f", ""));
-    return [{ value, position, label: translated?.label ?? emoji.name, search: normalize([value, emoji.name, ...emoji.keywords, russian[id] ?? "", translated?.search ?? ""].join(" ")) }];
-  });
-  return [{ id: category.id, ...info, entries }];
-});
-const emojiByValue = new Map(groups.flatMap((group) => group.entries.map((entry) => [entry.value, entry] as const)));
+const normalize = (value: string) => value.toLocaleLowerCase("ru").replaceAll("ё", "е").replaceAll("\ufe0f", "");
+const translations = new Map(russianData.map((item) => [normalize(item.unicode), item]));
+const groups = categories.map((group) => ({
+  ...group,
+  entries: emojiOrder[group.id].trim().split(/\s+/).map((value) => {
+    const item = translations.get(normalize(value));
+    const label = item?.label ?? value;
+    const codes = item && shortcodes[item.hexcode];
+    const names = Array.isArray(codes) ? codes : [codes ?? ""];
+    const terms = [value, label, ...(item?.tags ?? []), ...names, ...names.map((name) => russian[name])];
+    return { value, label, search: normalize(terms.join(" ")).replaceAll("_", " ") };
+  }),
+}));
+const emojiByValue = new Map(groups.flatMap((group) => group.entries.map((entry) => [normalize(entry.value), entry] as const)));
 
 function readUsage(key: string): Record<string, number> {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(key) ?? "{}");
     if (!value || typeof value !== "object") return {};
     return Object.fromEntries(Object.entries(value).filter(([emoji, count]) =>
-      emojiByValue.has(emoji) && Number.isSafeInteger(count) && count > 0));
+      emojiByValue.has(normalize(emoji)) && Number.isSafeInteger(count) && count > 0)
+      .map(([emoji, count]) => [normalize(emoji), count]));
   } catch {
     return {};
   }
@@ -74,29 +63,32 @@ export default function EmojiPicker({ id, userId, onSelect, onClose }: {
   onClose: () => void;
 }) {
   const key = `bubble.emoji-usage.${userId}`;
-  const [usage, setUsage] = useState(() => readUsage(key));
-  const [active, setActive] = useState(() => Object.keys(usage).length ? "frequent" : "people");
+  // Keep the same targets under the pointer until this picker is reopened.
+  const [frequent] = useState(() => {
+    const usage = readUsage(key);
+    return Object.keys(usage).sort((a, b) => usage[b]! - usage[a]!).slice(0, 24)
+      .map(value => emojiByValue.get(value)!);
+  });
+  const [active, setActive] = useState(frequent.length ? "frequent" : "people");
   const [query, setQuery] = useState("");
-  const [sheetState, setSheetState] = useState<"loading" | "ready" | "failed">("loading");
+  const [loading, setLoading] = useState(true);
   const search = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
   const sections = useRef(new Map<string, HTMLElement>());
 
   useEffect(() => {
-    const image = new Image();
-    image.onload = () => setSheetState("ready");
-    image.onerror = () => setSheetState("failed");
-    image.src = emojiSheet;
-    if (image.complete && image.naturalWidth) setSheetState("ready");
-    return () => { image.onload = null; image.onerror = null; };
+    let active = true;
+    const finish = () => { if (active) setLoading(false); };
+    // A slow or unavailable web font must not block selection or hide the text.
+    const timeout = window.setTimeout(finish, 3000);
+    void document.fonts.load('24px "Bubble Emoji"', "😀©️").then(finish, finish);
+    return () => { active = false; window.clearTimeout(timeout); };
   }, []);
   useEffect(() => {
-    if (sheetState !== "loading" && window.matchMedia("(pointer: fine)").matches) search.current?.focus({ preventScroll: true });
-  }, [sheetState]);
+    if (!loading && window.matchMedia("(pointer: fine)").matches) search.current?.focus({ preventScroll: true });
+  }, [loading]);
 
-  const terms = normalize(query.trim()).split(/\s+/).filter(Boolean);
-  const frequent = Object.keys(usage).sort((a, b) => usage[b]! - usage[a]!).slice(0, 24)
-    .flatMap((value) => { const entry = emojiByValue.get(value); return entry ? [entry] : []; });
+  const terms = normalize(query.trim()).split(/[\s_]+/).filter(Boolean);
   const visibleGroups = groups.map((group) => ({
     ...group,
     entries: terms.length ? group.entries.filter((entry) => terms.every((term) => entry.search.includes(term))) : group.entries,
@@ -104,9 +96,10 @@ export default function EmojiPicker({ id, userId, onSelect, onClose }: {
 
   const select = (emoji: string) => {
     if (!onSelect(emoji)) return;
-    const next = { ...usage, [emoji]: (usage[emoji] ?? 0) + 1 };
-    setUsage(next);
-    try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* Session-only usage. */ }
+    const code = normalize(emoji);
+    const usage = readUsage(key);
+    usage[code] = (usage[code] ?? 0) + 1;
+    try { localStorage.setItem(key, JSON.stringify(usage)); } catch { /* Storage is optional. */ }
   };
   const scrollTo = (category: string) => {
     setQuery("");
@@ -131,10 +124,10 @@ export default function EmojiPicker({ id, userId, onSelect, onClose }: {
     setActive(current);
   };
   const renderEntries = (entries: typeof groups[number]["entries"]) => <div className="chat-emoji__grid">
-    {entries.map((entry) => <button key={entry.value} type="button" className="btn btn-ghost" aria-label={entry.label} title={entry.label} onClick={() => select(entry.value)}>{sheetState === "failed" ? entry.value : <span aria-hidden="true" style={{ backgroundImage: `url(${emojiSheet})`, backgroundPosition: entry.position }} />}</button>)}
+    {entries.map((entry) => <button key={entry.value} type="button" className="btn btn-ghost" aria-label={entry.label} title={entry.label} onClick={() => select(entry.value)}>{entry.value}</button>)}
   </div>;
 
-  if (sheetState === "loading") return <EmojiPickerLoading id={id} onClose={onClose} />;
+  if (loading) return <EmojiPickerLoading id={id} onClose={onClose} />;
 
   return (
     <section className="chat-emoji aero-panel" id={id} aria-label="Панель эмодзи">
@@ -146,8 +139,8 @@ export default function EmojiPicker({ id, userId, onSelect, onClose }: {
         <button className="btn btn-ghost" type="button" onClick={onClose} aria-label="Закрыть эмодзи">×</button>
       </header>
       <nav className="chat-emoji__categories" aria-label="Категории эмодзи">
-        <button type="button" className="btn btn-ghost" aria-label="Часто используемые" title="Часто используемые" aria-pressed={active === "frequent" && !terms.length} onClick={() => scrollTo("frequent")}><Icon name="star" size={18} /></button>
-        {groups.map((group) => <button type="button" className="btn btn-ghost" key={group.id} aria-label={group.label} title={group.label} aria-pressed={active === group.id && !terms.length} onClick={() => scrollTo(group.id)}><Icon name={group.icon} size={18} /></button>)}
+        <button type="button" className="btn btn-ghost" aria-label="Часто используемые" title="Часто используемые" aria-pressed={active === "frequent" && !terms.length} onClick={() => scrollTo("frequent")}>🕘</button>
+        {groups.map((group) => <button type="button" className="btn btn-ghost" key={group.id} aria-label={group.label} title={group.label} aria-pressed={active === group.id && !terms.length} onClick={() => scrollTo(group.id)}>{group.icon}</button>)}
       </nav>
       <div ref={results} className="chat-emoji__results" aria-label="Эмодзи" onScroll={onScroll}>
         {!terms.length && <section ref={(node) => { if (node) sections.current.set("frequent", node); else sections.current.delete("frequent"); }}>
@@ -159,7 +152,7 @@ export default function EmojiPicker({ id, userId, onSelect, onClose }: {
           {renderEntries(group.entries)}
         </section>)}
         {!visibleGroups.length && <p className="muted" role="status">Эмодзи не найдены.</p>}
-        <p className="chat-emoji__credit">Изображения <a href="https://github.com/jdecked/twemoji" target="_blank" rel="noopener noreferrer">Twemoji</a> от Twitter, Inc. и участников · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a></p>
+        <p className="chat-emoji__credit">Графика <a href="https://github.com/jdecked/twemoji" target="_blank" rel="noopener noreferrer">Twemoji</a> от Twitter, Inc. и участников, адаптирована для шрифта · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a></p>
       </div>
     </section>
   );

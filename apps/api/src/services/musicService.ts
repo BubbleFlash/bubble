@@ -4,6 +4,18 @@ import { UserMusic } from "../models/UserMusic.js";
 import { notFound } from "../utils/errors.js";
 import { createDownloadUrl } from "./storageService.js";
 import { Types } from "mongoose";
+import { Follow } from "../models/Follow.js";
+
+export async function canViewMusic(owner: { _id: Types.ObjectId; musicLibraryVisibility?: string | null }, viewerId: string) {
+  const visibility = owner.musicLibraryVisibility ?? "everyone";
+  if (String(owner._id) === viewerId || visibility === "everyone") return true;
+  if (visibility !== "friends") return false;
+  const [outgoing, incoming] = await Promise.all([
+    Follow.exists({ follower: viewerId, following: owner._id }),
+    Follow.exists({ follower: owner._id, following: viewerId }),
+  ]);
+  return Boolean(outgoing && incoming);
+}
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

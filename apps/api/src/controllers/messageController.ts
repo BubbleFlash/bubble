@@ -1,3 +1,4 @@
+import { textPreview } from "../utils/textPreview.js";
 import { accountRestriction } from "../services/restrictions.js";
 import type { Request, Response } from "express";
 import mongoose from "mongoose";
@@ -160,7 +161,7 @@ function toConversationDTO(c: LeanConversation, me: string, other: LeanUser, las
     },
     lastMessage: last
       ? {
-        text: messageText(last).slice(0, PREVIEW_LENGTH),
+        text: textPreview(messageText(last), PREVIEW_LENGTH),
         senderId: str(last.sender),
         createdAt: last.createdAt.toISOString(),
       }

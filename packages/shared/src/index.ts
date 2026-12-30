@@ -61,13 +61,28 @@ export const deleteAccountSchema = z.object({ confirmation: z.literal("УДАЛ�
 /** Canonical image path. New uploads can carry a manifest of their responsive variants. */
 export const uploadUrlSchema = z
   .string()
-  .regex(/^\/uploads\/[a-f0-9]{32}(?:-(?:p[0-3]-[1-9]\d{0,4}-[1-9]\d{0,4}|[pa][123]-[1-9]\d{0,4}))?\.(png|jpg|gif|webp)$/, "Invalid image reference");
+  .regex(/^\/uploads\/[a-f0-9]{32}(?:-(?:p[0-3]-[1-9]\d{0,4}-[1-9]\d{0,4}|[pa][123]-[1-9]\d{0,4}))?(?:\.(?:png|jpg|gif|webp)|-anim\.webp)$/, "Invalid image reference");
 
 export const imagePreviewWidths = { post: [640, 1280], avatar: [96, 192] } as const;
 export type ImagePreviewKind = keyof typeof imagePreviewWidths;
 
+// WebP animation is signalled by the animation flag in the VP8X chunk.
+export function isAnimatedWebP(bytes: Uint8Array): boolean {
+  return bytes.length >= 21 && String.fromCharCode(...bytes.subarray(0, 4)) === "RIFF" &&
+    String.fromCharCode(...bytes.subarray(8, 16)) === "WEBPVP8X" && (bytes[20]! & 2) !== 0;
+}
+
+export function isAnimatedUpload(url: string) {
+  return url.endsWith(".gif") || url.endsWith("-anim.webp");
+}
+
+// Animated previews can be populated after upload, including for URLs without a manifest.
+// Keep the two sets disjoint: only avatar variants use a centre square crop.
+export const animatedPreviewWidths = { avatar: [96, 192, 320], post: imagePreviewWidths.post } as const;
+export const allAnimatedPreviewWidths: readonly number[] = [...animatedPreviewWidths.avatar, ...animatedPreviewWidths.post];
+
 export function imagePreviews(url: string) {
-  const manifest = /^\/uploads\/[a-f0-9]{32}-(?:(p)([0-3])-([1-9]\d{0,4})-([1-9]\d{0,4})|([pa])([123])-([1-9]\d{0,4}))\.(?:png|jpg|gif|webp)$/.exec(url);
+  const manifest = /^\/uploads\/[a-f0-9]{32}-(?:(p)([0-3])-([1-9]\d{0,4})-([1-9]\d{0,4})|([pa])([123])-([1-9]\d{0,4}))(?:\.(?:png|jpg|gif|webp)|-anim\.webp)$/.exec(url);
   if (!manifest) return undefined;
   const [, post, postMask, postWidth, postHeight, legacyRole, legacyMask, legacyWidth] = manifest;
   const kind = (post ?? legacyRole) === "p" ? "post" : "avatar";
@@ -92,6 +107,21 @@ export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 /** Largest photo a person may pick; the app shrinks it before uploading. */
 export const MAX_SOURCE_IMAGE_BYTES = 25 * 1024 * 1024;
 export const ALLOWED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"] as const;
+
+export const BANNER_ASPECT = 3.6;
+export const profileCropSchema = z.object({
+  x: z.number().min(0).max(1),
+  y: z.number().min(0).max(1),
+  zoom: z.number().min(1).max(4),
+});
+export type ProfileCrop = z.infer<typeof profileCropSchema>;
+
+/** x and y are fractions of the available travel, independent of preview size. */
+export function profileCropRect(width: number, height: number, crop: ProfileCrop, aspect: number) {
+  const w = Math.max(1, Math.round(Math.min(width, height * aspect) / crop.zoom));
+  const h = Math.max(1, Math.round(Math.min(height, width / aspect) / crop.zoom));
+  return { width: w, height: h, left: Math.round((width - w) * crop.x), top: Math.round((height - h) * crop.y) };
+}
 
 export const communitySlugSchema = z
   .string()
@@ -138,7 +168,9 @@ export const updateCommunitySchema = z.object({
   name: z.string().trim().min(3).max(48).optional(),
   description: z.string().trim().max(280).optional(),
   avatarUrl: uploadUrlSchema.nullable().optional(),
+  bannerUrl: uploadUrlSchema.nullable().optional(),
 }).strict();
+export type UpdateCommunityInput = z.infer<typeof updateCommunitySchema>;
 export const renameCommunitySchema = z.object({
   previous: communitySlugSchema,
   slug: communitySlugSchema,
@@ -389,6 +421,26 @@ export function displayNameOf(person: { username: string; displayName?: string |
 }
 
 export interface ProfileBadge { id: string; caption: string }
+
+export interface SocialPreviewDTO {
+  userId?: string;
+  bannerUrl?: string | null;
+  avatarFrame?: AvatarFrame;
+  status?: ProfileDTO["status"];
+  badges?: ProfileBadge[];
+  nicknameBadge?: ProfileBadge;
+  name: string;
+  handle: string;
+  avatarUrl: string | null;
+  description: string;
+  relationship?: "none" | "incoming" | "sent" | "friends";
+  joinedByMe?: boolean;
+  canLeave?: boolean;
+  shared?: {
+    count: number;
+    friends: { username: string; displayName?: string | null; avatarUrl?: string | null }[];
+  };
+}
 export interface CatalogBadge extends ProfileBadge { deleting?: boolean }
 export const badgeSettingsSchema = z.object({
   hidden: z.array(objectIdSchema),
@@ -397,7 +449,85 @@ export const badgeSettingsSchema = z.object({
 export type BadgeSettings = z.infer<typeof badgeSettingsSchema>;
 export const createBadgeSchema = z.object({ caption: z.string().trim().min(1).max(200) });
 
+export const profileFields = {
+  pronoun: "Местоимение", relationship: "Семейное положение", city: "Город", interests: "Интересы",
+  music: "Любимая музыка", films: "Любимые фильмы", series: "Любимые ТВ-шоу",
+  books: "Любимые книги", quotes: "Любимые цитаты", games: "Любимые игры",
+  anime: "Аниме", other: "Другие предпочтения",
+} as const;
+const relationshipForms = [
+  ["Не женат", "Не замужем"], ["Встречаюсь", "Встречаюсь"], ["Помолвлен", "Помолвлена"],
+  ["Женат", "Замужем"], ["В гражданском браке", "В гражданском браке"], ["Влюблён", "Влюблена"],
+  ["Всё сложно", "Всё сложно"], ["В активном поиске", "В активном поиске"],
+] as const;
+
+export function profileRelationships(pronoun?: string) {
+  if (pronoun === "Он") return relationshipForms.map(pair => pair[0]);
+  if (pronoun === "Она") return relationshipForms.map(pair => pair[1]);
+  return [...new Set(relationshipForms.flat())];
+}
+
+// Older profiles allowed any text. Only expose recognized options.
+export function normalizeProfileFields(input: Partial<Record<keyof typeof profileFields, string>>) {
+  const fields = { ...input };
+  if (fields.pronoun !== "Он" && fields.pronoun !== "Она") delete fields.pronoun;
+  const pair = relationshipForms.find(([a, b]) => a === fields.relationship || b === fields.relationship);
+  if (!pair) delete fields.relationship;
+  else if (fields.pronoun) fields.relationship = pair[fields.pronoun === "Она" ? 1 : 0];
+  return fields;
+}
+
+export const socialHosts = {
+  Telegram: ["t.me", "telegram.me"], YouTube: ["youtube.com", "m.youtube.com", "youtu.be"],
+  Twitch: ["twitch.tv"], TikTok: ["tiktok.com"], VK: ["vk.com", "vk.ru"],
+};
+const profileLinkSchema = z.object({
+  service: z.enum(["Telegram", "YouTube", "Twitch", "TikTok", "VK", "site"]),
+  url: z.string().trim().max(2048),
+  label: z.string().trim().max(80).optional(),
+}).superRefine(({ url, service, label }, ctx) => {
+  let parsed: URL | undefined;
+  try { parsed = new URL(url); } catch { /* report invalid addresses below */ }
+  if (!parsed || !/^https?:\/\//i.test(url) || parsed.username || parsed.password ||
+      /[\s\\]/.test(url) || !parsed.hostname.includes(".")) {
+    ctx.addIssue({ code: "custom", message: "Укажите полный адрес сайта с https:// или http://" });
+  } else if (service === "site") {
+    if (!label) ctx.addIssue({ code: "custom", message: "Добавьте подпись ссылки" });
+  } else if (!socialHosts[service].includes(parsed.hostname.replace(/^www\./, "")) ||
+      parsed.port || !parsed.pathname.split("/").some(Boolean)) {
+    ctx.addIssue({ code: "custom", message: "Укажите ссылку на профиль или канал в " + service });
+  }
+});
+export const PROFILE_EXTRA_LIMIT = 7;
+export const profileDetailsSchema = z.object({
+  birthday: z.object({
+    date: z.iso.date("Укажите правильную дату рождения").refine(date =>
+      !date.startsWith("0000") && date <= new Date().toISOString().slice(0, 10), "Проверьте дату рождения"),
+    showYear: z.boolean(),
+  }).optional(),
+  extra: z.array(z.object({
+    label: z.string().trim().min(1, "Укажите название поля").max(60),
+    text: z.string().trim().min(1, "Заполните текст поля").max(300),
+    section: z.enum(["contacts", "interests"]),
+  })).max(PROFILE_EXTRA_LIMIT).optional(),
+  fields: z.partialRecord(z.enum(Object.keys(profileFields) as (keyof typeof profileFields)[]), z.string().trim().max(300))
+    .refine(fields => {
+      const normalized = normalizeProfileFields(fields);
+      return normalized.pronoun === fields.pronoun && normalized.relationship === fields.relationship;
+    }, "Проверьте местоимение и семейное положение"),
+  links: z.array(profileLinkSchema).max(10),
+});
+export type ProfileDetails = z.infer<typeof profileDetailsSchema>;
+export const statusMinutes = [30, 60, 240, 1440] as const;
+export const profileStatusSchema = z.object({
+  text: z.string().trim().min(1).max(128),
+  minutes: z.number().refine(value => statusMinutes.some(minutes => minutes === value)).nullable(),
+});
+
 export const updateProfileSchema = z.object({
+  bannerUrl: uploadUrlSchema.nullable().optional(),
+  details: profileDetailsSchema.optional(),
+  status: profileStatusSchema.nullable().optional(),
   badgeSettings: badgeSettingsSchema.optional(),
   bio: z.string().trim().max(160).optional(),
   displayName: displayNameSchema.optional(),
@@ -811,6 +941,7 @@ export interface CommunityDTO {
   name: string;
   description: string;
   avatarUrl?: string | null;
+  bannerUrl?: string | null;
   memberCount: number;
   joinedByMe: boolean;
   myRole: CommunityRole | null;
@@ -868,6 +999,10 @@ export interface CommentDTO {
   createdAt: string;
 }
 
+export interface CreatedCommentDTO extends CommentDTO {
+  postCommentCount?: number;
+}
+
 export type CommentReactionDTO = Pick<CommentDTO, "likeCount" | "likedByMe">;
 
 export interface AuthResponse {
@@ -881,6 +1016,9 @@ export interface Page<T> {
 }
 
 export interface ProfileDTO extends PublicUser {
+  bannerUrl?: string | null;
+  details?: ProfileDetails;
+  status?: { text: string; expiresAt: string | null };
   blockedByMe?: boolean;
   interactionDenied?: InteractionDenial;
   badges?: ProfileBadge[];
@@ -995,8 +1133,12 @@ export const musicPickerQuerySchema = z.object({
 });
 
 export const musicSettingsSchema = z.object({
+  showNowPlaying: z.boolean().optional(),
   visibility: z.enum(["everyone", "friends", "private"]),
 }).strict();
+
+export const updateMusicSettingsSchema = musicSettingsSchema.partial()
+  .refine(input => input.visibility !== undefined || input.showNowPlaying !== undefined);
 
 export const profileMusicQuerySchema = z.object({
   cursor: z.string().regex(/^\d{13}-[a-f0-9]{24}$/i).optional(),
@@ -1123,7 +1265,7 @@ export * from "./telemetry.js";
 // ---- Realtime (Socket.IO) ----
 
 /** Events the API pushes to users through the realtime service. */
-export type PushedEvent = "message:new" | "message:read" | "message:changed" | "notification:new" | "interaction:changed" | "poll:changed";
+export type PushedEvent = "music:privacy" | "message:new" | "message:read" | "message:changed" | "notification:new" | "interaction:changed" | "poll:changed";
 
 export interface MessageNewEvent {
   message: MessageDTO;

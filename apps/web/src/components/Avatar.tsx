@@ -11,6 +11,11 @@ import OnlineStatus from "./OnlineStatus";
 
 export const ProfileAvatarPresence = createContext(true);
 
+function LiveStatus({ username }: { username: string }) {
+  const online = useProfilePresence(username);
+  return online === undefined ? null : <OnlineStatus online={online} />;
+}
+
 /** Opt-in link: keep the base Avatar decorative inside existing links. */
 export function ProfileAvatar({ trackOnline = true, online, ...props }: Parameters<typeof Avatar>[0]) {
   const showPresence = useContext(ProfileAvatarPresence);
@@ -27,6 +32,8 @@ export default function Avatar({
   displayName,
   url,
   size = 40,
+  sizes = `${size}px`,
+  loading = "lazy",
   frame,
   preview = false,
   framePreview,
@@ -37,6 +44,8 @@ export default function Avatar({
   displayName?: string;
   url?: string | null;
   size?: number;
+  sizes?: string;
+  loading?: "eager" | "lazy";
   frame?: AvatarFrame | null;
   preview?: boolean;
   framePreview?: string;
@@ -45,18 +54,16 @@ export default function Avatar({
 }) {
   const { user, confirmed } = useAuth();
   const isMe = user?.username === username;
-  const presence = useProfilePresence(username, Boolean(user && confirmed && trackOnline && online === undefined && !isMe));
-  const status = isMe ? true : online ?? presence;
-  const effect = avatarFrameSchema.safeParse(
-    isMe && !preview ? user.avatarFrame : frame,
-  ).data;
+  const status = isMe ? true : online;
+  const selectedFrame = isMe && !preview ? user.avatarFrame : frame;
+  const effect = selectedFrame && avatarFrameSchema.safeParse(selectedFrame).data;
   const style = {
     width: size,
     height: size,
     fontSize: Math.round(size * 0.42),
     ...(effect && {
       "--avatar-glow": effect.color,
-      "--avatar-glow-radius": `${effect.intensity * 1.2 + 1}px`,
+      "--avatar-glow-radius": `calc(${effect.intensity * 1.2 + 1}px * var(--avatar-glow-scale, 1))`,
     }),
   } as CSSProperties;
   const effectName = effect?.effect === "none" ? undefined : effect?.effect;
@@ -68,7 +75,7 @@ export default function Avatar({
   const pulsing = effectName === "pulse" && near;
   const hue = hueFor(username);
   const avatar = url ? (
-    <AssetImage className="avatar" imageRef={avatarRef} data-frame={effectName} src={url} alt="" style={style} loading="lazy" decoding="async" width={size} height={size} preview="avatar" sizes={`${size}px`} />
+    <AssetImage className="avatar" imageRef={avatarRef} data-frame={effectName} src={url} alt="" style={style} loading={loading} decoding="async" width={size} height={size} preview="avatar" sizes={sizes} />
   ) : (
     <span
       ref={avatarRef}
@@ -90,8 +97,8 @@ export default function Avatar({
     frameStyle = { inset: `${y - edge}% ${-x - edge}% ${-y - edge}% ${x - edge}%` };
     // Reserve the union of the photo and frame before the observer mounts the image.
     if (!preview) {
-      const space = (offset: number) => Math.max(0, size * (edge + offset) / 100);
-      wrapperStyle.margin = `${space(-y)}px ${space(x)}px ${space(y)}px ${space(-x)}px`;
+      const space = (offset: number) => `calc(var(--avatar-size, ${size}px) * ${Math.max(0, edge + offset) / 100})`;
+      wrapperStyle.margin = `calc(${space(-y)} + var(--avatar-shift, 0px)) ${space(x)} ${space(y)} ${space(-x)}`;
     }
   }
   return <span className={effectName === "pulse" ? "avatar-presence avatar-pulse" : "avatar-presence"} data-pulse-halo={pulsing || undefined} style={wrapperStyle}>
@@ -103,5 +110,6 @@ export default function Avatar({
       </picture>
     )}
     {(trackOnline || online !== undefined) && status !== undefined && <OnlineStatus online={status} />}
+    {trackOnline && status === undefined && user && confirmed && <LiveStatus username={username} />}
   </span>;
 }

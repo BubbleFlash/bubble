@@ -23,6 +23,10 @@ const config: Config = {
 
 // Stands in for the API: only ALICE and BOB are in CONVO.
 const fakeFetch = async (url: string, options?: RequestInit) => {
+  if (url.endsWith("/internal/profile-playback")) {
+    const { viewerId, trackId } = JSON.parse(String(options?.body));
+    return Response.json(viewerId === BOB ? { id: trackId } : null);
+  }
   if (url.endsWith("/internal/session")) {
     const credential = new Headers(options?.headers).get("X-Session-Token") ?? "";
     const decoded = jwt.decode(credential);
@@ -77,6 +81,45 @@ const emitViaApi = (body: unknown, secret = config.internalSecret) =>
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${secret}` },
     body: JSON.stringify(body),
   });
+
+it("302 keeps the profile subscription when a hover card opens and closes", async () => {
+  const owner = client({ token: token(ALICE) });
+  const viewer = client({ token: token(BOB) });
+  const other = client({ token: token(EVE) });
+  await Promise.all([owner, viewer, other].map(connected));
+  const profile = next(viewer, "music:playing");
+  viewer.emit("music:watch", ALICE);
+  owner.emit("music:playback", CONVO);
+  expect(await profile).toEqual({ ownerId: ALICE, track: { id: CONVO } });
+  const card = next(viewer, "music:playing");
+  viewer.emit("music:watch", EVE, "hover");
+  other.emit("music:playback", EVE);
+  expect(await card).toEqual({ ownerId: EVE, track: { id: EVE } });
+  viewer.emit("music:watch", null, "hover");
+  const changed = next(viewer, "music:playing");
+  owner.emit("music:playback", ALICE);
+  expect(await changed).toEqual({ ownerId: ALICE, track: { id: ALICE } });
+});
+
+it("302 publishes only authorized tracks and clears the playing socket on disconnect", async () => {
+  const owner = client({ token: token(ALICE) });
+  const viewer = client({ token: token(BOB) });
+  const other = client({ token: token(EVE) });
+  await Promise.all([owner, viewer, other].map(connected));
+  const denied: unknown[] = [];
+  other.on("music:playing", event => denied.push(event));
+  viewer.emit("music:watch", ALICE);
+  other.emit("music:watch", ALICE);
+  for (const id of [CONVO, BOB, null, ALICE]) {
+    const changed = next(viewer, "music:playing");
+    owner.emit("music:playback", id);
+    expect(await changed).toEqual({ ownerId: ALICE, track: id ? { id } : null });
+  }
+  const stopped = next(viewer, "music:playing");
+  owner.disconnect();
+  expect(await stopped).toEqual({ ownerId: ALICE, track: null });
+  expect(denied).toEqual([]);
+});
 
 beforeAll(async () => {
   await new Promise<void>((resolve) => server.httpServer.listen(0, "127.0.0.1", resolve));

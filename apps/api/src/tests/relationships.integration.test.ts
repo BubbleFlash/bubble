@@ -4,6 +4,9 @@ import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "../app.js";
 import { Follow } from "../models/Follow.js";
+import { Community } from "../models/Community.js";
+import { Membership } from "../models/Membership.js";
+import { CommunityBan, UserBlock } from "../models/InteractionBlock.js";
 import { Notification } from "../models/Notification.js";
 import { User } from "../models/User.js";
 import { notify } from "../services/notificationService.js";
@@ -52,6 +55,71 @@ integration("relationships with isolated local MongoDB", () => {
     )
       await mongoose.connection.dropDatabase();
     await mongoose.disconnect();
+  });
+
+  it("302 filters legacy relationship text and validates pronoun forms", async () => {
+    const read = () => request(app).get("/api/users/viewer")
+      .set("Authorization", "Bearer " + signAccessToken(owner.toString())).expect(200);
+    const write = (fields: object) => request(app).patch("/api/users/me").set(auth).send({ details: { fields, links: [] } });
+    await User.updateOne({ _id: viewer }, { details: { fields: { relationship: "лор", city: "Омск" } } });
+    expect((await read()).body.details.fields).toEqual({ city: "Омск" });
+    await write({ relationship: "лор" }).expect(400);
+    await write({ pronoun: "Она", relationship: "Женат" }).expect(400);
+    await write({ pronoun: "Она", relationship: "Замужем" }).expect(200);
+    expect((await read()).body.details.fields).toEqual({ pronoun: "Она", relationship: "Замужем" });
+    await User.updateOne({ _id: viewer }, { $unset: { details: 1 } });
+  });
+
+  it("302 limits extra fields and removes the birth year from visitor responses", async () => {
+    const write = (details: object) => request(app).patch("/api/users/me").set(auth).send({ details });
+    const read = (id: mongoose.Types.ObjectId) => request(app).get("/api/users/viewer")
+      .set("Authorization", "Bearer " + signAccessToken(id.toString())).expect(200);
+    const field = { label: "Спорт", text: "Теннис", section: "interests" };
+    const details = { fields: { city: "Казань", quotes: "Привет" }, links: [], extra: [field] };
+    const birthday = { date: "2000-02-29", showYear: false };
+    for (const date of ["2001-02-29", "2999-01-01", "02-29"]) {
+      await write({ ...details, birthday: { ...birthday, date } }).expect(400);
+    }
+    await write({ ...details, extra: Array(8).fill(field) }).expect(400);
+    await write({ ...details, extra: [{ ...field, label: " " }] }).expect(400);
+    await write({ ...details, birthday }).expect(200);
+    expect((await read(viewer)).body.details).toEqual({ ...details, birthday });
+    expect((await read(owner)).body.details).toEqual({ ...details, birthday: { date: "02-29", showYear: false } });
+    await write({ ...details, birthday: { ...birthday, showYear: true } }).expect(200);
+    expect((await read(owner)).body.details.birthday.date).toBe(birthday.date);
+    await write({ fields: {}, links: [] }).expect(200);
+    expect((await read(viewer)).body.details).toEqual({ fields: {}, links: [] });
+    await User.updateOne({ _id: viewer }, { $unset: { details: 1 } });
+  });
+
+  it("302 reads optional details only on profiles and replaces timed statuses independently", async () => {
+    const url = "/api/users/viewer";
+    const read = () => request(app).get(url).set("Authorization", "Bearer " + signAccessToken(owner.toString()));
+    const write = (body: object) => request(app).patch("/api/users/me").set(auth).send(body);
+    expect((await read()).body.details).toBeUndefined();
+    const social = { service: "Telegram", url: "https://t.me/channel" };
+    const site = { service: "site", url: "https://example.org/", label: "Мой сайт" };
+    const details = { fields: { books: "Книги" }, links: [social, site] };
+    const bannerUrl = "/uploads/" + "a".repeat(32) + ".webp";
+    for (const link of [{ ...social, url: "https://t.me.example.org/user" }, { ...site, url: "javascript:void(0)" },
+      { ...site, url: "https://user@example.com" }, { ...site, label: " " }]) {
+      await write({ details: { ...details, links: [link] } }).expect(400);
+    }
+    await write({ status: { text: "test", minutes: 2 } }).expect(400);
+    await write({ bannerUrl, details, status: { text: "🌊", minutes: 30 } }).expect(200);
+    const first = (await read()).body;
+    expect(first.details).toEqual(details);
+    expect(first.bannerUrl).toBe(bannerUrl);
+    expect(Date.parse(first.status.expiresAt)).toBeGreaterThan(Date.now() + 29 * 60_000);
+    await write({ status: { text: "Новый", minutes: null }, details: { fields: {}, links: [site] } }).expect(200);
+    const second = (await read()).body;
+    expect(second.details).toEqual({ fields: {}, links: [site] });
+    expect(second.status).toEqual({ text: "Новый", expiresAt: null });
+    await write({ status: null }).expect(200);
+    expect((await read()).body.status).toBeUndefined();
+    await User.updateOne({ _id: viewer }, { profileStatus: { text: "Старый", expiresAt: new Date(0) } });
+    expect((await read()).body.status).toBeUndefined();
+    expect((await User.findById(viewer).select("+profileStatus").lean())?.profileStatus).toBeUndefined();
   });
 
   it("enforces the unique index and idempotent concurrent PUTs", async () => {
@@ -387,5 +455,65 @@ integration("relationships with isolated local MongoDB", () => {
     } while (cursor);
     expect(ids).toHaveLength(3);
     expect(new Set(ids).size).toBe(3);
+  });
+
+  it("limits hover cards to visible mutual friends and actual community subscribers", async () => {
+    const people = await User.create(
+      ["cardviewer", "cardauthor", "friend", "subscriber", "stranger"].map(username =>
+        ({ username, email: username + "@example.invalid", passwordHash: "test" })),
+    );
+    const [me, author, friend, other, stranger] = [people[0]!, people[1]!, people[2]!, people[3]!, people[4]!] as const;
+    const session = { Authorization: "Bearer " + signAccessToken(String(me._id)) };
+    const profile = () => request(app).get("/api/users/cardauthor/preview").set(session).expect(200);
+    await request(app).get("/api/users/cardauthor/preview").expect(401);
+    await Follow.insertMany([
+      ...[friend, other].flatMap(p => [{ follower: me._id, following: p._id }, { follower: p._id, following: me._id }]),
+      { follower: friend._id, following: author._id }, { follower: author._id, following: friend._id },
+      { follower: stranger._id, following: me._id }, { follower: other._id, following: author._id },
+    ]);
+    const badge = { id: "sample", caption: "Кот" };
+    await User.updateOne({ _id: author._id }, {
+      profileAppearanceVisibility: "friends", bannerUrl: "/uploads/banner.jpg",
+      profileStatus: { text: "На прогулке" }, nicknameBadge: badge,
+      badges: [badge, { id: "hidden", caption: "Приватный" }], hiddenBadgeIds: ["hidden"],
+    });
+    const card = (await profile()).body;
+    expect(card).toMatchObject({ userId: String(author._id), status: { text: "На прогулке" }, nicknameBadge: badge });
+    expect(card.badges).toEqual([badge]);
+    expect(card.bannerUrl).toBeUndefined();
+    expect(card).toMatchObject({ handle: "cardauthor", relationship: "none", shared: { count: 1, friends: [{ username: "friend" }] } });
+    expect(card.shared.friends[0]).not.toHaveProperty("email");
+    await User.updateOne({ _id: author._id }, { friendsVisibility: "friends" });
+    expect((await profile()).body.shared).toBeUndefined();
+    await Follow.create({ follower: author._id, following: me._id });
+    expect((await profile()).body.relationship).toBe("incoming");
+    await Follow.create({ follower: me._id, following: author._id });
+    expect((await profile()).body).toMatchObject({ relationship: "friends", bannerUrl: "/uploads/banner.jpg", shared: { count: 1 } });
+    await User.updateOne({ _id: author._id }, { "profileStatus.expiresAt": new Date(0) });
+    expect((await profile()).body.status).toBeUndefined();
+    await User.updateOne({ _id: author._id }, { friendsVisibility: "only_me" });
+    expect((await profile()).body.shared).toBeUndefined();
+    await UserBlock.create({ _id: author._id + ":" + me._id, blocker: author._id, blocked: me._id });
+    expect((await profile()).body.relationship).toBeUndefined();
+
+    const group = await Community.create({ name: "Паблик", slug: "club", creator: friend._id });
+    const member = await Membership.create({ community: group._id, user: other._id });
+    await Membership.create({ community: group._id, user: stranger._id });
+    const preview = () => request(app).get("/api/communities/club/preview").set(session).expect(200);
+    expect((await preview()).body).toMatchObject({ handle: "club", joinedByMe: false, shared: { count: 2 } });
+    await request(app).post("/api/communities/club/join").set(session).expect(204);
+    expect((await preview()).body).toMatchObject({ joinedByMe: true, canLeave: true, shared: { count: 2 } });
+    const creator = { Authorization: "Bearer " + signAccessToken(String(friend._id)) };
+    const own = await request(app).get("/api/communities/club/preview").set(creator).expect(200);
+    expect(own.body).toMatchObject({ joinedByMe: true, canLeave: false });
+    await request(app).delete("/api/communities/club/join").set(session).expect(204);
+    expect((await preview()).body).toMatchObject({ joinedByMe: false, canLeave: false });
+    await CommunityBan.create({ _id: group._id + ":" + stranger._id, community: group._id, user: stranger._id, actor: friend._id });
+    const banned = await request(app).get("/api/communities/club/preview")
+      .set({ Authorization: "Bearer " + signAccessToken(String(stranger._id)) }).expect(200);
+    expect(banned.body.joinedByMe).toBeUndefined();
+    expect(banned.body.shared).toBeUndefined();
+    await Community.updateOne({ _id: group._id }, { hiddenTeam: [friend._id], departingMemberships: [member._id] });
+    expect((await preview()).body.shared).toBeUndefined();
   });
 });
